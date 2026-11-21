@@ -8,10 +8,9 @@ Chrome 扩展（Manifest V3），**原生 JS，无 npm、无构建工具、无�
 |---|---|
 | `manifest.json` | MV3 清单，permissions：`activeTab`、`contextMenus`、`storage`；host permission 仅签签世界站点 |
 | `background.js` | service worker：右键菜单、收藏草稿、token 存取（`chrome.storage.local`）和登录完成通知 |
-| `popup/` | 点击图标的弹窗页 |
+| `popup/` | 点击图标的弹窗页：会话、版本查询与签签世界入口 |
 | `bookmark/` | 独立右键收藏窗口：读取目录、选择目录并保存 |
 | `options/` | 设置页（当前为空壳占位） |
-| `tab/` | 新标签页，meta refresh 直接跳转 https://bm.fleyx.com |
 | `static/js/` | `config.js`（站点地址配置）、`content.js`（签签世界登录桥）、未引用的历史第三方库（axios.min.js、jquery.js） |
 
 ## 风格约定（与存量保持一致，不要"顺手现代化"）

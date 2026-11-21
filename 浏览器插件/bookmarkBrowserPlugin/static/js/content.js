@@ -49,7 +49,8 @@ function isTrustedSetTokenMessage (event) {
 
 /**
  * 发消息到页面
- * @param {*} data 
+ * @param {*} data
+ * @param {string} targetOrigin
  */
 function sendToPage (data, targetOrigin) {
   data.receiver = "page";

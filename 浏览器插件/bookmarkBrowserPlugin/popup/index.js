@@ -8,6 +8,7 @@ var VERSION_QUERY_TIMEOUT_MS = 8000;
 login.href = bookmarkHost + "/manage/sso/auth";
 document.getElementById("version").textContent = chrome.runtime.getManifest().version;
 document.getElementById("about").href = bookmarkHost + "/public/about";
+document.getElementById("openBookmark").href = bookmarkHost + "/";
 newestVersion.href = bookmarkHost + "/static/bookmarkBrowserPlugin.zip";
 refreshSession();
 refreshLatestVersion();
