@@ -75,6 +75,24 @@ public interface BookmarkDao extends BaseMapper<Bookmark> {
     List<Bookmark> getListByUserIdAndPath(@Param("userId") int userId, @Param("path") String path);
 
     /**
+     * 锁定同步范围内待读取的应用目录
+     *
+     * @param userId 用户id
+     * @param bookmarkId 应用目录id
+     * @return 应用目录
+     */
+    Bookmark selectForUpdate(@Param("userId") int userId, @Param("bookmarkId") int bookmarkId);
+
+    /**
+     * 获取应用目录下所有后代节点，不包含目录自身
+     *
+     * @param userId 用户id
+     * @param path 应用目录自身路径
+     * @return 后代节点
+     */
+    List<Bookmark> getSubtreeByPath(@Param("userId") int userId, @Param("path") String path);
+
+    /**
      * Description: 删除某用户某个书签路径下所有数据,不包含文件夹自身
      *
      * @param userId 用户id

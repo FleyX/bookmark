@@ -51,6 +51,43 @@
         order by sort
     </select>
 
+    <select id="selectForUpdate" resultType="com.fanxb.bookmark.common.entity.po.Bookmark">
+        select
+        bookmarkId,
+        userId,
+        path,
+        type,
+        name,
+        searchKey,
+        url,
+        icon,
+        sort,
+        addTime,
+        createTime
+        from bookmark
+        where bookmarkId = #{bookmarkId} and userId = #{userId}
+        for update
+    </select>
+
+    <select id="getSubtreeByPath" resultType="com.fanxb.bookmark.common.entity.po.Bookmark">
+        select
+        bookmarkId,
+        userId,
+        path,
+        type,
+        name,
+        searchKey,
+        url,
+        icon,
+        sort,
+        addTime,
+        createTime
+        from bookmark
+        where userId = #{userId}
+          and (path = #{path} or path like concat(#{path}, '.%'))
+        order by path, sort, bookmarkId
+    </select>
+
     <delete id="deleteUserFolder">
         DELETE
         FROM

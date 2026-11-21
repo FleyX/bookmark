@@ -4,6 +4,7 @@
   "version": "1.1",
   "manifest_version": 3,
   "permissions": ["activeTab", "contextMenus", "storage"],
+  "optional_permissions": ["bookmarks"],
   "host_permissions": ["https://bm.fleyx.com/*"],
   "action": {
     "default_popup": "popup/index.html",

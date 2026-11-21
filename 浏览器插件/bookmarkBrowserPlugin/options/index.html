@@ -1,16 +1,90 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Document</title>
-    <style>
-      #content {
-        color: red;
-      }
-    </style>
+    <title>书签同步设置 - 签签世界</title>
+    <link rel="stylesheet" href="index.css" />
   </head>
   <body>
-    <h1>option.html</h1>
+    <main class="shell">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">签签世界</p>
+          <h1>Chrome 书签同步</h1>
+          <p class="lead">选择一个 Chrome 目录和一个签签世界目录，建立目录对并首次合并已有书签。</p>
+        </div>
+        <button id="refresh" class="secondary" type="button">刷新状态</button>
+      </header>
+
+      <div id="status" class="status" role="status" aria-live="polite">正在读取同步状态...</div>
+
+      <section id="loginPanel" class="panel" hidden>
+        <h2>登录后设置同步</h2>
+        <p>同步配对按账号隔离保存。退出登录后，当前页面不会展示原账号的配对。</p>
+        <button id="login" class="primary" type="button">登录签签世界</button>
+      </section>
+
+      <section id="permissionPanel" class="panel" hidden>
+        <h2>授权访问 Chrome 书签</h2>
+        <p>仅在建立和首次合并同步目录时读取所选目录。签签世界插件不会上传未选择目录中的内容。</p>
+        <button id="permission" class="primary" type="button">授权书签权限</button>
+      </section>
+
+      <section id="setupPanel" class="panel" hidden>
+        <div class="panelTitle">
+          <div>
+            <p class="eyebrow">建立目录对</p>
+            <h2>首次同步</h2>
+          </div>
+          <span class="mode">全部保留</span>
+        </div>
+        <p class="hint">两端目录名称和位置保持不变；同层同名目录按顺序合并。只处理所选目录内部的条目。</p>
+
+        <form id="setupForm">
+          <label class="field">
+            <span>Chrome 书签目录</span>
+            <select id="chromeDirectory" required></select>
+          </label>
+          <label class="field">
+            <span>签签世界目录</span>
+            <select id="appDirectory" required></select>
+          </label>
+          <button id="start" class="primary" type="submit">开始首次同步</button>
+        </form>
+
+        <div id="pendingPanel" class="pending" hidden>
+          <h3>同步尚未完成</h3>
+          <p id="pendingMessage"></p>
+          <button id="retry" class="primary" type="button">重试同步</button>
+        </div>
+      </section>
+
+      <section id="pairPanel" class="panel" hidden>
+        <div class="panelTitle">
+          <div>
+            <p class="eyebrow">已建立目录对</p>
+            <h2>首次同步已完成</h2>
+          </div>
+          <span class="successBadge">已同步</span>
+        </div>
+        <dl class="pairMeta">
+          <div>
+            <dt>Chrome 目录</dt>
+            <dd id="chromePairName"></dd>
+          </div>
+          <div>
+            <dt>签签世界目录</dt>
+            <dd id="appPairName"></dd>
+          </div>
+        </dl>
+        <p id="pairSummary" class="hint"></p>
+        <h3>应用侧合并结果</h3>
+        <div id="pairTree" class="tree"></div>
+      </section>
+    </main>
+
+    <script type="text/javascript" src="../static/js/config.js"></script>
+    <script type="text/javascript" src="index.js"></script>
   </body>
 </html>
