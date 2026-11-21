@@ -12,12 +12,12 @@ Chrome 扩展（Manifest V3），**原生 JS，无 npm、无构建工具、无�
 | `bookmark/` | 独立右键收藏窗口：读取目录、选择目录并保存 |
 | `options/` | 设置页（当前为空壳占位） |
 | `tab/` | 新标签页，meta refresh 直接跳转 https://bm.fleyx.com |
-| `static/js/` | `config.js`（全局配置）、`content.js`（签签世界登录桥）、第三方库（axios.min.js、jquery.js） |
+| `static/js/` | `config.js`（站点地址配置）、`content.js`（签签世界登录桥）、未引用的历史第三方库（axios.min.js、jquery.js） |
 
 ## 风格约定（与存量保持一致，不要"顺手现代化"）
 
 - `var` + `function` 声明与 `async/await`、箭头函数、模板字符串混用是现状，**保持所在文件既有风格**，不全局改写。
-- 无 import/export：HTML 中用多个 `<script>` 按顺序加载全局脚本（先 `axios.min.js` 再 `config.js`）。
+- 无 import/export：HTML 中按顺序加载所需全局脚本（例如先 `config.js` 再 `content.js`）。
 - 缩进 2 空格，K&R 花括号。
 - 不接入前端那套 ESLint/Prettier。
 
@@ -35,7 +35,8 @@ Chrome 扩展（Manifest V3），**原生 JS，无 npm、无构建工具、无�
 
 ## 与后端的交互
 
-- 全局配置在 `static/js/config.js`：`bookmarkHost`、`version`、axios 默认值（`baseURL = bookmarkHost + '/bookmark/api'`）。收藏窗口通过 `jwt-token` 请求头调用书签接口。
+- 全局配置在 `static/js/config.js`：仅保留 `bookmarkHost`、`bookmarkOrigin`，不为 axios 设置默认值。收藏窗口通过 `jwt-token` 请求头调用书签接口。
+- 弹窗从 `manifest.json` 读取已安装版本，并通过无认证 `GET /bookmark/api/common/config/global` 查询服务端公布版本；版本请求不携带登录令牌。
 - token 只存 `chrome.storage.local`，由 background 作为会话权威；JWT 有效性使用 background 的 `checkTokenValid`，不要在其他文件复制判断。
 - 登录流程：打开签签世界 `/manage/sso/auth`，token 经 `window.postMessage` → content → background 校验并存储；background 再按登录标签 ID 通知对应的收藏窗口恢复。
 - 新增书签：右键菜单先校验当前页并写 `chrome.storage.session` 草稿，再打开 `bookmark/` 独立窗口；窗口通过已有书签 API 读取目录并保存。

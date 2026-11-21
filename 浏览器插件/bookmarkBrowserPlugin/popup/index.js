@@ -1,18 +1,67 @@
 var login = document.getElementById("login");
 var action = document.getElementById("action");
 var feedback = document.getElementById("content");
+var versionStatus = document.getElementById("versionStatus");
+var newestVersion = document.getElementById("newestVersion");
+var VERSION_QUERY_TIMEOUT_MS = 8000;
 
-(async () => {
-  //初始化
-  login.href = bookmarkHost + "/manage/sso/auth";
-  document.getElementById("version").innerText = version;
-  document.getElementById("about").href = bookmarkHost + "/public/about";
-  await refreshSession();
-  let newestBlock = document.getElementById("newestVersion");
-  newestBlock.href = bookmarkHost + "/static/bookmarkBrowserPlugin.zip";
-  let res = await axios.get("/common/config/global");
-  newestBlock.innerText = res.data.data.map.pluginVersion;
-})();
+login.href = bookmarkHost + "/manage/sso/auth";
+document.getElementById("version").textContent = chrome.runtime.getManifest().version;
+document.getElementById("about").href = bookmarkHost + "/public/about";
+newestVersion.href = bookmarkHost + "/static/bookmarkBrowserPlugin.zip";
+refreshSession();
+refreshLatestVersion();
+
+/**
+ * 查询服务端公布的插件版本
+ */
+async function refreshLatestVersion () {
+  versionStatus.textContent = "正在查询最新版本...";
+  newestVersion.hidden = true;
+  let controller = new AbortController();
+  let timer = window.setTimeout(() => controller.abort(), VERSION_QUERY_TIMEOUT_MS);
+  try {
+    let response = await fetch(bookmarkHost + "/bookmark/api/common/config/global", {
+      method: "GET",
+      headers: {
+        "Accept": "application/json"
+      },
+      credentials: "omit",
+      signal: controller.signal
+    });
+    if (!response.ok) {
+      throw new Error("版本查询请求失败");
+    }
+    let result = await response.json();
+    let publishedVersion = getPublishedPluginVersion(result);
+    if (!publishedVersion) {
+      throw new Error("版本查询响应无效");
+    }
+    versionStatus.textContent = "服务端最新版本：" + publishedVersion;
+    newestVersion.hidden = false;
+  } catch (err) {
+    versionStatus.textContent = "暂时无法查询最新版本";
+    newestVersion.hidden = true;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+/**
+ * 读取服务端公布的有效插件版本
+ * @param {*} result
+ * @returns {string|null}
+ */
+function getPublishedPluginVersion (result) {
+  if (!result || result.code !== 1 || !result.data || !result.data.map) {
+    return null;
+  }
+  let publishedVersion = result.data.map.pluginVersion;
+  if (typeof publishedVersion !== "string" || publishedVersion.trim() === "") {
+    return null;
+  }
+  return publishedVersion;
+}
 
 /**
  * 读取后台登录状态

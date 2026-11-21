@@ -1,7 +1,7 @@
 {
   "name": "签签世界",
   "description": "云书签管理平台",
-  "version": "1.0",
+  "version": "1.1",
   "manifest_version": 3,
   "permissions": ["activeTab", "contextMenus", "storage"],
   "host_permissions": ["https://bm.fleyx.com/*"],
