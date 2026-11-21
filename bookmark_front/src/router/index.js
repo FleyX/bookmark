@@ -7,7 +7,10 @@ import { checkJwtValid } from "@/util/UserUtil";
 /**
  * 管理后台子路由，页面权限由后端管理员 URL 鉴权承担
  */
-const adminChildren = [{ path: "user", component: () => import("@/views/admin/user/index.vue") }];
+const adminChildren = [
+  { path: "user", component: () => import("@/views/admin/user/index.vue") },
+  { path: "bookmarkOps", component: () => import("@/views/admin/bookmarkOps/index.vue") },
+];
 
 const routes = [
   { path: "/", component: () => import("@/views/home/index.vue") },

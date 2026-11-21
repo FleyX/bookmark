@@ -29,13 +29,16 @@
 <script>
 import { markRaw } from "vue";
 import { mapState } from "pinia";
-import { BookOutlined, HomeOutlined, UserOutlined } from "@ant-design/icons-vue";
+import { BookOutlined, HomeOutlined, ToolOutlined, UserOutlined } from "@ant-design/icons-vue";
 import { useGlobalConfigStore } from "@/store/globalConfig";
 
 /**
  * 管理员拥有相同后台权限，菜单不读取资源列表
  */
-const MENUS = [{ key: "/admin/user", label: "用户管理", icon: markRaw(UserOutlined) }];
+const MENUS = [
+  { key: "/admin/user", label: "用户管理", icon: markRaw(UserOutlined) },
+  { key: "/admin/bookmarkOps", label: "书签运维", icon: markRaw(ToolOutlined) },
+];
 
 export default {
   name: "AdminSide",
