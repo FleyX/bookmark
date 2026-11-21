@@ -46,7 +46,7 @@
 import PublicSwitch from "@/components/public/Switch.vue";
 import httpUtil from "@/util/HttpUtil.js";
 import { LockOutlined, UserOutlined } from "@ant-design/icons-vue";
-import { useGlobalConfigStore } from "@/store/globalConfig";
+import { replaceSession } from "@/store/index";
 
 export default {
   name: "Register",
@@ -101,7 +101,7 @@ export default {
         return;
       }
       let res = await httpUtil.put("/user", null, this.form);
-      await useGlobalConfigStore().setToken(res);
+      await replaceSession(res);
       this.$router.replace("/");
     },
   },

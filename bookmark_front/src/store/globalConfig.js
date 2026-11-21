@@ -1,9 +1,13 @@
 import { defineStore } from "pinia";
 import localforage from "localforage";
 import HttpUtil from "../util/HttpUtil";
+import { isValidUserId } from "./bookmarkSnapshot";
 
 /** localforage 中保存token的键，旧版登录态共用 */
 const TOKEN = "token";
+let loginPromise = null;
+let loginPromiseSessionId = null;
+let tokenStorageQueue = Promise.resolve();
 
 export const useGlobalConfigStore = defineStore("globalConfig", {
   state: () => ({
@@ -16,7 +20,11 @@ export const useGlobalConfigStore = defineStore("globalConfig", {
      */
     token: null,
     /**
-     * 是否已经初始化完成,避免多次重复初始化
+     * 会话轮次。令牌替换和清理时递增，用于丢弃旧请求的副作用。
+     */
+    sessionId: 0,
+    /**
+     * 用户信息是否已经初始化完成
      */
     isInit: false,
     /**
@@ -35,37 +43,115 @@ export const useGlobalConfigStore = defineStore("globalConfig", {
   actions: {
     //未登录需要进行的初始化
     async noLoginInit() {
+      const startSessionId = this.sessionId;
+      let token;
       try {
-        this.serverConfig = await HttpUtil.get("/common/config/global");
+        token = await localforage.getItem(TOKEN);
       } catch {
-        //配置请求失败不阻断后续初始化，按无配置处理
-        this.serverConfig = {};
+        //令牌读取失败也允许页面继续渲染，受保护路由会按未登录处理。
       }
-      let token = await localforage.getItem(TOKEN);
-      if (token) {
+      if (token && this.isSessionActive(startSessionId)) {
+        this.sessionId += 1;
         this.token = token;
         window.jwtToken = token;
       }
+      //配置请求不阻塞首屏，失败或较慢时继续保持空配置，成功后再响应式更新。
+      HttpUtil.get("/common/config/global", null, false)
+        .then((config) => {
+          this.serverConfig = config;
+        })
+        .catch(() => {});
     },
-    //登陆后的，初始化数据
+    /**
+     * 获取并校验当前账号身份。失败后保持可重试状态。
+     */
     async loginInit() {
-      if (this.isInit) {
-        return;
+      if (this.isInit && this.userInfo) {
+        return this.userInfo;
       }
-      this.userInfo = await HttpUtil.get("/user/currentUserInfo");
-      this.isInit = true;
+      const sessionId = this.sessionId;
+      if (loginPromise && loginPromiseSessionId === sessionId) {
+        return loginPromise;
+      }
+      const currentPromise = (async () => {
+        const userInfo = await HttpUtil.get("/user/currentUserInfo");
+        if (!this.isSessionActive(sessionId)) {
+          return null;
+        }
+        if (!userInfo || !isValidUserId(userInfo.userId)) {
+          throw new Error("当前用户信息无效");
+        }
+        this.userInfo = userInfo;
+        this.isInit = true;
+        return userInfo;
+      })();
+      loginPromise = currentPromise;
+      loginPromiseSessionId = sessionId;
+      try {
+        return await currentPromise;
+      } catch (error) {
+        if (this.isSessionActive(sessionId)) {
+          this.userInfo = null;
+          this.isInit = false;
+        }
+        throw error;
+      } finally {
+        if (loginPromise === currentPromise) {
+          loginPromise = null;
+          loginPromiseSessionId = null;
+        }
+      }
     },
-    async setToken(token) {
-      await localforage.setItem(TOKEN, token);
-      window.jwtToken = token;
-      this.token = token;
+    isSessionActive(sessionId) {
+      return this.sessionId === sessionId;
     },
-    async clear() {
-      await localforage.removeItem(TOKEN);
-      window.jwtToken = null;
+    /**
+     * 立即切换会话身份并清空旧会话的内存状态。持久化由调用方统一协调。
+     */
+    invalidateSession() {
+      this.sessionId += 1;
       this.userInfo = null;
       this.token = null;
       this.isInit = false;
+      window.jwtToken = null;
+    },
+    storeToken(token) {
+      const sessionId = this.sessionId;
+      tokenStorageQueue = tokenStorageQueue
+        .catch(() => {})
+        .then(async () => {
+          if (!this.isSessionActive(sessionId)) {
+            return false;
+          }
+          await localforage.setItem(TOKEN, token);
+          if (!this.isSessionActive(sessionId)) {
+            const storedToken = await localforage.getItem(TOKEN);
+            if (storedToken === token) {
+              await localforage.removeItem(TOKEN);
+            }
+            return false;
+          }
+          this.token = token;
+          window.jwtToken = token;
+          return true;
+        });
+      return tokenStorageQueue;
+    },
+    removeToken(sessionId, expectedToken) {
+      tokenStorageQueue = tokenStorageQueue
+        .catch(() => {})
+        .then(async () => {
+          if (!this.isSessionActive(sessionId)) {
+            return false;
+          }
+          const storedToken = await localforage.getItem(TOKEN);
+          if (!this.isSessionActive(sessionId) || storedToken !== expectedToken) {
+            return false;
+          }
+          await localforage.removeItem(TOKEN);
+          return this.isSessionActive(sessionId);
+        });
+      return tokenStorageQueue;
     },
   },
 });

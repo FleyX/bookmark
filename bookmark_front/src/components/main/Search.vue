@@ -56,6 +56,8 @@ import HttpUtil from "@/util/HttpUtil";
 import { useGlobalConfigStore } from "@/store/globalConfig";
 import { useTreeDataStore } from "@/store/treeData";
 
+const DEFAULT_SEARCH_ENGINE = { icon: "icon-baidu", name: "百度", url: "https://www.baidu.com/s?ie=UTF-8&wd=%s" };
+
 export default {
   name: "MainSearch",
   components: { CopyOutlined, PushpinOutlined, SearchOutlined },
@@ -70,14 +72,11 @@ export default {
       //上下选中
       selectIndex: null,
       searchEngineList: [],
-      checkedSearchEngine: { icon: "icon-baidu", name: "百度", url: "https://www.baidu.com/s?ie=UTF-8&wd=%s" },
+      checkedSearchEngine: DEFAULT_SEARCH_ENGINE,
     };
   },
-  async mounted() {
-    if (useGlobalConfigStore().token != null) {
-      this.searchEngineList = await HttpUtil.get("/searchEngine/list");
-      this.checkedSearchEngine = this.searchEngineList.find((item) => item.checked === 1);
-    }
+  mounted() {
+    this.loadSearchEngine().catch(() => {});
   },
   computed: {
     ...mapState(useTreeDataStore, ["totalTreeData", "homePinBookmarkIdMap"]),
@@ -87,8 +86,35 @@ export default {
     value(newVal) {
       this.search(newVal);
     },
+    userInfo() {
+      this.list = [];
+      this.selectIndex = null;
+      this.searchEngineList = [];
+      this.checkedSearchEngine = DEFAULT_SEARCH_ENGINE;
+      this.loadSearchEngine().catch(() => {});
+    },
+    totalTreeData() {
+      if (this.value) {
+        this.search(this.value);
+      }
+    },
   },
   methods: {
+    async loadSearchEngine() {
+      const globalConfig = useGlobalConfigStore();
+      const sessionId = globalConfig.sessionId;
+      const owner = globalConfig.userInfo?.userId;
+      if (owner == null) {
+        this.searchEngineList = [];
+        return;
+      }
+      const list = await HttpUtil.get("/searchEngine/list");
+      if (!globalConfig.isSessionActive(sessionId) || globalConfig.userInfo?.userId !== owner) {
+        return;
+      }
+      this.searchEngineList = list;
+      this.checkedSearchEngine = this.searchEngineList.find((item) => item.checked === 1) || DEFAULT_SEARCH_ENGINE;
+    },
     searchIconClick() {
       if (this.userInfo == null) {
         this.searchEngineList = [];

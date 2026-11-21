@@ -54,6 +54,16 @@ public class BookmarkController {
     }
 
     /**
+     * 获取当前登录用户对应版本的书签快照
+     *
+     * @return com.fanxb.bookmark.common.entity.Result
+     */
+    @GetMapping("/currentUser/snapshot")
+    public Result getCurrentUserSnapshot() {
+        return Result.success(bookmarkService.getCurrentUserSnapshot(UserContextHolder.get().getUserId()));
+    }
+
+    /**
      * Description: 上传书签备份文件，并解析
      *
      * @param file 文件

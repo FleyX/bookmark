@@ -7,6 +7,7 @@ import java.util.Set;
 import org.springframework.web.multipart.MultipartFile;
 
 import com.fanxb.bookmark.business.bookmark.entity.MoveNodeBody;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSnapshotVo;
 import com.fanxb.bookmark.common.entity.po.Bookmark;
 
 /**
@@ -44,6 +45,14 @@ public interface BookmarkService {
      * @date 2019/12/14 0:02
      */
     Map<String, List<Bookmark>> getOneBookmarkTree(int userId);
+
+    /**
+     * 获取用户书签数据和对应版本的一致快照
+     *
+     * @param userId 用户id
+     * @return 书签快照
+     */
+    BookmarkSnapshotVo getCurrentUserSnapshot(int userId);
 
     /**
      * Description: 解析书签文件

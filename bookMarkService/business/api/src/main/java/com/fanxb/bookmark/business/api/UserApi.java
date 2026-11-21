@@ -6,6 +6,14 @@ package com.fanxb.bookmark.business.api;
  */
 public interface UserApi {
     /**
+     * 获取用户书签版本
+     *
+     * @param userId 用户id
+     * @return 当前版本
+     */
+    int getVersion(int userId);
+
+    /**
      * 版本自增
      *
      * @param userId 用户id
