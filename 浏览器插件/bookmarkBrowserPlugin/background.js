@@ -1,25 +1,82 @@
 importScripts("static/js/config.js");
 
+var ADD_BOOKMARK_MENU_ID = "addBookmark";
+var BOOKMARK_DRAFT_PREFIX = "bookmarkDraft:";
+
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.create(
-    {
-      title: '添加到书签',
-      id: "addBookmark",
-    },
-    () => console.debug("创建右键菜单成功")
-  );
+  chrome.contextMenus.removeAll(function () {
+    void chrome.runtime.lastError;
+    chrome.contextMenus.create(
+      {
+        title: '添加到书签',
+        id: ADD_BOOKMARK_MENU_ID,
+      },
+      function () {
+        void chrome.runtime.lastError;
+      }
+    );
+  });
 });
-
-
 
 chrome.contextMenus.onClicked.addListener(async function (info, tab) {
-  let body = {
-    name: tab.title,
-    url: tab.url,
-    iconUrl: tab.favIconUrl
-  };
-  sendToContent(tab.id, { code: "addBookmark", data: body, token: await getVal("token") });
+  if (info.menuItemId !== ADD_BOOKMARK_MENU_ID) {
+    return;
+  }
+  if (!tab || !isHttpPage(tab.url)) {
+    await openBookmarkErrorWindow("unsupported");
+    return;
+  }
+  await openBookmarkForTab(tab);
 });
+
+async function openBookmarkForTab (tab) {
+  let draftId = crypto.randomUUID();
+  let draftKey = BOOKMARK_DRAFT_PREFIX + draftId;
+  try {
+    await setSessionVal(draftKey, {
+      name: typeof tab.title === "string" && tab.title.trim() ? tab.title : tab.url,
+      url: tab.url
+    });
+    await openBookmarkWindow("#draft=" + draftId);
+  } catch (err) {
+    await removeSessionVal(draftKey);
+    await openBookmarkErrorWindow("open-failed");
+  }
+}
+
+function openBookmarkWindow (hash) {
+  return new Promise((resolve, reject) => {
+    chrome.windows.create({
+      type: "popup",
+      url: chrome.runtime.getURL("bookmark/index.html") + hash,
+      width: 560,
+      height: 720
+    }, function (window) {
+      if (chrome.runtime.lastError || !window) {
+        reject(new Error("收藏窗口打开失败"));
+        return;
+      }
+      resolve(window);
+    });
+  });
+}
+
+async function openBookmarkErrorWindow (marker) {
+  try {
+    await openBookmarkWindow("#" + marker);
+  } catch (err) {
+    // 窗口创建失败时没有可用的扩展界面可展示错误。
+  }
+}
+
+function isHttpPage (url) {
+  try {
+    let protocol = new URL(url).protocol;
+    return protocol === "http:" || protocol === "https:";
+  } catch (err) {
+    return false;
+  }
+}
 
 
 // 接收content/popup发送的消息
@@ -82,18 +139,6 @@ function isTrustedLoginContentSender (sender) {
 }
 
 /**
- * 向content发送消息
- * @param {*} tabId 
- * @param {*} data 
- */
-function sendToContent (tabId, data) {
-  data.receiver = "content";
-  chrome.tabs.sendMessage(tabId, data, () => {
-    void chrome.runtime.lastError;
-  })
-}
-
-/**
  * 设置值
  * @param {*} key 
  * @param {*} val 
@@ -128,6 +173,27 @@ function getVal (key) {
         value = null;
       }
       resolve(value);
+    })
+  })
+}
+
+function setSessionVal (key, val) {
+  return new Promise((resolve, reject) => {
+    chrome.storage.session.set({ [key]: val }, function () {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+        return;
+      }
+      resolve();
+    })
+  })
+}
+
+function removeSessionVal (key) {
+  return new Promise(resolve => {
+    chrome.storage.session.remove(key, function () {
+      void chrome.runtime.lastError;
+      resolve();
     })
   })
 }

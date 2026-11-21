@@ -3,7 +3,8 @@
   "description": "云书签管理平台",
   "version": "1.0",
   "manifest_version": 3,
-  "permissions": ["contextMenus", "storage"],
+  "permissions": ["activeTab", "contextMenus", "storage"],
+  "host_permissions": ["https://bm.fleyx.com/*"],
   "chrome_url_overrides": {
     "newtab": "tab/index.html"
   },
@@ -26,8 +27,8 @@
   },
   "content_scripts": [
     {
-      "matches": ["*://*/*"],
-      "js": ["static/js/axios.min.js", "static/js/config.js", "static/js/content.js"]
+      "matches": ["https://bm.fleyx.com/*"],
+      "js": ["static/js/config.js", "static/js/content.js"]
     }
   ]
 }
