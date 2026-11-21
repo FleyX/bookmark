@@ -15,10 +15,11 @@ import {
   shouldAdoptStoredSnapshot,
   shouldApplyServerSnapshot,
 } from "./bookmarkSnapshot";
+import { closeSnapshotChannel, createSnapshotChannel, publishSnapshotNotification, shouldReadNotifiedSnapshot } from "./bookmarkSnapshotSync";
 
 /**书签版本检查间隔 */
 const CHECK_INTERVAL = 5 * 60 * 1000;
-/**本地缓存数据对比间隔 */
+/**不支持跨标签页消息时，本地缓存数据对比间隔 */
 const LOCAL_DATA_CHECK_INTERVAL = 2000;
 /**新增、编辑、删除后的合并刷新窗口 */
 const SNAPSHOT_REFRESH_DELAY = 800;
@@ -82,6 +83,7 @@ let refreshModal = null;
 let refreshSequence = 0;
 let snapshotStorageQueue = Promise.resolve();
 let pendingSnapshotWrite = null;
+let snapshotChannel = null;
 
 function clearTimers() {
   if (timer != null) {
@@ -102,6 +104,36 @@ function queueSnapshotStorage(task) {
   const result = snapshotStorageQueue.catch(() => {}).then(task);
   snapshotStorageQueue = result;
   return result;
+}
+
+function closeSharedSnapshotChannel() {
+  closeSnapshotChannel(snapshotChannel);
+  snapshotChannel = null;
+}
+
+function startSharedSnapshotChannel(store, sessionId, owner) {
+  closeSharedSnapshotChannel();
+  const channel = createSnapshotChannel((notification) => {
+    if (
+      snapshotChannel !== channel ||
+      !isCurrentAccount(sessionId, owner) ||
+      store.owner !== owner ||
+      !store.isInit ||
+      !shouldReadNotifiedSnapshot(notification, owner, store.version, store.pendingSync, store.activeMutations)
+    ) {
+      return;
+    }
+    store.checkLocalData(notification.version).catch(() => {});
+  });
+  if (channel == null) {
+    return null;
+  }
+  snapshotChannel = channel;
+  return channel;
+}
+
+function notifySnapshotWrite(owner, version) {
+  publishSnapshotNotification(snapshotChannel, owner, version);
 }
 
 export const useTreeDataStore = defineStore("treeData", {
@@ -167,6 +199,8 @@ export const useTreeDataStore = defineStore("treeData", {
       this.owner = owner;
       this.pendingSync = false;
       this.cacheWritePending = false;
+      // 初始回填若发现新版本，也要通知已经打开的同类标签页。
+      const initChannel = startSharedSnapshotChannel(this, sessionId, owner);
       this.activeMutations = 0;
       pendingSnapshotWrite = null;
       let hasCachedData = false;
@@ -201,6 +235,9 @@ export const useTreeDataStore = defineStore("treeData", {
         this.startTimers(sessionId, owner);
         this.refreshHomePinList().catch(() => {});
       } catch (error) {
+        if (snapshotChannel === initChannel) {
+          closeSharedSnapshotChannel();
+        }
         if (isCurrentAccount(sessionId, owner)) {
           this.initError = error;
           this.isInit = false;
@@ -214,22 +251,26 @@ export const useTreeDataStore = defineStore("treeData", {
     },
     startTimers(sessionId, owner) {
       clearTimers();
+      const sharedSnapshotChannel = startSharedSnapshotChannel(this, sessionId, owner);
       timer = setInterval(() => {
         if (isCurrentAccount(sessionId, owner)) {
           this.treeDataCheck(false).catch(() => {});
         }
       }, CHECK_INTERVAL);
-      checkLocalDataTimer = setInterval(() => {
-        if (isCurrentAccount(sessionId, owner)) {
-          this.checkLocalData().catch(() => {});
-        }
-      }, LOCAL_DATA_CHECK_INTERVAL);
+      if (sharedSnapshotChannel == null) {
+        checkLocalDataTimer = setInterval(() => {
+          if (isCurrentAccount(sessionId, owner)) {
+            this.checkLocalData().catch(() => {});
+          }
+        }, LOCAL_DATA_CHECK_INTERVAL);
+      }
     },
     /**
      * 清空当前会话内存、计时器和旧弹窗，不触碰持久化快照。
      */
     resetSession() {
       clearTimers();
+      closeSharedSnapshotChannel();
       refreshSequence += 1;
       toastShow = false;
       if (refreshModal) {
@@ -312,7 +353,8 @@ export const useTreeDataStore = defineStore("treeData", {
       const snapshotWrite = {
         owner,
         version: snapshot.version,
-        treeData: toStorable(snapshot.treeData),
+        //原始 HTTP 快照未进入响应式状态，界面使用的是 prepareTreeData 生成的副本。
+        treeData: snapshot.treeData,
       };
       pendingSnapshotWrite = snapshotWrite;
       try {
@@ -320,6 +362,7 @@ export const useTreeDataStore = defineStore("treeData", {
         if (isCurrentAccount(sessionId, owner) && requestSequence === refreshSequence && pendingSnapshotWrite === snapshotWrite) {
           this.cacheWritePending = false;
           pendingSnapshotWrite = null;
+          notifySnapshotWrite(owner, snapshot.version);
         }
       } catch {
         //内存中的版本和树已经对应，保留失败标记供后续检查重试写入。
@@ -532,6 +575,7 @@ export const useTreeDataStore = defineStore("treeData", {
         if (pendingSnapshotWrite === snapshotWrite && isCurrentAccount(sessionId, owner)) {
           this.cacheWritePending = false;
           pendingSnapshotWrite = null;
+          notifySnapshotWrite(owner, snapshotWrite.version);
         }
         return true;
       } catch {
@@ -584,24 +628,34 @@ export const useTreeDataStore = defineStore("treeData", {
     /**
      * 检查当前账号的原子快照是否被其他标签页更新。
      */
-    async checkLocalData() {
+    async checkLocalData(expectedVersion = null) {
       const globalConfig = useGlobalConfigStore();
       const sessionId = globalConfig.sessionId;
       const owner = this.owner;
-      if (owner == null || !isCurrentAccount(sessionId, owner) || this.activeMutations > 0) {
+      if (
+        owner == null ||
+        !isCurrentAccount(sessionId, owner) ||
+        this.activeMutations > 0 ||
+        this.pendingSync ||
+        (expectedVersion != null && this.version != null && expectedVersion <= this.version)
+      ) {
         return;
       }
-      if (!(await this.retryPendingSnapshotWrite(sessionId, owner))) {
-        return;
-      }
+      await this.retryPendingSnapshotWrite(sessionId, owner);
       const snapshot = await loadSnapshot(localforage, owner);
-      if (!isCurrentAccount(sessionId, owner) || !shouldAdoptStoredSnapshot(snapshot, owner, this.version, this.pendingSync)) {
+      if (
+        !isCurrentAccount(sessionId, owner) ||
+        this.activeMutations > 0 ||
+        (expectedVersion != null && (snapshot == null || snapshot.version < expectedVersion)) ||
+        !shouldAdoptStoredSnapshot(snapshot, owner, this.version, this.pendingSync)
+      ) {
         return;
       }
       this.totalTreeData = prepareTreeData(snapshot.treeData);
       this.version = snapshot.version;
       this.owner = snapshot.owner;
       this.cacheWritePending = false;
+      pendingSnapshotWrite = null;
       this.refreshHomePinList().catch(() => {});
     },
   },

@@ -55,8 +55,10 @@ import { CopyOutlined, PushpinOutlined, SearchOutlined } from "@ant-design/icons
 import HttpUtil from "@/util/HttpUtil";
 import { useGlobalConfigStore } from "@/store/globalConfig";
 import { useTreeDataStore } from "@/store/treeData";
+import { createBookmarkSearchCache } from "@/util/BookmarkSearchUtil";
 
 const DEFAULT_SEARCH_ENGINE = { icon: "icon-baidu", name: "百度", url: "https://www.baidu.com/s?ie=UTF-8&wd=%s" };
+const searchCache = createBookmarkSearchCache();
 
 export default {
   name: "MainSearch",
@@ -198,23 +200,7 @@ export default {
       await useTreeDataStore().refreshHomePinList();
     },
     dealSearch(content) {
-      let res = [];
-      let arrs = Object.values(this.totalTreeData);
-      for (let i1 = 0, length1 = arrs.length; i1 < length1; i1++) {
-        for (let i2 = 0, length2 = arrs[i1].length; i2 < length2; i2++) {
-          let item = arrs[i1][i2];
-          if (item.type === 1) {
-            continue;
-          }
-          if (item.searchKey.indexOf(content) > -1) {
-            res.push(item);
-            if (res.length >= 12) {
-              return res;
-            }
-          }
-        }
-      }
-      return res;
+      return searchCache.search(this.totalTreeData, this.localChangeSequence, content);
     },
     //复制
     async copy(event, item) {

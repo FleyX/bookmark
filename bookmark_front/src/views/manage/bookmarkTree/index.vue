@@ -186,7 +186,7 @@ export default {
       this.resetData();
     },
     totalTreeData() {
-      this.resetData();
+      this.syncTreeView();
     },
   },
   async mounted() {
@@ -255,6 +255,24 @@ export default {
       this.loadedKeys = [];
       this.currentSelect = null;
       this.loading = false;
+    },
+    syncTreeView() {
+      this.treeData = this.totalTreeData[""] || [];
+      const treeStore = useTreeDataStore();
+      // 同账号后台回填后，重新绑定已经显示的目录和当前选中的节点。
+      this.loadedKeys = [...new Set([...this.loadedKeys, ...this.expandedKeys])].filter((id) => {
+        const node = treeStore.getById(id);
+        if (!node || node.isLeaf) {
+          return false;
+        }
+        node.children = this.totalTreeData[`${node.path}.${node.bookmarkId}`] || [];
+        return true;
+      });
+      const loaded = new Set(this.loadedKeys);
+      this.expandedKeys = this.expandedKeys.filter((id) => loaded.has(id));
+      this.checkedNodes = this.checkedKeys.map((id) => treeStore.getById(id)).filter(Boolean);
+      this.checkedKeys = this.checkedNodes.map((node) => node.bookmarkId);
+      this.currentSelect = this.currentSelect ? treeStore.getById(this.currentSelect.bookmarkId) : null;
     },
     /**
      * 树节点展开
