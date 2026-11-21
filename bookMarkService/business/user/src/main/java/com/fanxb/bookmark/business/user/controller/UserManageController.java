@@ -2,13 +2,16 @@ package com.fanxb.bookmark.business.user.controller;
 
 import com.fanxb.bookmark.business.user.service.UserManageService;
 import com.fanxb.bookmark.business.user.vo.UserAdminBody;
+import com.fanxb.bookmark.business.user.vo.UserCreateBody;
 import com.fanxb.bookmark.business.user.vo.UserResetPasswordBody;
 import com.fanxb.bookmark.business.user.vo.UserStatusBody;
+import com.fanxb.bookmark.business.user.vo.UserUpdateBody;
 import com.fanxb.bookmark.common.entity.Result;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -50,6 +53,32 @@ public class UserManageController {
     @GetMapping("/detail")
     public Result detail(int userId) {
         return Result.success(userManageService.detail(userId));
+    }
+
+    /**
+     * Description: 管理员新增普通用户
+     *
+     * @param body 新增用户表单
+     * @return com.fanxb.bookmark.common.entity.Result
+     * @author fanxb
+     */
+    @PutMapping
+    public Result create(@Valid @RequestBody UserCreateBody body) {
+        userManageService.create(body);
+        return Result.success();
+    }
+
+    /**
+     * Description: 管理员编辑用户用户名和邮箱
+     *
+     * @param body 编辑用户表单
+     * @return com.fanxb.bookmark.common.entity.Result
+     * @author fanxb
+     */
+    @PostMapping
+    public Result updateProfile(@Valid @RequestBody UserUpdateBody body) {
+        userManageService.updateProfile(body);
+        return Result.success();
     }
 
     /**

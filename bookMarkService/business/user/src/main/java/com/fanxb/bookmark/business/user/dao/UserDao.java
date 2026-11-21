@@ -104,6 +104,17 @@ public interface UserDao extends BaseMapper<User> {
     void updateUsernameByUserId(@Param("userId") int userId, @Param("username") String username);
 
     /**
+     * Description: 管理员更新用户资料，只写用户名和邮箱
+     *
+     * @param userId   用户id
+     * @param username 用户名
+     * @param email    邮箱
+     * @author fanxb
+     */
+    @Update("update user set username=#{username},email=#{email} where userId=#{userId}")
+    void updateProfile(@Param("userId") int userId, @Param("username") String username, @Param("email") String email);
+
+    /**
      * 更新用户新邮箱
      *
      * @param userId   userId

@@ -12,6 +12,8 @@ public:
 admin:
   - "GET:/user/manage/page"
   - "GET:/user/manage/detail"
+  - "PUT:/user/manage"
+  - "POST:/user/manage"
   - "POST:/user/manage/status"
   - "POST:/user/manage/admin"
   - "POST:/user/manage/resetPassword"

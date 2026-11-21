@@ -2,8 +2,12 @@ package com.fanxb.bookmark.business.user.service.impl;
 
 import com.fanxb.bookmark.business.api.BookmarkApi;
 import com.fanxb.bookmark.business.user.dao.UserDao;
+import com.fanxb.bookmark.business.user.service.SearchEngineService;
+import com.fanxb.bookmark.business.user.service.UserService;
+import com.fanxb.bookmark.business.user.vo.UserCreateBody;
 import com.fanxb.bookmark.business.user.vo.UserDetailRes;
 import com.fanxb.bookmark.business.user.vo.UserPageRes;
+import com.fanxb.bookmark.business.user.vo.UserUpdateBody;
 import com.fanxb.bookmark.common.entity.po.User;
 import com.fanxb.bookmark.common.exception.CustomException;
 import com.fanxb.bookmark.common.exception.FormDataException;
@@ -15,17 +19,22 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DuplicateKeyException;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -47,11 +56,103 @@ class UserManageServiceImplTest {
     @Mock
     private BookmarkApi bookmarkApi;
 
+    @Mock
+    private SearchEngineService searchEngineService;
+
     private UserManageServiceImpl userManageService;
 
     @BeforeEach
     void setUp() {
-        userManageService = new UserManageServiceImpl(userDao, userStateService, bookmarkApi);
+        userManageService = new UserManageServiceImpl(userDao, userStateService, bookmarkApi, searchEngineService);
+    }
+
+    @Test
+    void testCreateInitializesNormalUserAndSearchEngine() {
+        UserCreateBody body = buildCreateBody("new_user", "new@test.com", "secret1");
+        doAnswer(invocation -> {
+            invocation.getArgument(0, User.class).setUserId(7);
+            return null;
+        }).when(userDao).addOne(org.mockito.ArgumentMatchers.any(User.class));
+
+        long before = System.currentTimeMillis();
+        userManageService.create(body);
+        long after = System.currentTimeMillis();
+
+        org.mockito.ArgumentCaptor<User> captor = org.mockito.ArgumentCaptor.forClass(User.class);
+        verify(userDao).addOne(captor.capture());
+        User created = captor.getValue();
+        assertEquals("new_user", created.getUsername());
+        assertEquals("new@test.com", created.getEmail());
+        assertEquals(UserService.DEFAULT_ICON, created.getIcon());
+        assertEquals(HashUtil.getPassword("secret1"), created.getPassword());
+        assertEquals(0, created.getVersion());
+        assertFalse(created.getIsAdmin());
+        assertNull(created.getStatus());
+        assertTrue(created.getCreateTime() >= before && created.getCreateTime() <= after);
+        assertEquals(created.getCreateTime(), created.getLastLoginTime());
+        verify(searchEngineService).newUserInit(7);
+    }
+
+    @Test
+    void testCreateDuplicateUsernameReturnsClearFormError() {
+        doThrow(new DuplicateKeyException("Duplicate entry 'new_user' for key 'user.userNameIndex'"))
+                .when(userDao).addOne(org.mockito.ArgumentMatchers.any(User.class));
+
+        FormDataException e = assertThrows(FormDataException.class,
+                () -> userManageService.create(buildCreateBody("new_user", "new@test.com", "secret1")));
+
+        assertEquals("用户名已存在", e.getMessage());
+        verify(searchEngineService, never()).newUserInit(anyInt());
+    }
+
+    @Test
+    void testCreateDuplicateEmailReturnsClearFormError() {
+        doThrow(new DuplicateKeyException("Duplicate entry 'new@test.com' for key 'user.emailIndex'"))
+                .when(userDao).addOne(org.mockito.ArgumentMatchers.any(User.class));
+
+        FormDataException e = assertThrows(FormDataException.class,
+                () -> userManageService.create(buildCreateBody("new_user", "new@test.com", "secret1")));
+
+        assertEquals("邮箱已存在", e.getMessage());
+        verify(searchEngineService, never()).newUserInit(anyInt());
+    }
+
+    @Test
+    void testUpdateProfileOnlyWritesUsernameAndEmail() {
+        User target = buildUser(2, 1, true);
+        target.setPassword("existing-password");
+        when(userDao.selectByUserIdForUpdate(2)).thenReturn(target);
+        UserUpdateBody body = buildUpdateBody(2, "updated_user", "updated@test.com");
+
+        userManageService.updateProfile(body);
+
+        verify(userDao).selectByUserIdForUpdate(2);
+        verify(userDao).updateProfile(2, "updated_user", "updated@test.com");
+        verifyNoMoreInteractions(userDao);
+    }
+
+    @Test
+    void testUpdateProfileTargetNotExist() {
+        when(userDao.selectByUserIdForUpdate(9)).thenReturn(null);
+
+        FormDataException e = assertThrows(FormDataException.class,
+                () -> userManageService.updateProfile(buildUpdateBody(9, "updated_user", "updated@test.com")));
+
+        assertEquals("用户不存在", e.getMessage());
+        verify(userDao, never()).updateProfile(anyInt(), org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void testUpdateProfileDuplicateEmailReturnsClearFormError() {
+        when(userDao.selectByUserIdForUpdate(2)).thenReturn(buildUser(2, 1, false));
+        doThrow(new DuplicateKeyException("Duplicate entry 'updated@test.com' for key 'user.emailIndex'"))
+                .when(userDao).updateProfile(2, "updated_user", "updated@test.com");
+
+        FormDataException e = assertThrows(FormDataException.class,
+                () -> userManageService.updateProfile(buildUpdateBody(2, "updated_user", "updated@test.com")));
+
+        assertEquals("邮箱已存在", e.getMessage());
     }
 
     @Test
@@ -240,5 +341,21 @@ class UserManageServiceImplTest {
         user.setStatus(status);
         user.setIsAdmin(isAdmin);
         return user;
+    }
+
+    private UserCreateBody buildCreateBody(String username, String email, String password) {
+        UserCreateBody body = new UserCreateBody();
+        body.setUsername(username);
+        body.setEmail(email);
+        body.setPassword(password);
+        return body;
+    }
+
+    private UserUpdateBody buildUpdateBody(int userId, String username, String email) {
+        UserUpdateBody body = new UserUpdateBody();
+        body.setUserId(userId);
+        body.setUsername(username);
+        body.setEmail(email);
+        return body;
     }
 }

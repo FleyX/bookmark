@@ -7,6 +7,7 @@
 
     <div class="toolbar">
       <a-input-search v-model:value="keyword" class="searchInput" placeholder="搜索用户名/邮箱" allow-clear @search="search" />
+      <a-button type="primary" @click="openCreate">新增用户</a-button>
     </div>
 
     <div class="tableWrap">
@@ -15,7 +16,7 @@
         :data-source="list"
         :loading="loading"
         :pagination="pagination"
-        :scroll="{ x: 1132 }"
+        :scroll="{ x: 1192 }"
         row-key="userId"
         @change="tableChange">
         <template #bodyCell="{ column, record }">
@@ -32,6 +33,8 @@
           <template v-else-if="column.dataIndex === 'lastLoginTime'">{{ formatTime(record.lastLoginTime) }}</template>
           <template v-else-if="column.dataIndex === 'operation'">
             <a class="actionLink" @click="openDetail(record)">详情</a>
+            <a-divider type="vertical" />
+            <a class="actionLink" @click="openEdit(record)">编辑</a>
             <a-divider type="vertical" />
             <a class="actionLink" @click="toggleAdmin(record)">{{ record.isAdmin ? "撤销管理员" : "授予管理员" }}</a>
             <a-divider type="vertical" />
@@ -77,6 +80,37 @@
     </a-drawer>
 
     <a-modal
+      v-model:open="profileVisible"
+      :title="profileTitle"
+      :width="500"
+      :confirm-loading="profileSaving"
+      :cancel-button-props="{ disabled: profileSaving }"
+      :closable="!profileSaving"
+      :keyboard="!profileSaving"
+      :mask-closable="!profileSaving"
+      ok-text="保存"
+      cancel-text="取消"
+      destroy-on-close
+      @ok="saveProfile">
+      <a-form ref="profileFormRef" class="dialogForm" :model="profileForm" :rules="profileRules" :label-col="{ span: 5 }" :wrapper-col="{ span: 18 }">
+        <a-form-item label="用户名" name="username">
+          <a-input v-model:value="profileForm.username" :disabled="profileSaving" placeholder="1-20位字母、数字或下划线" />
+        </a-form-item>
+        <a-form-item label="邮箱" name="email">
+          <a-input v-model:value="profileForm.email" :disabled="profileSaving" placeholder="请输入邮箱" />
+        </a-form-item>
+        <template v-if="profileMode === 'create'">
+          <a-form-item label="初始密码" name="password">
+            <a-input-password v-model:value="profileForm.password" :disabled="profileSaving" placeholder="6-18位密码" />
+          </a-form-item>
+          <a-form-item label="确认密码" name="confirm">
+            <a-input-password v-model:value="profileForm.confirm" :disabled="profileSaving" placeholder="请再次输入初始密码" />
+          </a-form-item>
+        </template>
+      </a-form>
+    </a-modal>
+
+    <a-modal
       v-model:open="passwordVisible"
       :title="`重置密码 - ${currentUser.username || ''}`"
       :width="480"
@@ -114,7 +148,16 @@ export default {
   name: "AdminUser",
   components: { DownOutlined },
   data() {
-    const validateConfirm = (rule, value, callback) => {
+    const validateProfileConfirm = (rule, value, callback) => {
+      if (!value) {
+        callback(new Error("请再次输入初始密码"));
+      } else if (value !== this.profileForm.password) {
+        callback(new Error("两次输入的密码不一致"));
+      } else {
+        callback();
+      }
+    };
+    const validatePasswordConfirm = (rule, value, callback) => {
       if (!value) {
         callback(new Error("请再次输入新密码"));
       } else if (value !== this.passwordForm.password) {
@@ -143,18 +186,39 @@ export default {
         { title: "身份", dataIndex: "isAdmin", width: 100 },
         { title: "注册时间", dataIndex: "createTime", width: 160 },
         { title: "最近登录", dataIndex: "lastLoginTime", width: 160 },
-        { title: "操作", dataIndex: "operation", width: 220 },
+        { title: "操作", dataIndex: "operation", width: 280 },
       ],
       detailVisible: false,
       detailLoading: false,
       detail: {},
       currentUser: {},
+      profileVisible: false,
+      profileSaving: false,
+      profileMode: "create",
+      editingUserId: null,
+      profileForm: { username: "", email: "", password: "", confirm: "" },
+      profileRules: {
+        username: [
+          { required: true, whitespace: true, message: "请输入用户名", trigger: "blur" },
+          { pattern: /^[a-zA-Z0-9_]{1,20}$/, message: "用户名为1-20位字母、数字或下划线组合", trigger: "blur" },
+        ],
+        email: [
+          { required: true, whitespace: true, message: "请输入邮箱", trigger: "blur" },
+          { type: "email", message: "请输入有效邮箱地址", trigger: "blur" },
+          { max: 40, message: "邮箱最多40个字符", trigger: "blur" },
+        ],
+        password: [
+          { required: true, message: "请输入初始密码", trigger: "blur" },
+          { pattern: /^\w{6,18}$/, message: "密码为6-18位组合", trigger: "blur" },
+        ],
+        confirm: [{ validator: validateProfileConfirm, trigger: "blur" }],
+      },
       passwordVisible: false,
       passwordSaving: false,
       passwordForm: { password: "", confirm: "" },
       passwordRules: {
         password: [{ required: true, whitespace: true, message: "请输入新密码", trigger: "blur" }],
-        confirm: [{ validator: validateConfirm, trigger: "blur" }],
+        confirm: [{ validator: validatePasswordConfirm, trigger: "blur" }],
       },
     };
   },
@@ -164,6 +228,9 @@ export default {
     },
     detailTitle() {
       return this.currentUser.username ? `用户详情 - ${this.currentUser.username}` : "用户详情";
+    },
+    profileTitle() {
+      return this.profileMode === "create" ? "新增用户" : "编辑用户";
     },
   },
   created() {
@@ -204,6 +271,74 @@ export default {
         this.toggleStatus(record);
       } else if (key === "resetPassword") {
         this.openResetPassword(record);
+      }
+    },
+    openCreate() {
+      this.profileMode = "create";
+      this.editingUserId = null;
+      this.profileForm = { username: "", email: "", password: "", confirm: "" };
+      this.profileVisible = true;
+      this.clearProfileValidation();
+    },
+    openEdit(record) {
+      this.profileMode = "edit";
+      this.editingUserId = record.userId;
+      this.profileForm = {
+        username: record.username,
+        email: record.email,
+        password: "",
+        confirm: "",
+      };
+      this.profileVisible = true;
+      this.clearProfileValidation();
+    },
+    clearProfileValidation() {
+      this.$nextTick(() => this.$refs.profileFormRef?.clearValidate());
+    },
+    async saveProfile() {
+      try {
+        await this.$refs.profileFormRef.validate();
+      } catch {
+        return;
+      }
+      this.profileSaving = true;
+      const { username, email, password } = this.profileForm;
+      try {
+        if (this.profileMode === "create") {
+          await HttpUtil.put("/user/manage", null, { username, email, password });
+          this.$message.success("创建成功");
+          this.profileVisible = false;
+          this.keyword = username;
+          this.searchedKeyword = this.keyword;
+          this.pagination.current = 1;
+          await this.loadList();
+        } else {
+          const userId = this.editingUserId;
+          await HttpUtil.post("/user/manage", null, { userId, username, email });
+          this.syncEditedProfile(userId, username, email);
+          this.$message.success("保存成功");
+          this.profileVisible = false;
+          await this.loadList();
+        }
+      } catch (err) {
+        console.error(err);
+      } finally {
+        this.profileSaving = false;
+      }
+    },
+    syncEditedProfile(userId, username, email) {
+      if (this.detailVisible && this.detail.userId === userId) {
+        this.detail.username = username;
+        this.detail.email = email;
+      }
+      if (this.currentUser.userId === userId) {
+        this.currentUser.username = username;
+        this.currentUser.email = email;
+      }
+      const globalConfig = useGlobalConfigStore();
+      if (globalConfig.userInfo && globalConfig.userInfo.userId === userId) {
+        globalConfig.userInfo.username = username;
+        globalConfig.userInfo.email = email;
       }
     },
     async openDetail(record) {

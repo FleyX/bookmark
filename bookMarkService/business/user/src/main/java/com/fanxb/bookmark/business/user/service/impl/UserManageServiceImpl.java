@@ -2,10 +2,14 @@ package com.fanxb.bookmark.business.user.service.impl;
 
 import com.fanxb.bookmark.business.api.BookmarkApi;
 import com.fanxb.bookmark.business.user.dao.UserDao;
+import com.fanxb.bookmark.business.user.service.SearchEngineService;
 import com.fanxb.bookmark.business.user.service.UserManageService;
+import com.fanxb.bookmark.business.user.service.UserService;
+import com.fanxb.bookmark.business.user.vo.UserCreateBody;
 import com.fanxb.bookmark.business.user.vo.UserDetailRes;
 import com.fanxb.bookmark.business.user.vo.UserItemRes;
 import com.fanxb.bookmark.business.user.vo.UserPageRes;
+import com.fanxb.bookmark.business.user.vo.UserUpdateBody;
 import com.fanxb.bookmark.common.entity.po.User;
 import com.fanxb.bookmark.common.exception.CustomException;
 import com.fanxb.bookmark.common.exception.FormDataException;
@@ -13,11 +17,13 @@ import com.fanxb.bookmark.common.service.UserStateService;
 import com.fanxb.bookmark.common.util.HashUtil;
 import com.fanxb.bookmark.common.util.StringUtil;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 类功能简述：用户管理服务实现
@@ -42,6 +48,8 @@ public class UserManageServiceImpl implements UserManageService {
     private final UserStateService userStateService;
 
     private final BookmarkApi bookmarkApi;
+
+    private final SearchEngineService searchEngineService;
 
     @Override
     public UserPageRes page(int pageNum, int pageSize, String keyword) {
@@ -72,6 +80,41 @@ public class UserManageServiceImpl implements UserManageService {
         res.setIsAdmin(Boolean.TRUE.equals(user.getIsAdmin()));
         res.setBookmarkCount(bookmarkApi.countBookmarkByUserId(userId));
         return res;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void create(UserCreateBody body) {
+        User user = new User();
+        user.setUsername(body.getUsername());
+        user.setEmail(body.getEmail());
+        user.setIcon(UserService.DEFAULT_ICON);
+        user.setPassword(HashUtil.getPassword(body.getPassword()));
+        long now = System.currentTimeMillis();
+        user.setCreateTime(now);
+        user.setLastLoginTime(now);
+        user.setVersion(0);
+        user.setIsAdmin(false);
+        try {
+            userDao.addOne(user);
+        } catch (DuplicateKeyException e) {
+            throw toDuplicateException(e);
+        }
+        searchEngineService.newUserInit(user.getUserId());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateProfile(UserUpdateBody body) {
+        User target = userDao.selectByUserIdForUpdate(body.getUserId());
+        if (target == null) {
+            throw new FormDataException("用户不存在");
+        }
+        try {
+            userDao.updateProfile(body.getUserId(), body.getUsername(), body.getEmail());
+        } catch (DuplicateKeyException e) {
+            throw toDuplicateException(e);
+        }
     }
 
     @Override
@@ -132,6 +175,18 @@ public class UserManageServiceImpl implements UserManageService {
             throw new FormDataException("用户不存在");
         }
         return user;
+    }
+
+    private FormDataException toDuplicateException(DuplicateKeyException e) {
+        String message = e.getMostSpecificCause().getMessage();
+        String detail = message == null ? "" : message.toLowerCase(Locale.ROOT);
+        if (detail.contains("usernameindex")) {
+            return new FormDataException("用户名已存在");
+        }
+        if (detail.contains("emailindex")) {
+            return new FormDataException("邮箱已存在");
+        }
+        return new FormDataException("用户名或邮箱已存在");
     }
 
     private UserItemRes toItemRes(User user) {

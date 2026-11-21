@@ -1,7 +1,9 @@
 package com.fanxb.bookmark.business.user.service;
 
+import com.fanxb.bookmark.business.user.vo.UserCreateBody;
 import com.fanxb.bookmark.business.user.vo.UserDetailRes;
 import com.fanxb.bookmark.business.user.vo.UserPageRes;
+import com.fanxb.bookmark.business.user.vo.UserUpdateBody;
 
 /**
  * 类功能简述：用户管理服务
@@ -29,6 +31,22 @@ public interface UserManageService {
      * @author fanxb
      */
     UserDetailRes detail(int userId);
+
+    /**
+     * Description: 管理员创建普通用户并初始化个人搜索引擎
+     *
+     * @param body 新增用户表单
+     * @author fanxb
+     */
+    void create(UserCreateBody body);
+
+    /**
+     * Description: 管理员编辑用户用户名和邮箱
+     *
+     * @param body 编辑用户表单
+     * @author fanxb
+     */
+    void updateProfile(UserUpdateBody body);
 
     /**
      * Description: 启用/禁用用户，禁用后旧 JWT 失效
