@@ -74,4 +74,12 @@ public interface UserManageService {
      * @author fanxb
      */
     void resetPassword(int userId, String password);
+
+    /**
+     * Description: 永久删除用户，由数据库级联清理个人数据并解除反馈关联
+     *
+     * @param userId 用户id
+     * @author fanxb
+     */
+    void delete(int userId);
 }

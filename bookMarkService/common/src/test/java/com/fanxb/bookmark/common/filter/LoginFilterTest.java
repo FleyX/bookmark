@@ -8,6 +8,7 @@ import com.fanxb.bookmark.common.permission.PermissionRegistry;
 import com.fanxb.bookmark.common.service.LoginUserLogService;
 import com.fanxb.bookmark.common.service.UserStateService;
 import com.fanxb.bookmark.common.util.JwtUtil;
+import com.fanxb.bookmark.common.util.UserContextHolder;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
@@ -28,10 +29,12 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -111,26 +114,27 @@ class LoginFilterTest {
     }
 
     @Test
-    void testUnregisteredUrlPassAfterLoginWithoutAdminLookup() throws Exception {
+    void testUnregisteredUrlPassAfterAccountLookupWithoutAdminPermission() throws Exception {
         mockRequest("GET", "/bookmark/currentUser", jwt(1));
         when(permissionRegistry.getPublicPatterns()).thenReturn(List.of());
+        when(commonUserDao.selectAdminStatusByUserId(1)).thenReturn(0);
 
         loginFilter.doFilter(request, response, filterChain);
 
         verify(filterChain).doFilter(request, response);
         verify(loginUserLogService).logToRedis();
-        verifyNoInteractions(commonUserDao);
+        verify(commonUserDao).selectAdminStatusByUserId(1);
     }
 
     @Test
     void testAdminUrlAllowedForEnabledAdmin() throws Exception {
         mockRequest("GET", "/user/manage/page", jwt(1));
         when(permissionRegistry.isAdmin("GET:/user/manage/page")).thenReturn(true);
-        when(commonUserDao.countEnabledAdmin(1)).thenReturn(1);
+        when(commonUserDao.selectAdminStatusByUserId(1)).thenReturn(1);
 
         loginFilter.doFilter(request, response, filterChain);
 
-        verify(commonUserDao).countEnabledAdmin(1);
+        verify(commonUserDao).selectAdminStatusByUserId(1);
         verify(filterChain).doFilter(request, response);
         verify(loginUserLogService).logToRedis();
     }
@@ -139,7 +143,7 @@ class LoginFilterTest {
     void testDemotedAdminWithExistingJwtRejected() throws Exception {
         mockRequest("GET", "/user/manage/page", jwt(1));
         when(permissionRegistry.isAdmin("GET:/user/manage/page")).thenReturn(true);
-        when(commonUserDao.countEnabledAdmin(1)).thenReturn(0);
+        when(commonUserDao.selectAdminStatusByUserId(1)).thenReturn(0);
 
         loginFilter.doFilter(request, response, filterChain);
 
@@ -152,7 +156,7 @@ class LoginFilterTest {
     void testAdminClaimInJwtDoesNotGrantPermission() throws Exception {
         mockRequest("GET", "/user/manage/page", jwtWithAdminClaim(1));
         when(permissionRegistry.isAdmin("GET:/user/manage/page")).thenReturn(true);
-        when(commonUserDao.countEnabledAdmin(1)).thenReturn(0);
+        when(commonUserDao.selectAdminStatusByUserId(1)).thenReturn(0);
 
         loginFilter.doFilter(request, response, filterChain);
 
@@ -161,36 +165,38 @@ class LoginFilterTest {
     }
 
     @Test
-    void testUserStateCheckedBeforeAdminDatabaseLookup() throws Exception {
+    void testAccountLookupAndUserStateAreCheckedBeforePermissionDecision() throws Exception {
         mockRequest("POST", "/user/manage/admin", jwt(1));
         when(permissionRegistry.isAdmin("POST:/user/manage/admin")).thenReturn(true);
-        when(commonUserDao.countEnabledAdmin(1)).thenReturn(1);
+        when(commonUserDao.selectAdminStatusByUserId(1)).thenReturn(1);
 
         loginFilter.doFilter(request, response, filterChain);
 
         InOrder order = inOrder(userStateService, commonUserDao, loginUserLogService);
+        order.verify(commonUserDao).selectAdminStatusByUserId(1);
         order.verify(userStateService).checkUserState(eq(1), any());
-        order.verify(commonUserDao).countEnabledAdmin(1);
         order.verify(loginUserLogService).logToRedis();
     }
 
     @Test
-    void testDisabledUserReturnNoLoginBeforeAdminLookup() throws Exception {
+    void testDisabledUserReturnNoLoginBeforePermissionDecision() throws Exception {
         mockRequest("GET", "/user/manage/page", jwt(1));
         when(permissionRegistry.getPublicPatterns()).thenReturn(List.of());
+        when(commonUserDao.selectAdminStatusByUserId(1)).thenReturn(0);
         when(userStateService.checkUserState(eq(1), any())).thenReturn(false);
 
         loginFilter.doFilter(request, response, filterChain);
 
         verify(filterChain, never()).doFilter(any(ServletRequest.class), any(ServletResponse.class));
         assertTrue(responseWriter.toString().contains("-1"));
-        verifyNoInteractions(commonUserDao);
+        verify(commonUserDao).selectAdminStatusByUserId(1);
     }
 
     @Test
     void testNewJwtPassUserStateCheck() throws Exception {
         mockRequest("GET", "/bookmark/currentUser", jwt(1));
         when(permissionRegistry.getPublicPatterns()).thenReturn(List.of());
+        when(commonUserDao.selectAdminStatusByUserId(1)).thenReturn(0);
 
         loginFilter.doFilter(request, response, filterChain);
 
@@ -204,12 +210,45 @@ class LoginFilterTest {
     void testHeadUsesSameAdminPolicyAsGet() throws Exception {
         mockRequest("HEAD", "/user/manage/page", jwt(1));
         when(permissionRegistry.isAdmin("GET:/user/manage/page")).thenReturn(true);
+        when(commonUserDao.selectAdminStatusByUserId(1)).thenReturn(0);
 
         loginFilter.doFilter(request, response, filterChain);
 
-        verify(commonUserDao).countEnabledAdmin(1);
+        verify(commonUserDao).selectAdminStatusByUserId(1);
         verify(filterChain, never()).doFilter(request, response);
         assertTrue(responseWriter.toString().contains("-3"));
+    }
+
+    @Test
+    void testDeletedUserWithExistingJwtReturnNoLogin() throws Exception {
+        mockRequest("GET", "/bookmark/currentUser", jwt(1));
+        when(permissionRegistry.getPublicPatterns()).thenReturn(List.of());
+        when(commonUserDao.selectAdminStatusByUserId(1)).thenReturn(null);
+
+        loginFilter.doFilter(request, response, filterChain);
+
+        verify(filterChain, never()).doFilter(any(ServletRequest.class), any(ServletResponse.class));
+        verify(userStateService, never()).checkUserState(anyInt(), any());
+        verify(loginUserLogService, never()).logToRedis();
+        assertTrue(responseWriter.toString().contains("-1"));
+    }
+
+    @Test
+    void testDeletedUserWithExistingJwtPassesPublicUrlWithoutUserContext() throws Exception {
+        mockRequest("GET", "/home/pin", jwt(1));
+        when(permissionRegistry.getPublicPatterns()).thenReturn(List.of("GET:/home/pin"));
+        when(commonUserDao.selectAdminStatusByUserId(1)).thenReturn(null);
+        doAnswer(invocation -> {
+            assertNull(UserContextHolder.get());
+            return null;
+        }).when(filterChain).doFilter(request, response);
+
+        loginFilter.doFilter(request, response, filterChain);
+
+        verify(filterChain).doFilter(request, response);
+        verify(userStateService, never()).checkUserState(anyInt(), any());
+        verify(loginUserLogService, never()).logToRedis();
+        assertTrue(responseWriter.toString().isEmpty());
     }
 
     private void mockRequest(String method, String uri, String jwt) {

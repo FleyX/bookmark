@@ -17,12 +17,12 @@ import org.springframework.stereotype.Component;
 public interface CommonUserDao extends BaseMapper<User> {
 
     /**
-     * Description: 实时查询用户当前是否为启用状态的管理员
+     * Description: 实时查询账号是否存在及其是否为启用状态的管理员
      *
      * @param userId 用户id
-     * @return int 匹配记录数
+     * @return null 账号不存在；0 非启用管理员；1 启用管理员
      * @author fanxb
      */
-    @Select("select count(1) from user where userId=#{userId} and isAdmin=1 and status=1")
-    int countEnabledAdmin(@Param("userId") int userId);
+    @Select("select case when isAdmin = 1 and status = 1 then 1 else 0 end from user where userId=#{userId}")
+    Integer selectAdminStatusByUserId(@Param("userId") int userId);
 }

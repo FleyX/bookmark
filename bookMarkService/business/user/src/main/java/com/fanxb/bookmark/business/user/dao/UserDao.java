@@ -2,6 +2,7 @@ package com.fanxb.bookmark.business.user.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.fanxb.bookmark.common.entity.po.User;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -246,6 +247,15 @@ public interface UserDao extends BaseMapper<User> {
      */
     @Update("update user set isAdmin=#{isAdmin} where userId=#{userId}")
     void updateAdmin(@Param("userId") int userId, @Param("isAdmin") boolean isAdmin);
+
+    /**
+     * Description: 删除用户，由数据库外键级联清理其个人数据
+     *
+     * @param userId 用户id
+     * @author fanxb
+     */
+    @Delete("delete from user where userId=#{userId}")
+    void deleteByUserId(@Param("userId") int userId);
 
     /**
      * Description: 分页查询用户，keyword 模糊匹配 username/email

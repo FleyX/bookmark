@@ -102,6 +102,16 @@ public class LoginFilter implements Filter {
         //解析jwt填充用户上下文，公共url不强制登录，解析失败不影响放行
         boolean login = this.checkJwt(request.getHeader(CommonConstant.JWT_KEY));
         try {
+            Integer adminStatus = null;
+            if (login) {
+                UserContext userContext = UserContextHolder.get();
+                //一次实时查询同时确认账号存在与管理员身份，不使用进程内缓存
+                adminStatus = commonUserDao.selectAdminStatusByUserId(userContext.getUserId());
+                if (adminStatus == null) {
+                    UserContextHolder.remove();
+                    login = false;
+                }
+            }
             //检查是否公共方法
             if (!adminUrl && this.matchAny(permissionRegistry.getPublicPatterns(), resourceKey)) {
                 filterChain.doFilter(servletRequest, servletResponse);
@@ -118,7 +128,7 @@ public class LoginFilter implements Filter {
                 return;
             }
             //管理员 URL 每次实时查询数据库中的启用管理员身份
-            if (adminUrl && commonUserDao.countEnabledAdmin(userContext.getUserId()) == 0) {
+            if (adminUrl && adminStatus == 0) {
                 this.writeResult(response, new Result(CommonConstant.NO_PERMISSION_CODE, NO_PERMISSION_MESSAGE, null));
                 return;
             }

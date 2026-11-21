@@ -153,8 +153,18 @@ public class UserManageServiceImpl implements UserManageService {
         userStateService.markPasswordReset(userId);
     }
 
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(int userId) {
+        AdminProtectedUser protectedUser = lockAdminProtectedUser(userId);
+        if (isEnabledAdmin(protectedUser.user()) && protectedUser.enabledAdminIds().size() <= 1) {
+            throw new CustomException(LAST_ADMIN_MESSAGE);
+        }
+        userDao.deleteByUserId(userId);
+    }
+
     /**
-     * 统一敏感更新入口：按固定顺序锁定全部启用管理员和目标用户，后续账号删除等保护逻辑可复用
+     * 统一敏感更新入口：按固定顺序锁定全部启用管理员和目标用户
      */
     private AdminProtectedUser lockAdminProtectedUser(int userId) {
         List<Integer> enabledAdminIds = userDao.selectEnabledAdminIdsForUpdate();

@@ -17,6 +17,7 @@ admin:
   - "POST:/user/manage/status"
   - "POST:/user/manage/admin"
   - "POST:/user/manage/resetPassword"
+  - "DELETE:/user/manage"
   - "POST:/user/updateAllUserIcon"
   - "POST:/user/dealAllUserBookmark"
   - "POST:/bookmark/allPinyinCreate"

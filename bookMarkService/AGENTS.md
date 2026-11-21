@@ -55,7 +55,7 @@ PO 写法：`@Data`（按需 `@NoArgsConstructor @AllArgsConstructor @Accessors(
 
 - `Result` code 约定：**1 成功 / 0 一般错误 / -1 未认证 / -2 表单错误 / -3 无权限**。Jackson 配置 `non_null`，null 字段不输出。
 - 业务错误抛 `CustomException("中文提示")`；表单错误 `FormDataException`；未登录 `NoLoginException`。全局兜底在 `common/exception/ExceptionHandle.java`（`@RestControllerAdvice`）。
-- 认证：`LoginFilter` 按公共 URL → JWT → 用户状态 → 管理员身份的固定顺序鉴权。`permissions.yml` 的 public 免登录放行；其余请求校验 `jwt-token`（失败返回 HTTP 200 + `Result(-1)`）；JWT 通过后经 `UserStateService` 校验 Redis 禁用/密码重置标记（进程内缓存 TTL 60s，不通过按未登录返回 `Result(-1)`）；管理员 URL 再经 `CommonUserDao` 实时查询 `isAdmin` 和 `status`，非启用管理员返回 `Result(-3)`。普通登录接口不查询管理员身份，JWT 不携带或信任管理员标记。
+- 认证：`LoginFilter` 校验 `jwt-token` 后通过 `CommonUserDao` 实时确认账号仍存在，并读取启用管理员身份。公共 URL 可免登录。其余请求中的无效 JWT 或已删除账号返回 `Result(-1)`，并经 `UserStateService` 校验 Redis 禁用和密码重置标记（进程内缓存 TTL 60s）。管理员 URL 仅向启用管理员开放，其他登录账号返回 `Result(-3)`。JWT 继续只用于识别用户身份。
 
 ## Redis MQ（自研，不是 RabbitMQ/Kafka）
 

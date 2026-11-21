@@ -269,6 +269,48 @@ class UserManageServiceImplTest {
     }
 
     @Test
+    void testDeleteNormalUserUsesStableLockOrder() {
+        mockLockedTarget(buildUser(2, 1, false), List.of(1));
+
+        userManageService.delete(2);
+
+        InOrder order = inOrder(userDao);
+        order.verify(userDao).selectEnabledAdminIdsForUpdate();
+        order.verify(userDao).selectByUserIdForUpdate(2);
+        order.verify(userDao).deleteByUserId(2);
+    }
+
+    @Test
+    void testDeleteTargetNotExist() {
+        when(userDao.selectEnabledAdminIdsForUpdate()).thenReturn(List.of(1));
+        when(userDao.selectByUserIdForUpdate(9)).thenReturn(null);
+
+        FormDataException e = assertThrows(FormDataException.class, () -> userManageService.delete(9));
+
+        assertEquals("用户不存在", e.getMessage());
+        verify(userDao, never()).deleteByUserId(anyInt());
+    }
+
+    @Test
+    void testDeleteLastEnabledAdminRejected() {
+        mockLockedTarget(buildUser(2, 1, true), List.of(2));
+
+        CustomException e = assertThrows(CustomException.class, () -> userManageService.delete(2));
+
+        assertEquals(LAST_ADMIN_MESSAGE, e.getMessage());
+        verify(userDao, never()).deleteByUserId(anyInt());
+    }
+
+    @Test
+    void testDeleteDisabledAdminWhenAnotherEnabledAdminExists() {
+        mockLockedTarget(buildUser(2, 0, true), List.of(1));
+
+        userManageService.delete(2);
+
+        verify(userDao).deleteByUserId(2);
+    }
+
+    @Test
     void testResetPasswordWorksForAdminWithoutSpecialCase() {
         User user = buildUser(2, 1, true);
         when(userDao.selectByUserIdOrGithubId(2, null)).thenReturn(user);

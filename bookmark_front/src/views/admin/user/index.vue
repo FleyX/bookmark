@@ -47,6 +47,7 @@
                 <a-menu @click="handleMore($event.key, record)">
                   <a-menu-item key="toggle">{{ record.status === 1 ? "禁用" : "启用" }}</a-menu-item>
                   <a-menu-item key="resetPassword" danger>重置密码</a-menu-item>
+                  <a-menu-item key="delete" danger>永久删除</a-menu-item>
                 </a-menu>
               </template>
             </a-dropdown>
@@ -143,6 +144,7 @@ import dayjs from "dayjs";
 import { DownOutlined } from "@ant-design/icons-vue";
 import HttpUtil from "@/util/HttpUtil";
 import { useGlobalConfigStore } from "@/store/globalConfig";
+import { logoutClear } from "@/store/index";
 
 export default {
   name: "AdminUser",
@@ -271,6 +273,8 @@ export default {
         this.toggleStatus(record);
       } else if (key === "resetPassword") {
         this.openResetPassword(record);
+      } else if (key === "delete") {
+        this.deleteUser(record);
       }
     },
     openCreate() {
@@ -392,6 +396,45 @@ export default {
       this.currentUser = record;
       this.passwordForm = { password: "", confirm: "" };
       this.passwordVisible = true;
+    },
+    deleteUser(record) {
+      const globalConfig = useGlobalConfigStore();
+      const deletingSelf = globalConfig.userInfo?.userId === record.userId;
+      this.$confirm({
+        title: "确认永久删除该用户？",
+        content: "账号、书签、目录、首页 Pin、个人搜索引擎设置和通知记录将永久删除，反馈内容保留但解除账号关联。此操作不可恢复。",
+        okText: "永久删除",
+        okType: "danger",
+        cancelText: "取消",
+        onOk: async () => {
+          await HttpUtil.delete("/user/manage", { userId: record.userId });
+          this.$message.success("删除成功");
+          if (this.detail.userId === record.userId) {
+            this.detailVisible = false;
+            this.detail = {};
+          }
+          if (this.profileVisible && this.editingUserId === record.userId) {
+            this.profileVisible = false;
+            this.editingUserId = null;
+          }
+          if (this.passwordVisible && this.currentUser.userId === record.userId) {
+            this.passwordVisible = false;
+          }
+          if (this.currentUser.userId === record.userId) {
+            this.currentUser = {};
+          }
+          if (deletingSelf) {
+            await logoutClear();
+            await this.$router.replace("/public/login");
+            return;
+          }
+          this.pagination.total = Math.max(0, this.pagination.total - 1);
+          if (this.list.length === 1 && this.pagination.current > 1) {
+            this.pagination.current -= 1;
+          }
+          await this.loadList();
+        },
+      });
     },
     async savePassword() {
       try {
