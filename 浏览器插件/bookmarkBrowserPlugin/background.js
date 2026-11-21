@@ -95,16 +95,17 @@ chrome.runtime.onMessage.addListener(function (data, sender, sendResponse) {
     return;
   }
 
-  handleSessionMessage(data.code, data.data).then(sendResponse, () => sendResponse({ ok: false }));
+  handleSessionMessage(data.code, data.data, sender).then(sendResponse, () => sendResponse({ ok: false }));
   return true;
 })
 
-async function handleSessionMessage (code, data) {
+async function handleSessionMessage (code, data, sender) {
   if (code == 'setToken') {
     if (!checkTokenValid(data)) {
       return { ok: false };
     }
     await setVal("token", data);
+    notifyBookmarkLoginCompleted(sender);
     return { ok: true, authenticated: true };
   } else if (code == 'getToken') {
     let token = await getVal("token");
@@ -114,6 +115,24 @@ async function handleSessionMessage (code, data) {
     return { ok: true, authenticated: false };
   }
   return { ok: false };
+}
+
+/**
+ * 通知收藏窗口登录已完成，不向扩展页面暴露 token
+ * @param {*} sender
+ */
+function notifyBookmarkLoginCompleted (sender) {
+  if (!sender || !sender.tab || !Number.isInteger(sender.tab.id)) {
+    return;
+  }
+  chrome.runtime.sendMessage({
+    code: "bookmarkLoginCompleted",
+    receiver: "bookmark",
+    data: { tabId: sender.tab.id }
+  }, function () {
+    // 没有收藏窗口监听时，忽略无效接收端错误。
+    void chrome.runtime.lastError;
+  });
 }
 
 function isTrustedPopupSender (sender) {

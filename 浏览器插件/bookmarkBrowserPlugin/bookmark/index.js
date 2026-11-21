@@ -5,7 +5,7 @@ var UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-
 var closeButton = document.getElementById("close");
 var loginPanel = document.getElementById("loginPanel");
 var loginMessage = document.getElementById("loginMessage");
-var loginLink = document.getElementById("loginLink");
+var loginButton = document.getElementById("loginButton");
 var errorPanel = document.getElementById("errorPanel");
 var errorMessage = document.getElementById("errorMessage");
 var form = document.getElementById("bookmarkForm");
@@ -21,16 +21,20 @@ var loadedToken = null;
 var directoriesLoaded = false;
 var saving = false;
 var saved = false;
+var loginOpening = false;
+var loginTabId = null;
 
 closeButton.addEventListener("click", closeWindow);
 cancelButton.addEventListener("click", closeWindow);
 retryButton.addEventListener("click", loadDirectories);
+loginButton.addEventListener("click", openLoginWindow);
 form.addEventListener("submit", saveBookmark);
+chrome.tabs.onRemoved.addListener(handleLoginTabRemoved);
+chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 
 init();
 
 async function init () {
-  loginLink.href = bookmarkHost + "/manage/sso/auth";
   let hash = window.location.hash;
   if (hash === "#unsupported") {
     showError("无法收藏此页面。请仅在普通 HTTP 或 HTTPS 网页上使用右键收藏。");
@@ -74,6 +78,133 @@ async function init () {
   nameInput.value = typeof draft.name === "string" ? draft.name : "";
   urlInput.value = draft.url;
   await loadDirectories();
+}
+
+async function openLoginWindow () {
+  if (loginOpening || loginTabId !== null || saving || saved) {
+    return;
+  }
+
+  loginOpening = true;
+  loginButton.disabled = true;
+  loginButton.textContent = "正在打开登录窗口...";
+  setFeedback("请在新窗口完成登录。", "");
+
+  let loginWindowId = null;
+  try {
+    let loginWindow = await createBlankLoginWindow();
+    loginWindowId = loginWindow.id;
+    let tab = Array.isArray(loginWindow.tabs) ? loginWindow.tabs[0] : null;
+    if (!tab || !Number.isInteger(tab.id)) {
+      throw new Error("登录窗口没有可用的标签页");
+    }
+    loginTabId = tab.id;
+    await navigateLoginTab(tab.id);
+    if (loginTabId !== tab.id) {
+      return;
+    }
+    loginButton.textContent = "等待登录完成...";
+    setFeedback("请在新窗口完成登录，登录成功后会自动继续。", "");
+  } catch (err) {
+    if (loginWindowId !== null) {
+      removeWindow(loginWindowId);
+    }
+    loginTabId = null;
+    loginButton.textContent = "重新登录";
+    showLogin("登录窗口打开失败，请重试。");
+  } finally {
+    loginOpening = false;
+    loginButton.disabled = loginTabId !== null;
+  }
+}
+
+function createBlankLoginWindow () {
+  return new Promise((resolve, reject) => {
+    chrome.windows.create({
+      type: "popup",
+      url: "about:blank",
+      width: 520,
+      height: 720
+    }, function (window) {
+      if (chrome.runtime.lastError || !window || !Number.isInteger(window.id)) {
+        reject(new Error("登录窗口打开失败"));
+        return;
+      }
+      resolve(window);
+    });
+  });
+}
+
+function navigateLoginTab (tabId) {
+  return new Promise((resolve, reject) => {
+    chrome.tabs.update(tabId, { url: bookmarkHost + "/manage/sso/auth" }, function (tab) {
+      if (chrome.runtime.lastError || !tab) {
+        reject(new Error("登录页面打开失败"));
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
+function removeWindow (windowId) {
+  chrome.windows.remove(windowId, function () {
+    void chrome.runtime.lastError;
+  });
+}
+
+function handleLoginTabRemoved (tabId) {
+  if (tabId !== loginTabId) {
+    return;
+  }
+  loginTabId = null;
+  loginButton.disabled = false;
+  loginButton.textContent = "重新登录";
+  showLogin("登录窗口已关闭，可重新登录。");
+}
+
+function handleRuntimeMessage (data, sender) {
+  if (!data || data.receiver !== "bookmark" || data.code !== "bookmarkLoginCompleted") {
+    return;
+  }
+  if (!isTrustedBackgroundSender(sender) || !data.data || !Number.isInteger(data.data.tabId)) {
+    return;
+  }
+  if (data.data.tabId !== loginTabId) {
+    return;
+  }
+
+  loginTabId = null;
+  loginOpening = false;
+  loginButton.disabled = false;
+  loginButton.textContent = "登录并继续";
+  loginPanel.hidden = true;
+  setFeedback("登录成功，正在重新读取目录...", "");
+  focusCurrentWindow();
+  void loadDirectories();
+}
+
+function isTrustedBackgroundSender (sender) {
+  if (!sender || sender.id !== chrome.runtime.id || sender.tab) {
+    return false;
+  }
+  if (!sender.url) {
+    return true;
+  }
+  return sender.url === chrome.runtime.getURL("background.js");
+}
+
+function focusCurrentWindow () {
+  let pageWindow = window;
+  chrome.windows.getCurrent(function (currentWindow) {
+    if (chrome.runtime.lastError || !currentWindow || !Number.isInteger(currentWindow.id)) {
+      pageWindow.focus();
+      return;
+    }
+    chrome.windows.update(currentWindow.id, { focused: true }, function () {
+      void chrome.runtime.lastError;
+    });
+  });
 }
 
 async function loadDirectories () {

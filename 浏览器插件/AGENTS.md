@@ -6,12 +6,13 @@ Chrome 扩展（Manifest V3），**原生 JS，无 npm、无构建工具、无�
 
 | 文件 | 职责 |
 |---|---|
-| `manifest.json` | MV3 清单，permissions：`contextMenus`、`storage` |
-| `background.js` | service worker：右键菜单、token 存取（`chrome.storage.local`） |
+| `manifest.json` | MV3 清单，permissions：`activeTab`、`contextMenus`、`storage`；host permission 仅签签世界站点 |
+| `background.js` | service worker：右键菜单、收藏草稿、token 存取（`chrome.storage.local`）和登录完成通知 |
 | `popup/` | 点击图标的弹窗页 |
+| `bookmark/` | 独立右键收藏窗口：读取目录、选择目录并保存 |
 | `options/` | 设置页（当前为空壳占位） |
 | `tab/` | 新标签页，meta refresh 直接跳转 https://bm.fleyx.com |
-| `static/js/` | `config.js`（全局配置）、`content.js`（content script）、第三方库（axios.min.js、jquery.js） |
+| `static/js/` | `config.js`（全局配置）、`content.js`（签签世界登录桥）、第三方库（axios.min.js、jquery.js） |
 
 ## 风格约定（与存量保持一致，不要"顺手现代化"）
 
@@ -22,21 +23,22 @@ Chrome 扩展（Manifest V3），**原生 JS，无 npm、无构建工具、无�
 
 ## 消息通信约定
 
-三部分（background / content / popup）之间统一信封：
+扩展内部（background / content / popup / bookmark）与页面之间统一信封：
 
 ```js
-{ code: "事件名", data: 任意, receiver: "background" | "content" | "popup" | "page" }
+{ code: "事件名", data: 任意, receiver: "background" | "content" | "popup" | "bookmark" | "page" }
 ```
 
 - 通道：`chrome.runtime.sendMessage` / `chrome.tabs.sendMessage` / `window.postMessage`（页面 ↔ content），无长连接。
-- 已有事件：`addBookmark`、`setToken` / `setTokenOk` / `getToken` / `clearToken`、`getBookmarkData` / `addBookmarkAction` / `closeIframe`。新增事件沿用同一信封。
+- 现行事件：`setToken` / `setTokenOk` / `getToken` / `clearToken`、`bookmarkLoginCompleted`。旧版插件的站点契约消息仍保留在页面侧，新增事件沿用同一信封。
+- `bookmarkLoginCompleted` 不含 token，只携带登录标签 ID；收藏窗口仅接受本扩展后台发送且与本次收藏登录标签匹配的通知。
 
 ## 与后端的交互
 
-- 全局配置在 `static/js/config.js`：`bookmarkHost`、`version`、axios 默认值（`baseURL = bookmarkHost + '/bookmark/api'`，头 `jwt-token`）。
-- token 存 `chrome.storage.local`（popup 里另读 `localStorage.token`）；JWT 有效性判断 `checkTokenValid` 目前各文件重复实现——**新代码复用所在文件的既有实现，不要再复制第三份**。
-- 登录流程：跳后台 `/manage/sso/auth`，token 经 `window.postMessage` → content → background 存储。
-- 新增书签：content 以 iframe 嵌入 `bookmarkHost + "/noHead/addBookmark?token=" + token`，网页用 `postMessage({code:'addBookmarkAction'})` 回传。
+- 全局配置在 `static/js/config.js`：`bookmarkHost`、`version`、axios 默认值（`baseURL = bookmarkHost + '/bookmark/api'`）。收藏窗口通过 `jwt-token` 请求头调用书签接口。
+- token 只存 `chrome.storage.local`，由 background 作为会话权威；JWT 有效性使用 background 的 `checkTokenValid`，不要在其他文件复制判断。
+- 登录流程：打开签签世界 `/manage/sso/auth`，token 经 `window.postMessage` → content → background 校验并存储；background 再按登录标签 ID 通知对应的收藏窗口恢复。
+- 新增书签：右键菜单先校验当前页并写 `chrome.storage.session` 草稿，再打开 `bookmark/` 独立窗口；窗口通过已有书签 API 读取目录并保存。
 
 ## 注意
 
