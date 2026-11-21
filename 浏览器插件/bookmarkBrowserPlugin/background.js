@@ -1,3 +1,5 @@
+importScripts("static/js/config.js");
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create(
     {
@@ -11,7 +13,6 @@ chrome.runtime.onInstalled.addListener(() => {
 
 
 chrome.contextMenus.onClicked.addListener(async function (info, tab) {
-  console.debug(info, tab);
   let body = {
     name: tab.title,
     url: tab.url,
@@ -22,24 +23,63 @@ chrome.contextMenus.onClicked.addListener(async function (info, tab) {
 
 
 // 接收content/popup发送的消息
-chrome.runtime.onMessage.addListener(async (data, sender, sendResponse) => {
-  if (!data.code || !data.receiver == 'background') {
+chrome.runtime.onMessage.addListener(function (data, sender, sendResponse) {
+  if (!data || data.receiver !== "background") {
     return;
   }
-  sendResponse("ok");
-  console.debug("收到消息：", data, sender);
-  if (data.code == 'setToken') {
-    await setVal("token", data.data);
-    // sendToContent
-    await sendToContent(sender.tab.id, { code: "setTokenOk" });
-  } else if (data.code == 'getToken') {
-    let token = await getVal("token");
 
-    sendToPopup({ code: "setToken", data: token });
-  } else if (data.code == "clearToken") {
-    await clearVal("token");
+  let trusted = false;
+  if (data.code == 'setToken') {
+    trusted = isTrustedLoginContentSender(sender);
+  } else if (data.code == 'getToken' || data.code == "clearToken") {
+    trusted = isTrustedPopupSender(sender);
   }
+  if (!trusted) {
+    return;
+  }
+
+  handleSessionMessage(data.code, data.data).then(sendResponse, () => sendResponse({ ok: false }));
+  return true;
 })
+
+async function handleSessionMessage (code, data) {
+  if (code == 'setToken') {
+    if (!checkTokenValid(data)) {
+      return { ok: false };
+    }
+    await setVal("token", data);
+    return { ok: true, authenticated: true };
+  } else if (code == 'getToken') {
+    let token = await getVal("token");
+    return { ok: true, authenticated: Boolean(token) };
+  } else if (code == "clearToken") {
+    await clearVal("token");
+    return { ok: true, authenticated: false };
+  }
+  return { ok: false };
+}
+
+function isTrustedPopupSender (sender) {
+  if (!sender || sender.id !== chrome.runtime.id || sender.tab) {
+    return false;
+  }
+  return sender.url === chrome.runtime.getURL("popup/index.html");
+}
+
+function isTrustedLoginContentSender (sender) {
+  if (!sender || sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0) {
+    return false;
+  }
+  try {
+    // SPA 跳转后 sender.url 仍然可能是文档最初加载的地址。
+    let tabUrl = new URL(sender.tab.url);
+    return new URL(sender.url).origin === bookmarkOrigin &&
+      tabUrl.origin === bookmarkOrigin &&
+      tabUrl.pathname.replace(/\/+$/, "") === "/manage/sso/auth";
+  } catch (err) {
+    return false;
+  }
+}
 
 /**
  * 向content发送消息
@@ -47,20 +87,10 @@ chrome.runtime.onMessage.addListener(async (data, sender, sendResponse) => {
  * @param {*} data 
  */
 function sendToContent (tabId, data) {
-  console.debug(tabId, data);
   data.receiver = "content";
-  chrome.tabs.sendMessage(tabId, data, res => {
-    console.debug("接受响应", res);
+  chrome.tabs.sendMessage(tabId, data, () => {
+    void chrome.runtime.lastError;
   })
-}
-
-/**
- * 向popup发送消息
- * @param {*} data 
- */
-function sendToPopup (data) {
-  data.receiver = "popup";
-  chrome.runtime.sendMessage(data, res => console.debug(res));
 }
 
 /**
@@ -72,7 +102,10 @@ function sendToPopup (data) {
 function setVal (key, val) {
   return new Promise((resolve, reject) => {
     chrome.storage.local.set({ [key]: val }, function () {
-      console.debug("设置值成功:", key, val)
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+        return;
+      }
       resolve();
     })
   })
@@ -85,14 +118,16 @@ function setVal (key, val) {
  */
 function getVal (key) {
   return new Promise((resolve, reject) => {
-    chrome.storage.local.get([key], async function (res) {
-      if (key === 'token' && !checkTokenValid(res[key])) {
-        console.debug("token过期");
-        await clearVal("token");
-        res[key] = null;
+    chrome.storage.local.get([key], function (res) {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+        return;
       }
-      console.debug("取值成功", res);
-      resolve(res[key]);
+      let value = res[key];
+      if (key === 'token' && !checkTokenValid(value)) {
+        value = null;
+      }
+      resolve(value);
     })
   })
 }
@@ -100,7 +135,10 @@ function getVal (key) {
 function clearVal (key) {
   return new Promise((resolve, reject) => {
     chrome.storage.local.remove(key, function () {
-      console.debug("remove成功", key);
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+        return;
+      }
       resolve();
     })
   })
@@ -113,15 +151,18 @@ function clearVal (key) {
  */
 function checkTokenValid (token) {
   try {
-    if (token && token.trim().length > 0) {
-      //检查token是否还有效
-      let content = JSON.parse(atob(token.split(".")[1]));
-      if (content.exp > Date.now() / 1000) {
-        return true;
-      }
+    if (typeof token !== "string") {
+      return false;
     }
+    let parts = token.trim().split(".");
+    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+      return false;
+    }
+    let base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    base64 += "=".repeat((4 - base64.length % 4) % 4);
+    let content = JSON.parse(atob(base64));
+    return content && typeof content.exp === "number" && Number.isFinite(content.exp) && content.exp > Date.now() / 1000;
   } catch (err) {
-    console.error(token, err);
+    return false;
   }
-  return false;
 }
