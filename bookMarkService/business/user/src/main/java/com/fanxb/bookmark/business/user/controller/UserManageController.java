@@ -1,8 +1,8 @@
 package com.fanxb.bookmark.business.user.controller;
 
 import com.fanxb.bookmark.business.user.service.UserManageService;
+import com.fanxb.bookmark.business.user.vo.UserAdminBody;
 import com.fanxb.bookmark.business.user.vo.UserResetPasswordBody;
-import com.fanxb.bookmark.business.user.vo.UserRoleBody;
 import com.fanxb.bookmark.business.user.vo.UserStatusBody;
 import com.fanxb.bookmark.common.entity.Result;
 import jakarta.validation.Valid;
@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * 类功能简述：用户管理接口
- * 类功能详述：权限守护由 LoginFilter 统一完成，资源登记见 web 模块 permissions.yml 的 system:user
+ * 类功能详述：管理员鉴权由 LoginFilter 统一完成，URL 登记见 web 模块 permissions.yml 的 admin 段
  *
  * @author fanxb
  */
@@ -41,7 +41,7 @@ public class UserManageController {
     }
 
     /**
-     * Description: 用户详情，含书签数与已绑角色
+     * Description: 用户详情，含书签数和管理员身份
      *
      * @param userId 用户id
      * @return com.fanxb.bookmark.common.entity.Result
@@ -66,15 +66,15 @@ public class UserManageController {
     }
 
     /**
-     * Description: 分配角色，全量替换
+     * Description: 授予或撤销管理员身份
      *
      * @param body 表单
      * @return com.fanxb.bookmark.common.entity.Result
      * @author fanxb
      */
-    @PostMapping("/roles")
-    public Result assignRoles(@Valid @RequestBody UserRoleBody body) {
-        userManageService.assignRoles(body.getUserId(), body.getRoleIds());
+    @PostMapping("/admin")
+    public Result updateAdmin(@Valid @RequestBody UserAdminBody body) {
+        userManageService.updateAdmin(body.getUserId(), body.getIsAdmin());
         return Result.success();
     }
 

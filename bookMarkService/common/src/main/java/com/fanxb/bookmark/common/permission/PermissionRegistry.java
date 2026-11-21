@@ -11,17 +11,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * 类功能简述：权限注册表，权限/资源/公共 URL 的唯一定义来源
- * 类功能详述：启动时读取 classpath:permissions.yml 并做 fail-fast 校验，校验失败直接抛出异常使启动失败
+ * 类功能简述：公共 URL 与管理员 URL 注册表
+ * 类功能详述：启动时读取 classpath:permissions.yml，缺失、格式非法或冲突时直接启动失败
  *
  * @author fanxb
  */
@@ -33,37 +30,28 @@ public class PermissionRegistry {
 
     private static final Set<String> HTTP_METHODS = Set.of("GET", "POST", "PUT", "DELETE", "PATCH");
 
-    private static final String VIEW_PREFIX = "VIEW:";
+    private static final Set<String> CONFIG_SECTIONS = Set.of("public", "admin");
 
     private static final String CONFIG_FILE = "permissions.yml";
 
     private final List<String> publicPatterns;
 
-    private final Map<String, Permission> permissionMap;
-
-    private final Set<String> allResourceCodes;
+    private final List<String> adminPatterns;
 
     public PermissionRegistry() {
         this(loadConfigText());
     }
 
     PermissionRegistry(String yamlText) {
-        Map<String, Object> root = new Yaml().load(yamlText);
+        Map<?, ?> root = new Yaml().load(yamlText);
         if (root == null) {
             throw new IllegalStateException("权限注册表文件内容为空：" + CONFIG_FILE);
         }
-        this.publicPatterns = List.copyOf(asStringList(root.get("public"), "public"));
-        List<Permission> permissions = parsePermissions(root.get("permissions"));
-        validate(permissions);
-        Map<String, Permission> map = new LinkedHashMap<>();
-        Set<String> resourceCodes = new LinkedHashSet<>();
-        for (Permission permission : permissions) {
-            map.put(permission.getCode(), permission);
-            permission.getResources().forEach(item -> resourceCodes.add(item.getCode()));
-        }
-        this.permissionMap = Collections.unmodifiableMap(map);
-        this.allResourceCodes = Collections.unmodifiableSet(resourceCodes);
-        log.info("权限注册表加载完成，公共URL:{}，权限:{}，资源:{}", publicPatterns.size(), map.size(), resourceCodes.size());
+        validateSections(root);
+        this.publicPatterns = List.copyOf(parsePatterns(root.get("public"), "public"));
+        this.adminPatterns = List.copyOf(parsePatterns(root.get("admin"), "admin"));
+        validateConflict();
+        log.info("权限注册表加载完成，公共URL:{}，管理员URL:{}", publicPatterns.size(), adminPatterns.size());
     }
 
     /**
@@ -77,67 +65,79 @@ public class PermissionRegistry {
     }
 
     /**
-     * 判断请求资源是否被任一权限的资源覆盖
+     * 判断请求是否为管理员 URL
      *
      * @param resourceKey 请求资源，格式 METHOD:路径
      * @return boolean
      * @author fanxb
      */
-    public boolean isProtected(String resourceKey) {
-        return allResourceCodes.stream().anyMatch(pattern -> MATCHER.match(pattern, resourceKey));
+    public boolean isAdmin(String resourceKey) {
+        return matchAny(adminPatterns, resourceKey);
     }
 
-    /**
-     * 将权限 code 集合展开为资源 code 集合，含祖先权限的资源
-     *
-     * @param permissionCodes 权限 code 集合，未知 code 静默忽略
-     * @return java.util.Set<java.lang.String>
-     * @author fanxb
-     */
-    public Set<String> expandWithAncestors(Set<String> permissionCodes) {
-        Set<String> res = new LinkedHashSet<>();
-        if (permissionCodes == null) {
-            return res;
-        }
-        for (String code : permissionCodes) {
-            Permission permission = permissionMap.get(code);
-            while (permission != null) {
-                permission.getResources().forEach(item -> res.add(item.getCode()));
-                permission = permission.getParent() == null ? null : permissionMap.get(permission.getParent());
+    private boolean matchAny(List<String> patterns, String resourceKey) {
+        return patterns.stream().anyMatch(pattern -> MATCHER.match(pattern, resourceKey));
+    }
+
+    private void validateConflict() {
+        Set<String> allPatterns = new HashSet<>(publicPatterns);
+        for (String publicPattern : publicPatterns) {
+            for (String adminPattern : adminPatterns) {
+                if (MATCHER.match(publicPattern, adminPattern) || MATCHER.match(adminPattern, publicPattern)) {
+                    throw new IllegalStateException("权限注册表公共URL与管理员URL冲突：" + publicPattern + " / " + adminPattern);
+                }
             }
+        }
+        for (String adminPattern : adminPatterns) {
+            if (!allPatterns.add(adminPattern)) {
+                throw new IllegalStateException("权限注册表管理员URL重复：" + adminPattern);
+            }
+        }
+    }
+
+    private static void validateSections(Map<?, ?> root) {
+        for (Object key : root.keySet()) {
+            if (!(key instanceof String section) || !CONFIG_SECTIONS.contains(section)) {
+                throw new IllegalStateException("权限注册表存在未知配置段：" + key);
+            }
+        }
+        for (String section : CONFIG_SECTIONS) {
+            if (!root.containsKey(section)) {
+                throw new IllegalStateException("权限注册表缺少配置段：" + section);
+            }
+        }
+    }
+
+    private static List<String> parsePatterns(Object node, String section) {
+        if (!(node instanceof List<?> list)) {
+            throw new IllegalStateException("权限注册表 " + section + " 段格式非法，应为列表");
+        }
+        List<String> res = new ArrayList<>(list.size());
+        Set<String> exists = new HashSet<>();
+        for (Object item : list) {
+            if (item == null || !StringUtils.hasText(item.toString())) {
+                throw new IllegalStateException("权限注册表 " + section + " 段存在空值");
+            }
+            String code = item.toString();
+            checkCodeFormat(code, section);
+            if (!exists.add(code)) {
+                throw new IllegalStateException("权限注册表" + section + "URL重复：" + code);
+            }
+            res.add(code);
         }
         return res;
     }
 
-    /**
-     * 全部资源 code，供超级管理员使用
-     *
-     * @return java.util.Set<java.lang.String>
-     * @author fanxb
-     */
-    public Set<String> getAllResourceCodes() {
-        return allResourceCodes;
-    }
-
-    /**
-     * 权限 code 是否存在
-     *
-     * @param code 权限 code
-     * @return boolean
-     * @author fanxb
-     */
-    public boolean permissionExists(String code) {
-        return permissionMap.containsKey(code);
-    }
-
-    /**
-     * 权限树，含全部权限及其资源，保持注册表声明顺序，供前端渲染勾选树
-     *
-     * @return java.util.List<com.fanxb.bookmark.common.permission.Permission>
-     * @author fanxb
-     */
-    public List<Permission> getPermissionTree() {
-        return List.copyOf(permissionMap.values());
+    private static void checkCodeFormat(String code, String section) {
+        int index = code.indexOf(':');
+        if (index <= 0) {
+            throw new IllegalStateException("权限注册表" + section + "URL格式非法：" + code);
+        }
+        String method = code.substring(0, index);
+        String path = code.substring(index + 1);
+        if (!HTTP_METHODS.contains(method) || !path.startsWith("/")) {
+            throw new IllegalStateException("权限注册表" + section + "URL格式非法：" + code);
+        }
     }
 
     private static String loadConfigText() {
@@ -145,118 +145,6 @@ public class PermissionRegistry {
             return new String(inputStream.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new IllegalStateException("读取权限注册表文件失败：" + CONFIG_FILE, e);
-        }
-    }
-
-    private static List<String> asStringList(Object node, String section) {
-        if (node == null) {
-            return List.of();
-        }
-        if (!(node instanceof List<?> list)) {
-            throw new IllegalStateException("权限注册表 " + section + " 段格式非法，应为列表");
-        }
-        List<String> res = new ArrayList<>(list.size());
-        for (Object item : list) {
-            if (item == null || !StringUtils.hasText(item.toString())) {
-                throw new IllegalStateException("权限注册表 " + section + " 段存在空值");
-            }
-            res.add(item.toString());
-        }
-        return res;
-    }
-
-    private static List<Permission> parsePermissions(Object node) {
-        if (node == null) {
-            return List.of();
-        }
-        if (!(node instanceof List<?> list)) {
-            throw new IllegalStateException("权限注册表 permissions 段格式非法，应为列表");
-        }
-        List<Permission> res = new ArrayList<>(list.size());
-        for (Object item : list) {
-            if (!(item instanceof Map<?, ?> map)) {
-                throw new IllegalStateException("权限注册表 permissions 段元素格式非法，应为对象");
-            }
-            String code = requireText(map.get("code"), "权限 code");
-            String name = requireText(map.get("name"), "权限名称");
-            String parent = map.get("parent") == null ? null : requireText(map.get("parent"), "父权限 code");
-            res.add(new Permission(code, name, parent, parseResources(map.get("resources"))));
-        }
-        return res;
-    }
-
-    private static List<PermissionResource> parseResources(Object node) {
-        if (node == null) {
-            return List.of();
-        }
-        if (!(node instanceof List<?> list)) {
-            throw new IllegalStateException("权限注册表 resources 段格式非法，应为列表");
-        }
-        List<PermissionResource> res = new ArrayList<>(list.size());
-        for (Object item : list) {
-            if (!(item instanceof Map<?, ?> map)) {
-                throw new IllegalStateException("权限注册表 resources 段元素格式非法，应为对象");
-            }
-            res.add(new PermissionResource(requireText(map.get("code"), "资源 code"), requireText(map.get("name"), "资源名称")));
-        }
-        return res;
-    }
-
-    private static String requireText(Object value, String field) {
-        if (value == null || !StringUtils.hasText(value.toString())) {
-            throw new IllegalStateException("权限注册表 " + field + " 不能为空");
-        }
-        return value.toString();
-    }
-
-    private static void validate(List<Permission> permissions) {
-        Map<String, Permission> byCode = new LinkedHashMap<>();
-        for (Permission permission : permissions) {
-            if (byCode.putIfAbsent(permission.getCode(), permission) != null) {
-                throw new IllegalStateException("权限注册表权限 code 重复：" + permission.getCode());
-            }
-        }
-        Set<String> resourceCodes = new HashSet<>();
-        for (Permission permission : permissions) {
-            for (PermissionResource resource : permission.getResources()) {
-                checkCodeFormat(resource.getCode(), "资源");
-                if (!resourceCodes.add(resource.getCode())) {
-                    throw new IllegalStateException("权限注册表资源 code 重复：" + resource.getCode());
-                }
-            }
-        }
-        for (Permission permission : permissions) {
-            if (permission.getParent() != null && !byCode.containsKey(permission.getParent())) {
-                throw new IllegalStateException("权限注册表父权限不存在：" + permission.getCode() + " -> " + permission.getParent());
-            }
-        }
-        for (Permission permission : permissions) {
-            Set<String> visited = new HashSet<>();
-            Permission current = permission;
-            while (current != null) {
-                if (!visited.add(current.getCode())) {
-                    throw new IllegalStateException("权限注册表权限树存在环：" + permission.getCode());
-                }
-                current = current.getParent() == null ? null : byCode.get(current.getParent());
-            }
-        }
-    }
-
-    private static void checkCodeFormat(String code, String type) {
-        if (code.startsWith(VIEW_PREFIX)) {
-            if (code.length() == VIEW_PREFIX.length()) {
-                throw new IllegalStateException("权限注册表" + type + " code 格式非法：" + code);
-            }
-            return;
-        }
-        int index = code.indexOf(':');
-        if (index <= 0) {
-            throw new IllegalStateException("权限注册表" + type + " code 格式非法：" + code);
-        }
-        String method = code.substring(0, index);
-        String path = code.substring(index + 1);
-        if (!HTTP_METHODS.contains(method) || !path.startsWith("/")) {
-            throw new IllegalStateException("权限注册表" + type + " code 格式非法：" + code);
         }
     }
 }

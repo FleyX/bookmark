@@ -2,7 +2,7 @@
   <div class="main">
     <header class="pageHeader">
       <h1 class="title">用户管理</h1>
-      <p class="desc">管理平台用户，查看详情、分配角色或重置密码。</p>
+      <p class="desc">管理平台用户，查看详情、维护管理员身份或重置密码。</p>
     </header>
 
     <div class="toolbar">
@@ -15,7 +15,7 @@
         :data-source="list"
         :loading="loading"
         :pagination="pagination"
-        :scroll="{ x: 1042 }"
+        :scroll="{ x: 1132 }"
         row-key="userId"
         @change="tableChange">
         <template #bodyCell="{ column, record }">
@@ -25,12 +25,15 @@
           <template v-else-if="column.dataIndex === 'status'">
             <a-tag class="statusTag" :class="record.status === 1 ? 'enabled' : 'disabled'">{{ record.status === 1 ? "正常" : "禁用" }}</a-tag>
           </template>
+          <template v-else-if="column.dataIndex === 'isAdmin'">
+            <a-tag class="adminTag" :class="{ admin: record.isAdmin }">{{ record.isAdmin ? "管理员" : "普通用户" }}</a-tag>
+          </template>
           <template v-else-if="column.dataIndex === 'createTime'">{{ formatTime(record.createTime) }}</template>
           <template v-else-if="column.dataIndex === 'lastLoginTime'">{{ formatTime(record.lastLoginTime) }}</template>
           <template v-else-if="column.dataIndex === 'operation'">
             <a class="actionLink" @click="openDetail(record)">详情</a>
             <a-divider type="vertical" />
-            <a class="actionLink" @click="openRole(record)">分配角色</a>
+            <a class="actionLink" @click="toggleAdmin(record)">{{ record.isAdmin ? "撤销管理员" : "授予管理员" }}</a>
             <a-divider type="vertical" />
             <a-dropdown :trigger="['click']">
               <a class="actionLink moreLink">
@@ -63,31 +66,15 @@
           <a-descriptions-item label="状态">
             <a-tag class="statusTag" :class="detail.status === 1 ? 'enabled' : 'disabled'">{{ detail.status === 1 ? "正常" : "禁用" }}</a-tag>
           </a-descriptions-item>
+          <a-descriptions-item label="身份">
+            <a-tag class="adminTag" :class="{ admin: detail.isAdmin }">{{ detail.isAdmin ? "管理员" : "普通用户" }}</a-tag>
+          </a-descriptions-item>
           <a-descriptions-item label="书签数">{{ detail.bookmarkCount || 0 }}</a-descriptions-item>
           <a-descriptions-item label="注册时间">{{ formatTime(detail.createTime) }}</a-descriptions-item>
           <a-descriptions-item label="最近登录">{{ formatTime(detail.lastLoginTime) }}</a-descriptions-item>
-          <a-descriptions-item label="角色">
-            <template v-if="detail.roles && detail.roles.length">
-              <a-tag v-for="role in detail.roles" :key="role.roleId" class="roleTag">{{ role.name }}</a-tag>
-            </template>
-            <span v-else>-</span>
-          </a-descriptions-item>
         </a-descriptions>
       </a-spin>
     </a-drawer>
-
-    <a-modal
-      v-model:open="roleVisible"
-      :title="`分配角色 - ${currentUser.username || ''}`"
-      :width="480"
-      :confirm-loading="roleSaving"
-      ok-text="保存"
-      cancel-text="取消"
-      @ok="saveRoles">
-      <a-spin :spinning="roleLoading">
-        <a-select v-model:value="selectedRoleIds" mode="multiple" class="fullWidth" placeholder="请选择角色，留空表示清空" :options="roleOptions" />
-      </a-spin>
-    </a-modal>
 
     <a-modal
       v-model:open="passwordVisible"
@@ -121,6 +108,7 @@
 import dayjs from "dayjs";
 import { DownOutlined } from "@ant-design/icons-vue";
 import HttpUtil from "@/util/HttpUtil";
+import { useGlobalConfigStore } from "@/store/globalConfig";
 
 export default {
   name: "AdminUser",
@@ -152,6 +140,7 @@ export default {
         { title: "用户名", dataIndex: "username", width: 140 },
         { title: "邮箱", dataIndex: "email", width: 200, ellipsis: true },
         { title: "状态", dataIndex: "status", width: 90 },
+        { title: "身份", dataIndex: "isAdmin", width: 100 },
         { title: "注册时间", dataIndex: "createTime", width: 160 },
         { title: "最近登录", dataIndex: "lastLoginTime", width: 160 },
         { title: "操作", dataIndex: "operation", width: 220 },
@@ -160,11 +149,6 @@ export default {
       detailLoading: false,
       detail: {},
       currentUser: {},
-      roleVisible: false,
-      roleLoading: false,
-      roleSaving: false,
-      roleOptions: [],
-      selectedRoleIds: [],
       passwordVisible: false,
       passwordSaving: false,
       passwordForm: { password: "", confirm: "" },
@@ -247,38 +231,27 @@ export default {
         },
       });
     },
-    async openRole(record) {
-      this.currentUser = record;
-      this.roleVisible = true;
-      this.roleLoading = true;
-      this.roleOptions = [];
-      this.selectedRoleIds = [];
-      try {
-        const [options, detail] = await Promise.all([
-          HttpUtil.get("/role/manage/options"),
-          HttpUtil.get("/user/manage/detail", { userId: record.userId }),
-        ]);
-        this.roleOptions = options.map((item) => ({ label: item.name, value: item.roleId }));
-        //全量替换语义，回显当前已绑角色
-        this.selectedRoleIds = (detail.roles || []).map((role) => role.roleId);
-      } catch (err) {
-        console.error(err);
-      } finally {
-        this.roleLoading = false;
-      }
-    },
-    async saveRoles() {
-      this.roleSaving = true;
-      try {
-        await HttpUtil.post("/user/manage/roles", null, { userId: this.currentUser.userId, roleIds: this.selectedRoleIds });
-        this.$message.success("保存成功");
-        this.roleVisible = false;
-        await this.loadList();
-      } catch (err) {
-        console.error(err);
-      } finally {
-        this.roleSaving = false;
-      }
+    toggleAdmin(record) {
+      const isAdmin = !record.isAdmin;
+      this.$confirm({
+        title: isAdmin ? "确认授予管理员身份？" : "确认撤销管理员身份？",
+        content: isAdmin ? "授予后该账号将拥有全部管理后台权限。" : "撤销后该账号将无法访问管理后台；最后一名可登录管理员不能被撤销。",
+        onOk: async () => {
+          await HttpUtil.post("/user/manage/admin", null, { userId: record.userId, isAdmin });
+          const globalConfig = useGlobalConfigStore();
+          if (globalConfig.userInfo && globalConfig.userInfo.userId === record.userId) {
+            globalConfig.userInfo.isAdmin = isAdmin;
+            record.isAdmin = isAdmin;
+            if (this.detail.userId === record.userId) {
+              this.detail.isAdmin = isAdmin;
+            }
+            this.$message.success("操作成功");
+            return;
+          }
+          this.$message.success("操作成功");
+          await this.loadList();
+        },
+      });
     },
     openResetPassword(record) {
       this.currentUser = record;
@@ -427,15 +400,17 @@ export default {
   }
 }
 
-.roleTag {
-  margin-bottom: 0.04rem;
-  color: @primaryColor;
-  background-color: #eff6ff;
-  border-color: #d6e6ff;
-}
+.adminTag {
+  margin-inline-end: 0;
+  color: rgba(0, 0, 0, 0.55);
+  background-color: #f5f5f5;
+  border-color: #e5e7eb;
 
-.fullWidth {
-  width: 100%;
+  &.admin {
+    color: @primaryColor;
+    background-color: #eff6ff;
+    border-color: #d6e6ff;
+  }
 }
 
 .passwordTip {

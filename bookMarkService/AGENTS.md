@@ -55,7 +55,7 @@ PO 写法：`@Data`（按需 `@NoArgsConstructor @AllArgsConstructor @Accessors(
 
 - `Result` code 约定：**1 成功 / 0 一般错误 / -1 未认证 / -2 表单错误 / -3 无权限**。Jackson 配置 `non_null`，null 字段不输出。
 - 业务错误抛 `CustomException("中文提示")`；表单错误 `FormDataException`；未登录 `NoLoginException`。全局兜底在 `common/exception/ExceptionHandle.java`（`@RestControllerAdvice`）。
-- 认证：`LoginFilter` 三段式鉴权——`permissions.yml` 的 public 免登录放行；其余校验请求头 `jwt-token`（失败返回 HTTP 200 + `Result(-1)`）；JWT 通过后经 `UserStateService` 校验 Redis 禁用/密码重置标记（进程内缓存 TTL 60s，不通过按未登录返回 `Result(-1)`）；受权限控制的接口按 `METHOD:路径` 与用户资源 Ant 匹配，不匹配返回 `Result(-3)`，`super_admin` 角色短路放行。
+- 认证：`LoginFilter` 按公共 URL → JWT → 用户状态 → 管理员身份的固定顺序鉴权。`permissions.yml` 的 public 免登录放行；其余请求校验 `jwt-token`（失败返回 HTTP 200 + `Result(-1)`）；JWT 通过后经 `UserStateService` 校验 Redis 禁用/密码重置标记（进程内缓存 TTL 60s，不通过按未登录返回 `Result(-1)`）；管理员 URL 再经 `CommonUserDao` 实时查询 `isAdmin` 和 `status`，非启用管理员返回 `Result(-3)`。普通登录接口不查询管理员身份，JWT 不携带或信任管理员标记。
 
 ## Redis MQ（自研，不是 RabbitMQ/Kafka）
 
@@ -82,4 +82,4 @@ PO 写法：`@Data`（按需 `@NoArgsConstructor @AllArgsConstructor @Accessors(
 
 `web/src/main/resources/application.yml`：`server.port=8088`、`context-path=/bookmark/api`。部署期配置经 docker-compose 的 `-D` 参数注入，新增配置项需同步更新 compose。
 
-`web/src/main/resources/permissions.yml`：权限/资源/公共 URL 的唯一定义来源，启动时 fail-fast 校验；新增受控接口需在此登记（漏登记 = 非超管 403）。
+`web/src/main/resources/permissions.yml`：公共 URL 与管理员 URL 的唯一定义来源，启动时对缺失、格式非法和冲突配置 fail-fast；管理员拥有相同权限，不再维护角色资源与权限缓存。

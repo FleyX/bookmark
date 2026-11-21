@@ -3,8 +3,6 @@ package com.fanxb.bookmark.business.user.service;
 import com.fanxb.bookmark.business.user.vo.UserDetailRes;
 import com.fanxb.bookmark.business.user.vo.UserPageRes;
 
-import java.util.List;
-
 /**
  * 类功能简述：用户管理服务
  *
@@ -24,7 +22,7 @@ public interface UserManageService {
     UserPageRes page(int pageNum, int pageSize, String keyword);
 
     /**
-     * Description: 用户详情，含书签数与已绑角色
+     * Description: 用户详情，含书签数和管理员身份
      *
      * @param userId 用户id
      * @return com.fanxb.bookmark.business.user.vo.UserDetailRes
@@ -42,13 +40,13 @@ public interface UserManageService {
     void updateStatus(int userId, int status);
 
     /**
-     * Description: 分配角色，全量替换
+     * Description: 授予或撤销管理员身份
      *
      * @param userId  用户id
-     * @param roleIds 角色id列表
+     * @param isAdmin 是否管理员
      * @author fanxb
      */
-    void assignRoles(int userId, List<Integer> roleIds);
+    void updateAdmin(int userId, boolean isAdmin);
 
     /**
      * Description: 重置用户密码，重置后旧 JWT 失效

@@ -22,8 +22,8 @@ Vite 不做 `lintOnSave`，所以**必须手动跑 `pnpm lint`**，不要为了�
 | `src/views/` | 页面，按路由分目录（`home/`、`manage/`、`admin/`、`noHead/`、`public/`），入口统一 `index.vue`，页面私有组件/helper 平级放同目录 |
 | `src/components/` | 可复用组件（`main/`、`public/`） |
 | `src/layout/` | 布局组件（`home/`、`manage/`、`admin/`） |
-| `src/store/` | `index.js` 创建 pinia 实例并编排登录/登出初始化 + `globalConfig.js`、`treeData.js`、`user.js`（`defineStore`，`user.js` 存当前用户信息与已展开资源，供页面级权限判定） |
-| `src/router/` | 单文件路由 + `beforeEach` token 校验与 `/admin` 页面级权限拦截 |
+| `src/store/` | `index.js` 创建 pinia 实例并编排登录/登出初始化 + `globalConfig.js`（含当前用户与本账号 `isAdmin`）、`treeData.js` |
+| `src/router/` | 单文件路由 + `beforeEach` token 与登录处理；管理接口权限由后端按实时管理员身份承担 |
 | `src/util/` | `HttpUtil.js`、`UserUtil.js`、`FileUtil.js` |
 | `src/assets/global.less` | 全局 less 变量，`main.js` 引入；`App.vue` 用 `@import (reference)` 引变量 |
 
@@ -60,7 +60,7 @@ await HttpUtil.post("/common/file", null, formData, true);      // 表单上传 
 
 ## 路由约定
 
-`router/index.js` 单文件，`createWebHistory()`，**全部懒加载** `component: () => import("@/views/xxx/index.vue")`；按 `home / manage(children) / admin(children) / public(children)` 分组；`/:pathMatch(.*)*` 重定向 `/public/404`。`/admin` 子路由通过 `meta.resource` 声明所需 `VIEW:` 资源，由守卫做页面级权限拦截，无权限跳 `/public/403`。
+`router/index.js` 单文件，`createWebHistory()`，**全部懒加载** `component: () => import("@/views/xxx/index.vue")`；按 `home / manage(children) / admin(children) / public(children)` 分组；`/:pathMatch(.*)*` 重定向 `/public/404`。`/admin` 默认进入 `/admin/user`，首页入口按当前用户 `isAdmin` 展示，管理接口权限由后端实时判定，不做页面资源过滤。
 
 **路径清单是外部契约，不可随意变更**：`/noHead/addBookmark`（插件 iframe 嵌入，postMessage 通信）与 `/manage/sso/auth`（插件登录后回传 token）被浏览器插件直接依赖，其余路径变更也要同步检查插件与后端。
 

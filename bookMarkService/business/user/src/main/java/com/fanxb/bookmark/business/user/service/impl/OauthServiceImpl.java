@@ -112,8 +112,8 @@ public class OauthServiceImpl implements OauthService {
             other.setCreateTime(System.currentTimeMillis());
             other.setLastLoginTime(System.currentTimeMillis());
             other.setVersion(0);
+            other.setIsAdmin(false);
             userDao.addOne(other);
-            userService.bindSuperAdminIfAbsent(other.getUserId());
             searchEngineService.newUserInit(other.getUserId());
             return other;
         } else {

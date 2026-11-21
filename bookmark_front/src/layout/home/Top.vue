@@ -16,7 +16,7 @@
             <a-menu-item key="manage">
               <router-link to="/manage">书签管理</router-link>
             </a-menu-item>
-            <a-menu-item v-if="hasAnyAdminResource" key="admin">
+            <a-menu-item v-if="userInfo.isAdmin" key="admin">
               <router-link to="/admin">管理后台</router-link>
             </a-menu-item>
             <a-menu-item key="personSpace">
@@ -35,13 +35,11 @@
 <script>
 import { mapState } from "pinia";
 import { useGlobalConfigStore } from "@/store/globalConfig";
-import { useUserStore } from "@/store/user";
 import { logoutClear } from "@/store/index";
 export default {
   name: "homeTop",
   computed: {
     ...mapState(useGlobalConfigStore, ["userInfo"]),
-    ...mapState(useUserStore, ["hasAnyAdminResource"]),
   },
   methods: {
     async menuClick(item) {

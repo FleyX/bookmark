@@ -4,9 +4,9 @@
 
 
     <insert id="addOne" useGeneratedKeys="true" keyColumn="userId" keyProperty="userId">
-        insert into user (username, email, icon, password, createTime, lastLoginTime, version)
+        insert into user (username, email, icon, password, createTime, lastLoginTime, version, isAdmin)
         value
-        (#{username}, #{email}, #{icon}, #{password}, #{createTime}, #{lastLoginTime}, #{version})
+        (#{username}, #{email}, #{icon}, #{password}, #{createTime}, #{lastLoginTime}, #{version}, #{isAdmin})
     </insert>
 
     <select id="selectByUsernameOrEmail" resultType="com.fanxb.bookmark.common.entity.po.User">
@@ -43,7 +43,7 @@
     </sql>
 
     <select id="selectUserPage" resultType="com.fanxb.bookmark.common.entity.po.User">
-        select userId, username, email, icon, createTime, lastLoginTime, status
+        select userId, username, email, icon, createTime, lastLoginTime, status, isAdmin
         from user
         <where>
             <include refid="userKeywordCondition"/>

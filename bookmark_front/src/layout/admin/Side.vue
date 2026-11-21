@@ -9,7 +9,7 @@
     </router-link>
     <div class="menu">
       <a-menu mode="inline" :selectedKeys="selectedKeys" @click="menuClick">
-        <a-menu-item v-for="item in visibleMenus" :key="item.key" :title="item.label">
+        <a-menu-item v-for="item in menus" :key="item.key" :title="item.label">
           <template #icon><component :is="item.icon" aria-hidden="true" /></template>
           {{ item.label }}
         </a-menu-item>
@@ -29,16 +29,13 @@
 <script>
 import { markRaw } from "vue";
 import { mapState } from "pinia";
-import { BookOutlined, HomeOutlined, TeamOutlined, UserOutlined } from "@ant-design/icons-vue";
-import { useUserStore } from "@/store/user";
+import { BookOutlined, HomeOutlined, UserOutlined } from "@ant-design/icons-vue";
+import { useGlobalConfigStore } from "@/store/globalConfig";
 
 /**
- * 菜单项，resource为展示该项所需的VIEW:资源
+ * 管理员拥有相同后台权限，菜单不读取资源列表
  */
-const MENUS = [
-  { key: "/admin/user", label: "用户管理", resource: "VIEW:/admin/user", icon: markRaw(UserOutlined) },
-  { key: "/admin/role", label: "角色管理", resource: "VIEW:/admin/role", icon: markRaw(TeamOutlined) },
-];
+const MENUS = [{ key: "/admin/user", label: "用户管理", icon: markRaw(UserOutlined) }];
 
 export default {
   name: "AdminSide",
@@ -49,12 +46,9 @@ export default {
     };
   },
   computed: {
-    ...mapState(useUserStore, ["userInfo", "resources"]),
+    ...mapState(useGlobalConfigStore, ["userInfo"]),
     selectedKeys() {
       return [this.$route.path];
-    },
-    visibleMenus() {
-      return this.menus.filter((item) => this.resources.includes(item.resource));
     },
   },
   methods: {

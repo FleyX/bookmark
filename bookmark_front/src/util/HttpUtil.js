@@ -4,7 +4,6 @@ import router from "../router/index";
 import { pinia } from "../store/index";
 import { useGlobalConfigStore } from "../store/globalConfig";
 import { useTreeDataStore } from "../store/treeData";
-import { useUserStore } from "../store/user";
 
 /**
  * 请求
@@ -50,7 +49,6 @@ async function request(url, method, params, body, isForm, redirect) {
     //跳转到登录页面需要清理缓存
     await useTreeDataStore(pinia).clear();
     await useGlobalConfigStore(pinia).clear();
-    useUserStore(pinia).clear();
     router.replace(`/public/login?redirect=${encodeURIComponent(router.currentRoute.value.fullPath)}`);
     throw new Error(msg);
   } else if (code === 0) {

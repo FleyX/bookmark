@@ -2,12 +2,12 @@ package com.fanxb.bookmark.common.filter;
 
 import com.auth0.jwt.interfaces.Claim;
 import com.fanxb.bookmark.common.constant.CommonConstant;
+import com.fanxb.bookmark.common.dao.CommonUserDao;
 import com.fanxb.bookmark.common.entity.Result;
 import com.fanxb.bookmark.common.entity.UserContext;
 import com.fanxb.bookmark.common.exception.NoLoginException;
 import com.fanxb.bookmark.common.permission.PermissionRegistry;
 import com.fanxb.bookmark.common.service.LoginUserLogService;
-import com.fanxb.bookmark.common.service.PermissionService;
 import com.fanxb.bookmark.common.service.UserStateService;
 import com.fanxb.bookmark.common.util.JsonUtil;
 import com.fanxb.bookmark.common.util.JwtUtil;
@@ -25,14 +25,14 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.util.AntPathMatcher;
+import org.springframework.web.util.UrlPathHelper;
 
 import java.io.IOException;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 /**
- * 类功能简述：登录过滤器，三段式鉴权：公共放行 -> 登录校验 -> 角色资源匹配
+ * 类功能简述：登录过滤器，公共放行 -> 登录校验 -> 用户状态校验 -> 管理员身份校验
  * 类功能详述：
  *
  * @author fanxb
@@ -50,14 +50,11 @@ public class LoginFilter implements Filter {
 
     private static final String NO_PERMISSION_MESSAGE = "无权限访问";
 
-    @Value("${server.servlet.context-path}")
-    private String urlPrefix;
-
     @Value("${jwtSecret}")
     private String secret;
 
     private final PermissionRegistry permissionRegistry;
-    private final PermissionService permissionService;
+    private final CommonUserDao commonUserDao;
     private final LoginUserLogService loginUserLogService;
     private final UserStateService userStateService;
 
@@ -89,18 +86,24 @@ public class LoginFilter implements Filter {
             return;
         }
 
-        String requestUrl = request.getRequestURI().replace(urlPrefix, "");
+        String requestUrl = UrlPathHelper.defaultInstance.getPathWithinApplication(request);
         //放行静态文件
         if (requestUrl.startsWith("/static")) {
             filterChain.doFilter(servletRequest, servletResponse);
             return;
         }
-        String resourceKey = requestMethod.toUpperCase(Locale.ROOT) + ":" + requestUrl;
+        String method = requestMethod.toUpperCase(Locale.ROOT);
+        //Spring MVC exposes HEAD for GET mappings.
+        if (HttpMethod.HEAD.matches(method)) {
+            method = HttpMethod.GET.name();
+        }
+        String resourceKey = method + ":" + requestUrl;
+        boolean adminUrl = permissionRegistry.isAdmin(resourceKey);
         //解析jwt填充用户上下文，公共url不强制登录，解析失败不影响放行
         boolean login = this.checkJwt(request.getHeader(CommonConstant.JWT_KEY));
         try {
             //检查是否公共方法
-            if (this.matchAny(permissionRegistry.getPublicPatterns(), resourceKey)) {
+            if (!adminUrl && this.matchAny(permissionRegistry.getPublicPatterns(), resourceKey)) {
                 filterChain.doFilter(servletRequest, servletResponse);
                 return;
             }
@@ -114,8 +117,8 @@ public class LoginFilter implements Filter {
                 this.writeResult(response, new Result(NoLoginException.CODE, NoLoginException.MESSAGE, null));
                 return;
             }
-            //受权限控制的接口需要用户资源匹配
-            if (permissionRegistry.isProtected(resourceKey) && !this.hasPermission(resourceKey)) {
+            //管理员 URL 每次实时查询数据库中的启用管理员身份
+            if (adminUrl && commonUserDao.countEnabledAdmin(userContext.getUserId()) == 0) {
                 this.writeResult(response, new Result(CommonConstant.NO_PERMISSION_CODE, NO_PERMISSION_MESSAGE, null));
                 return;
             }
@@ -124,15 +127,6 @@ public class LoginFilter implements Filter {
         } finally {
             UserContextHolder.remove();
         }
-    }
-
-    private boolean hasPermission(String resourceKey) {
-        int userId = UserContextHolder.get().getUserId();
-        if (permissionService.isSuperAdmin(userId)) {
-            return true;
-        }
-        Set<String> resourceCodes = permissionService.resolveResourceCodes(userId);
-        return resourceCodes != null && this.matchAny(resourceCodes, resourceKey);
     }
 
     private boolean matchAny(Iterable<String> patterns, String resourceKey) {

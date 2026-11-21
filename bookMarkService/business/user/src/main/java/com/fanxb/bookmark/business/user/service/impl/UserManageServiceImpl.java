@@ -6,14 +6,9 @@ import com.fanxb.bookmark.business.user.service.UserManageService;
 import com.fanxb.bookmark.business.user.vo.UserDetailRes;
 import com.fanxb.bookmark.business.user.vo.UserItemRes;
 import com.fanxb.bookmark.business.user.vo.UserPageRes;
-import com.fanxb.bookmark.business.user.vo.UserRoleRes;
-import com.fanxb.bookmark.common.constant.CommonConstant;
-import com.fanxb.bookmark.common.dao.RoleDao;
-import com.fanxb.bookmark.common.entity.po.RolePo;
 import com.fanxb.bookmark.common.entity.po.User;
 import com.fanxb.bookmark.common.exception.CustomException;
 import com.fanxb.bookmark.common.exception.FormDataException;
-import com.fanxb.bookmark.common.service.PermissionService;
 import com.fanxb.bookmark.common.service.UserStateService;
 import com.fanxb.bookmark.common.util.HashUtil;
 import com.fanxb.bookmark.common.util.StringUtil;
@@ -22,13 +17,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
  * 类功能简述：用户管理服务实现
- * 类功能详述：禁用与重置密码写用户状态标记吊销旧 JWT；角色变更后主动失效该用户权限缓存
+ * 类功能详述：身份与启禁用更新统一先锁定启用管理员，再锁定目标用户；禁用与重置密码写用户状态标记吊销旧 JWT
  *
  * @author fanxb
  */
@@ -42,13 +35,11 @@ public class UserManageServiceImpl implements UserManageService {
 
     private static final int MAX_PAGE_SIZE = 100;
 
+    private static final String LAST_ADMIN_MESSAGE = "系统至少需要保留一个可登录的管理员";
+
     private final UserDao userDao;
 
-    private final RoleDao roleDao;
-
     private final UserStateService userStateService;
-
-    private final PermissionService permissionService;
 
     private final BookmarkApi bookmarkApi;
 
@@ -78,8 +69,8 @@ public class UserManageServiceImpl implements UserManageService {
         res.setCreateTime(user.getCreateTime());
         res.setLastLoginTime(user.getLastLoginTime());
         res.setStatus(user.getStatus());
+        res.setIsAdmin(Boolean.TRUE.equals(user.getIsAdmin()));
         res.setBookmarkCount(bookmarkApi.countBookmarkByUserId(userId));
-        res.setRoles(toRoleResList(roleDao.selectRolesByUserId(userId)));
         return res;
     }
 
@@ -89,8 +80,10 @@ public class UserManageServiceImpl implements UserManageService {
         if (status != ENABLE_STATUS && status != DISABLE_STATUS) {
             throw new FormDataException("用户状态非法");
         }
-        checkNotSuperAdmin(userId);
-        getUser(userId);
+        AdminProtectedUser protectedUser = lockAdminProtectedUser(userId);
+        if (status == DISABLE_STATUS && isEnabledAdmin(protectedUser.user()) && protectedUser.enabledAdminIds().size() <= 1) {
+            throw new CustomException(LAST_ADMIN_MESSAGE);
+        }
         userDao.updateStatus(userId, status);
         if (status == DISABLE_STATUS) {
             userStateService.disable(userId);
@@ -101,51 +94,36 @@ public class UserManageServiceImpl implements UserManageService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public void assignRoles(int userId, List<Integer> roleIds) {
-        checkNotSuperAdmin(userId);
-        getUser(userId);
-        Set<Integer> ids = new LinkedHashSet<>();
-        if (roleIds != null) {
-            ids.addAll(roleIds);
+    public void updateAdmin(int userId, boolean isAdmin) {
+        AdminProtectedUser protectedUser = lockAdminProtectedUser(userId);
+        if (!isAdmin && isEnabledAdmin(protectedUser.user()) && protectedUser.enabledAdminIds().size() <= 1) {
+            throw new CustomException(LAST_ADMIN_MESSAGE);
         }
-        for (Integer roleId : ids) {
-            if (roleId == null) {
-                throw new FormDataException("角色id不能为空");
-            }
-            RolePo role = roleDao.selectRoleById(roleId);
-            if (role == null || role.getStatus() == null || role.getStatus() != ENABLE_STATUS) {
-                throw new FormDataException("角色不存在或已禁用：" + roleId);
-            }
-            //超级管理员角色仅由系统初始化绑定，不允许分配，防止越权
-            if (CommonConstant.SUPER_ADMIN_ROLE_CODE.equals(role.getCode())) {
-                throw new CustomException("超级管理员角色不允许分配");
-            }
-        }
-        roleDao.deleteUserRoles(userId);
-        long now = System.currentTimeMillis();
-        for (Integer roleId : ids) {
-            roleDao.insertUserRole(userId, roleId, now);
-        }
-        permissionService.evictUser(userId);
+        userDao.updateAdmin(userId, isAdmin);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void resetPassword(int userId, String password) {
-        checkNotSuperAdmin(userId);
         getUser(userId);
         userDao.updatePasswordByUserId(userId, HashUtil.getPassword(password));
         userStateService.markPasswordReset(userId);
     }
 
     /**
-     * 操作目标为超级管理员时一律拒绝，避免管理后台误操作导致失去超管
+     * 统一敏感更新入口：按固定顺序锁定全部启用管理员和目标用户，后续账号删除等保护逻辑可复用
      */
-    private void checkNotSuperAdmin(int userId) {
-        List<String> roleCodes = roleDao.selectRoleCodesByUserId(userId);
-        if (roleCodes != null && roleCodes.contains(CommonConstant.SUPER_ADMIN_ROLE_CODE)) {
-            throw new CustomException("不能操作超级管理员");
+    private AdminProtectedUser lockAdminProtectedUser(int userId) {
+        List<Integer> enabledAdminIds = userDao.selectEnabledAdminIdsForUpdate();
+        User target = userDao.selectByUserIdForUpdate(userId);
+        if (target == null) {
+            throw new FormDataException("用户不存在");
         }
+        return new AdminProtectedUser(target, enabledAdminIds);
+    }
+
+    private boolean isEnabledAdmin(User user) {
+        return Boolean.TRUE.equals(user.getIsAdmin()) && Integer.valueOf(ENABLE_STATUS).equals(user.getStatus());
     }
 
     private User getUser(int userId) {
@@ -165,21 +143,10 @@ public class UserManageServiceImpl implements UserManageService {
         res.setCreateTime(user.getCreateTime());
         res.setLastLoginTime(user.getLastLoginTime());
         res.setStatus(user.getStatus());
+        res.setIsAdmin(Boolean.TRUE.equals(user.getIsAdmin()));
         return res;
     }
 
-    private List<UserRoleRes> toRoleResList(List<RolePo> roles) {
-        List<UserRoleRes> res = new ArrayList<>();
-        if (roles == null) {
-            return res;
-        }
-        for (RolePo role : roles) {
-            UserRoleRes item = new UserRoleRes();
-            item.setRoleId(role.getRoleId());
-            item.setCode(role.getCode());
-            item.setName(role.getName());
-            res.add(item);
-        }
-        return res;
+    private record AdminProtectedUser(User user, List<Integer> enabledAdminIds) {
     }
 }

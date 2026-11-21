@@ -26,4 +26,9 @@ public class UserItemRes {
      * 1正常 0禁用
      */
     private Integer status;
+
+    /**
+     * 是否管理员
+     */
+    private Boolean isAdmin;
 }
