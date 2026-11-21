@@ -34,6 +34,7 @@ import com.fanxb.bookmark.business.bookmark.dao.BookmarkDao;
 import com.fanxb.bookmark.business.bookmark.dao.HostIconDao;
 import com.fanxb.bookmark.business.bookmark.entity.MoveNodeBody;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSnapshotVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkUpdateVo;
 import com.fanxb.bookmark.business.bookmark.entity.redis.BookmarkDeleteMessage;
 import com.fanxb.bookmark.business.bookmark.entity.redis.VisitNumPlus;
 import com.fanxb.bookmark.business.bookmark.service.BookmarkService;
@@ -290,7 +291,7 @@ public class BookmarkServiceImpl implements BookmarkService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public String updateOne(int userId, Bookmark bookmark) {
+    public BookmarkUpdateVo updateOne(int userId, Bookmark bookmark) {
         bookmark.setUserId(userId);
         if (bookmark.getType() == 0) {
             pinYinService.changeBookmark(bookmark);
@@ -301,7 +302,8 @@ public class BookmarkServiceImpl implements BookmarkService {
         }
         bookmarkDao.editBookmark(bookmark);
         userApi.versionPlus(userId);
-        return bookmark.getIcon();
+        return new BookmarkUpdateVo(bookmark.getBookmarkId(), bookmark.getName(), bookmark.getUrl(),
+                bookmark.getIcon(), bookmark.getSearchKey());
     }
 
     /**

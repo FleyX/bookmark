@@ -3,6 +3,7 @@ package com.fanxb.bookmark.business.bookmark.controller;
 
 import com.fanxb.bookmark.business.bookmark.entity.BatchDeleteBody;
 import com.fanxb.bookmark.business.bookmark.entity.MoveNodeBody;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkUpdateVo;
 import com.fanxb.bookmark.business.bookmark.service.BookmarkService;
 import com.fanxb.bookmark.business.bookmark.service.PinYinService;
 import com.fanxb.bookmark.common.entity.Result;
@@ -102,8 +103,10 @@ public class BookmarkController {
      * @date 2019/7/17 14:40
      */
     @PostMapping("/updateOne")
-    public Result editCurrentUserBookmark(@RequestBody Bookmark bookmark) {
-        return Result.success(bookmarkService.updateOne(UserContextHolder.get().getUserId(), bookmark));
+    public Result editCurrentUserBookmark(@RequestBody Bookmark bookmark,
+            @RequestParam(defaultValue = "false") boolean detail) {
+        BookmarkUpdateVo updated = bookmarkService.updateOne(UserContextHolder.get().getUserId(), bookmark);
+        return Result.success(detail ? updated : updated.getIcon());
     }
 
     /**

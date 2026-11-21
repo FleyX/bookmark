@@ -79,7 +79,7 @@ export default {
     this.loadSearchEngine().catch(() => {});
   },
   computed: {
-    ...mapState(useTreeDataStore, ["totalTreeData", "homePinBookmarkIdMap"]),
+    ...mapState(useTreeDataStore, ["totalTreeData", "homePinBookmarkIdMap", "localChangeSequence"]),
     ...mapState(useGlobalConfigStore, ["userInfo"]),
   },
   watch: {
@@ -94,6 +94,11 @@ export default {
       this.loadSearchEngine().catch(() => {});
     },
     totalTreeData() {
+      if (this.value) {
+        this.search(this.value);
+      }
+    },
+    localChangeSequence() {
       if (this.value) {
         this.search(this.value);
       }

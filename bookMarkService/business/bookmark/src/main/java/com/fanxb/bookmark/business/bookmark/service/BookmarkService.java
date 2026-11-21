@@ -8,6 +8,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import com.fanxb.bookmark.business.bookmark.entity.MoveNodeBody;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSnapshotVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkUpdateVo;
 import com.fanxb.bookmark.common.entity.po.Bookmark;
 
 /**
@@ -81,11 +82,11 @@ public interface BookmarkService {
      *
      * @param userId   userId
      * @param bookmark bookmark
-     * @return 更新后的icon
+     * @return 更新后的书签即时数据
      * @author fanxb
      * @date 2019/7/17 14:42
      */
-    String updateOne(int userId, Bookmark bookmark);
+    BookmarkUpdateVo updateOne(int userId, Bookmark bookmark);
 
     /**
      * Description: 批量删除书签

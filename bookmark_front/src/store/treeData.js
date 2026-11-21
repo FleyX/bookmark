@@ -508,12 +508,13 @@ export const useTreeDataStore = defineStore("treeData", {
     /**
      * 编辑书签节点
      */
-    async editNode({ node, newName, newUrl, newIcon }) {
-      const currentNode = findNodeById(this.totalTreeData, node.bookmarkId);
+    async editNode(updatedBookmark) {
+      const currentNode = findNodeById(this.totalTreeData, updatedBookmark.bookmarkId);
       if (currentNode) {
-        currentNode.name = newName;
-        currentNode.url = newUrl;
-        currentNode.icon = newIcon;
+        currentNode.name = updatedBookmark.name;
+        currentNode.url = updatedBookmark.url;
+        currentNode.icon = updatedBookmark.icon;
+        currentNode.searchKey = updatedBookmark.searchKey;
       }
       this.markLocalChange();
       this.scheduleSnapshotRefresh();

@@ -4,6 +4,7 @@ import com.fanxb.bookmark.business.api.UserApi;
 import com.fanxb.bookmark.business.bookmark.dao.BookmarkDao;
 import com.fanxb.bookmark.business.bookmark.dao.HostIconDao;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSnapshotVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkUpdateVo;
 import com.fanxb.bookmark.business.bookmark.service.PinYinService;
 import com.fanxb.bookmark.common.entity.po.Bookmark;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,8 +21,11 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -94,5 +98,47 @@ class BookmarkServiceImplTest {
 
         verify(bookmarkDao, org.mockito.Mockito.never()).updateIcon(11, "");
         verify(userApi, org.mockito.Mockito.never()).versionPlus(7);
+    }
+
+    @Test
+    void updateOnePersistsAndReturnsThePinYinSearchKey() {
+        Bookmark bookmark = new Bookmark(7, "", "新标题", "https://example.com", "", 1L, 1);
+        bookmark.setBookmarkId(11);
+        String searchKey = "新标题||xintiaoti||xt||https://example.com";
+        when(hostIconDao.selectByHost("example.com")).thenReturn("/icons/example.png");
+        when(pinYinService.changeBookmark(bookmark)).thenAnswer(invocation -> {
+            Bookmark changed = invocation.getArgument(0);
+            changed.setSearchKey(searchKey);
+            return changed;
+        });
+
+        BookmarkUpdateVo result = bookmarkService.updateOne(7, bookmark);
+
+        assertEquals(searchKey, bookmark.getSearchKey());
+        assertEquals(searchKey, result.getSearchKey());
+        assertEquals(11, result.getBookmarkId());
+        assertEquals("新标题", result.getName());
+        assertEquals("https://example.com", result.getUrl());
+        assertEquals("/icons/example.png", result.getIcon());
+        verify(pinYinService).changeBookmark(bookmark);
+        verify(bookmarkDao).editBookmark(bookmark);
+        verify(userApi).versionPlus(7);
+    }
+
+    @Test
+    void updateOneFolderKeepsTheLegacyEditFlow() {
+        Bookmark folder = new Bookmark(7, "", "新目录", 1L, 1);
+        folder.setBookmarkId(12);
+
+        BookmarkUpdateVo result = bookmarkService.updateOne(7, folder);
+
+        assertEquals(12, result.getBookmarkId());
+        assertEquals("新目录", result.getName());
+        assertEquals("", result.getUrl());
+        assertEquals("", result.getIcon());
+        verify(pinYinService, never()).changeBookmark(any());
+        verifyNoInteractions(hostIconDao);
+        verify(bookmarkDao).editBookmark(folder);
+        verify(userApi).versionPlus(7);
     }
 }
