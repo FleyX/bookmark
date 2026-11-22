@@ -3,6 +3,7 @@ importScripts("static/js/config.js", "static/js/sync-scheduler.js");
 var ADD_BOOKMARK_MENU_ID = "addBookmark";
 var BOOKMARK_DRAFT_PREFIX = "bookmarkDraft:";
 var SYNC_PROFILE_KEY = "syncProfileUuid";
+var SYNC_SESSION_KEY = "syncSessionUuid";
 var SYNC_PAIR_PREFIX = "syncPair:";
 var SYNC_PENDING_PREFIX = "syncPending:";
 var UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -10,6 +11,7 @@ var REQUEST_TIMEOUT_MS = 15000;
 var APP_MAX_TITLE_CODE_POINTS = 2000;
 var APP_MAX_URL_BYTES = 65535;
 var syncTaskTail = Promise.resolve();
+var tokenMutationTail = Promise.resolve();
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(function () {
@@ -103,7 +105,7 @@ chrome.runtime.onMessage.addListener(function (data, sender, sendResponse) {
     || data.code === "previewFirstSync" || data.code === "confirmFirstSync"
     || data.code === "pauseSyncPair" || data.code === "resumeSyncPair"
     || data.code === "unpairSyncPair" || data.code === "cancelSyncReplacement"
-    || data.code === "resumeSyncReplacement";
+    || data.code === "resumeSyncReplacement" || data.code === "getSyncSession";
   if (data.code == 'setToken') {
     trusted = isTrustedLoginContentSender(sender);
   } else if (data.code == 'getToken' || data.code == "clearToken") {
@@ -116,7 +118,7 @@ chrome.runtime.onMessage.addListener(function (data, sender, sendResponse) {
   }
 
   let handler = syncMessage
-    ? handleSyncMessage(data.code, data.data)
+    ? handleSyncMessage(data.code, data.data, data.sessionId)
     : handleSessionMessage(data.code, data.data, sender);
   handler.then(sendResponse, function (err) {
     sendResponse({ ok: false, message: err && err.message ? err.message : "操作失败，请重试" });
@@ -129,66 +131,141 @@ async function handleSessionMessage (code, data, sender) {
     if (!checkTokenValid(data)) {
       return { ok: false };
     }
-    await setVal("token", data);
-    notifyBookmarkLoginCompleted(sender);
-    ensureSyncAlarm().then(function () {
-      scheduleAutomaticSync(0);
-    }).catch(function () {});
-    return { ok: true, authenticated: true };
+    return runSerializedTokenMutation(async function () {
+      let all = await getAllLocalStorage();
+      let updates = { token: data };
+      if (all.token !== data || !isSyncSessionId(all[SYNC_SESSION_KEY])) {
+        updates[SYNC_SESSION_KEY] = crypto.randomUUID();
+      }
+      await setVals(updates);
+      notifyBookmarkLoginCompleted(sender);
+      let session = await getSessionAccount();
+      ensureSyncAlarm(session).then(function (enabled) {
+        if (enabled) {
+          scheduleAutomaticSync(0, "session-resume", session);
+        }
+      }).catch(function () {});
+      return { ok: true, authenticated: true };
+    });
   } else if (code == 'getToken') {
     let token = await getVal("token");
     return { ok: true, authenticated: Boolean(token) };
   } else if (code == "clearToken") {
-    await clearVal("token");
-    await clearSyncAlarm();
-    return { ok: true, authenticated: false };
+    return runSerializedTokenMutation(async function () {
+      await clearVal("token");
+      await setVal(SYNC_SESSION_KEY, crypto.randomUUID());
+      await clearSyncAlarm();
+      return { ok: true, authenticated: false };
+    });
   }
   return { ok: false };
 }
 
-function handleSyncMessage (code, data) {
+function handleSyncMessage (code, data, requestedSessionId) {
+  if (code === "getSyncState") {
+    return runSerializedSyncTask(getSyncState);
+  }
+  if (code === "getSyncSession") {
+    return getSyncSessionState();
+  }
+  // 捕获消息进入时的会话，队列等待期间发生退出或切换时绝不改在另一个账号上执行。
+  let entrySessionPromise = getSessionAccount();
   return runSerializedSyncTask(async function () {
-    if (code === "getSyncState") {
-      return getSyncState();
+    let entrySession = await entrySessionPromise;
+    await assertSessionUnchanged(entrySession);
+    if (!entrySession) {
+      throw new Error("请先登录签签世界");
+    }
+    if (requestedSessionId !== entrySession.sessionId) {
+      throw new Error("登录账号已变化，请刷新后重试");
     }
     if (code === "startSyncPair") {
-      return startSyncPair(data);
+      return startSyncPair(data, entrySession);
     }
     if (code === "previewFirstSync") {
-      return previewFirstSync(data);
+      return previewFirstSync(data, entrySession);
     }
     if (code === "confirmFirstSync") {
-      return confirmFirstSync(data);
+      return confirmFirstSync(data, entrySession);
     }
     if (code === "retrySyncPair") {
-      return retrySyncPair(data);
+      return retrySyncPair(data, entrySession);
     }
     if (code === "syncNow") {
-      return syncNow(data);
+      return syncNow(data, entrySession);
     }
     if (code === "pauseSyncPair") {
-      return pauseSyncPair(data);
+      return pauseSyncPair(data, entrySession);
     }
     if (code === "resumeSyncPair") {
-      return resumeSyncPair(data);
+      return resumeSyncPair(data, entrySession);
     }
     if (code === "unpairSyncPair") {
-      return unpairSyncPair(data);
+      return unpairSyncPair(data, entrySession);
     }
     if (code === "cancelSyncReplacement") {
-      return cancelSyncReplacement(data);
+      return cancelSyncReplacement(data, entrySession);
     }
     if (code === "resumeSyncReplacement") {
-      return resumeSyncReplacement(data);
+      return resumeSyncReplacement(data, entrySession);
     }
     throw new Error("不支持的同步操作");
   });
+}
+
+async function getSyncSessionState () {
+  let session = await getSessionAccount();
+  return {
+    ok: true,
+    authenticated: Boolean(session),
+    sessionId: session ? session.sessionId : await getOrCreateSyncSessionId()
+  };
+}
+
+function isSyncSessionId (value) {
+  return typeof value === "string" && UUID_PATTERN.test(value);
+}
+
+async function getOrCreateSyncSessionId () {
+  let sessionId = await getVal(SYNC_SESSION_KEY);
+  if (isSyncSessionId(sessionId)) {
+    return sessionId;
+  }
+  return runSerializedTokenMutation(async function () {
+    let current = await getVal(SYNC_SESSION_KEY);
+    if (isSyncSessionId(current)) {
+      return current;
+    }
+    let fresh = crypto.randomUUID();
+    await setVal(SYNC_SESSION_KEY, fresh);
+    return fresh;
+  });
+}
+
+async function assertSessionUnchanged (expected) {
+  let current = await getSessionAccount();
+  if (!expected && !current) {
+    return null;
+  }
+  if (!expected || !current || current.userId !== expected.userId || current.token !== expected.token
+      || current.sessionId !== expected.sessionId) {
+    throw new Error("登录账号已变化，已停止当前操作，请刷新后重试");
+  }
+  return current;
 }
 
 function runSerializedSyncTask (task) {
   let result = syncTaskTail.then(task, task);
   syncTaskTail = result.catch(function () {
     // 串行队列吞掉单个任务失败，下一次尝试仍可继续。
+  });
+  return result;
+}
+
+function runSerializedTokenMutation (task) {
+  let result = tokenMutationTail.then(task, task);
+  tokenMutationTail = result.catch(function () {
+    // 单个会话写失败不能阻塞后续登录或退出。
   });
   return result;
 }
@@ -211,10 +288,12 @@ async function persistSyncState (session, value) {
 
 async function getSyncState () {
   let session = await getSessionAccount();
+  let sessionId = session ? session.sessionId : await getOrCreateSyncSessionId();
   if (!session) {
     return {
       ok: true,
       authenticated: false,
+      sessionId: sessionId,
       bookmarksPermission: false,
       appDirectories: [],
       pairs: [],
@@ -227,10 +306,13 @@ async function getSyncState () {
   let bookmarksPermission = await hasBookmarksPermission();
   let snapshot = await getCurrentSnapshot(session.token);
   if (!snapshot) {
-    await clearTokenIfCurrent(session.token);
+    if (!await clearTokenIfCurrent(session)) {
+      return getSyncState();
+    }
     return {
       ok: true,
       authenticated: false,
+      sessionId: await getOrCreateSyncSessionId(),
       bookmarksPermission: false,
       appDirectories: [],
       pairs: [],
@@ -245,13 +327,15 @@ async function getSyncState () {
   let scopeState = { pairs: await getSyncPairs(session.userId, profileUuid), pendings: await getPendingSyncPairs(session.userId, profileUuid) };
   if (bookmarksPermission) {
     scopeState = await refreshScopeStates(session.userId, profileUuid, appDirectories);
-    await ensureSyncAlarm();
+    await ensureSyncAlarm(session);
   }
+  await assertActiveSession(session);
   let pairs = scopeState.pairs.map(sanitizePair);
   let pendings = scopeState.pendings.map(sanitizePending);
   return {
     ok: true,
     authenticated: true,
+    sessionId: sessionId,
     bookmarksPermission,
     appDirectories,
     pairs,
@@ -261,8 +345,8 @@ async function getSyncState () {
   };
 }
 
-async function pauseSyncPair (data) {
-  let session = await requireSyncSession();
+async function pauseSyncPair (data, boundSession) {
+  let session = await requireBoundSyncSession(boundSession);
   let profileUuid = await getOrCreateProfileUuid();
   let pairId = data && typeof data.pairId === "string" ? data.pairId : "";
   let pair = await getSyncPair(session.userId, pairId);
@@ -279,12 +363,12 @@ async function pauseSyncPair (data) {
   pair.unpairError = null;
   pair.updatedAt = Date.now();
   await persistPairStatus(session, pair);
-  await ensureSyncAlarm();
+  await ensureSyncAlarm(session);
   return { ok: true, pair: sanitizePair(pair) };
 }
 
-async function resumeSyncPair (data) {
-  let session = await requireSyncSession();
+async function resumeSyncPair (data, boundSession) {
+  let session = await requireBoundSyncSession(boundSession);
   let profileUuid = await getOrCreateProfileUuid();
   let pairId = data && typeof data.pairId === "string" ? data.pairId : "";
   let pair = await getSyncPair(session.userId, pairId);
@@ -312,15 +396,12 @@ async function resumeSyncPair (data) {
   }
   pair.updatedAt = Date.now();
   await persistPairStatus(session, pair);
-  await ensureSyncAlarm();
+  await ensureSyncAlarm(session);
   return syncOnePair(session, pair, true);
 }
 
-async function unpairSyncPair (data) {
-  let session = await getSessionAccount();
-  if (!session) {
-    throw new Error("请先登录签签世界");
-  }
+async function unpairSyncPair (data, boundSession) {
+  let session = await requireBoundSession(boundSession);
   let profileUuid = await getOrCreateProfileUuid();
   let pairId = data && typeof data.pairId === "string" ? data.pairId : "";
   let active = await getSyncPair(session.userId, pairId);
@@ -356,7 +437,7 @@ async function unpairSyncPair (data) {
     await clearVal(pairKey(session.userId, pairId));
     await clearVal(pendingKey(session.userId, pairId));
     notifySyncStateChanged(pairId);
-    await ensureSyncAlarm();
+    await ensureSyncAlarm(session);
     return { ok: true, removed: true, pairId: pairId };
   } catch (err) {
     let message = safeErrorText(err);
@@ -377,16 +458,13 @@ async function unpairSyncPair (data) {
       await setVal(pendingKey(session.userId, pending.pairId), pending);
     }
     notifySyncStateChanged(pairId);
-    await ensureSyncAlarm();
+    await ensureSyncAlarm(session);
     throw err;
   }
 }
 
-async function cancelSyncReplacement (data) {
-  let session = await getSessionAccount();
-  if (!session) {
-    throw new Error("请先登录签签世界");
-  }
+async function cancelSyncReplacement (data, boundSession) {
+  let session = await requireBoundSession(boundSession);
   let profileUuid = await getOrCreateProfileUuid();
   let pairId = data && typeof data.pairId === "string" ? data.pairId : "";
   let pair = await getSyncPair(session.userId, pairId);
@@ -404,6 +482,7 @@ async function cancelSyncReplacement (data) {
 }
 
 async function requestServerUnpair (session, record) {
+  await assertActiveSession(session);
   let result = await requestJson(bookmarkHost + "/bookmark/api/bookmark/sync/unpair", {
     method: "DELETE",
     headers: {
@@ -418,7 +497,7 @@ async function requestServerUnpair (session, record) {
     })
   });
   if (result.code === -1) {
-    await clearTokenIfCurrent(session.token);
+    await clearTokenIfCurrent(session);
     throw new Error("登录已失效，请重新登录");
   }
   if (result.code !== 1) {
@@ -438,11 +517,11 @@ function clearOverlapPause (pair) {
   delete pair.statusBeforeOverlap;
 }
 
-async function startSyncPair (data) {
-  let session = await requireSyncSession();
+async function startSyncPair (data, boundSession) {
+  let session = await requireBoundSyncSession(boundSession);
   let mode = data && typeof data.mode === "string" ? data.mode : "MERGE";
   if (mode !== "MERGE") {
-    return previewFirstSync(data);
+    return previewFirstSync(data, session);
   }
   let replacementPairId = normalizeReplacementPairId(data && data.replacePairId);
   let selection = await resolveFirstSyncSelection(session, data);
@@ -484,8 +563,8 @@ async function startSyncPair (data) {
   return mergePair(session, pending);
 }
 
-async function previewFirstSync (data) {
-  let session = await requireSyncSession();
+async function previewFirstSync (data, boundSession) {
+  let session = await requireBoundSyncSession(boundSession);
   let mode = data && data.mode;
   if (mode !== "KEEP_APP" && mode !== "KEEP_BROWSER") {
     throw new Error("请选择保留应用侧或保留浏览器侧");
@@ -505,8 +584,8 @@ async function previewFirstSync (data) {
   return { ok: true, preview: preview };
 }
 
-async function confirmFirstSync (data) {
-  let session = await requireSyncSession();
+async function confirmFirstSync (data, boundSession) {
+  let session = await requireBoundSyncSession(boundSession);
   let requested = data && data.preview;
   if (requested && !requested.mode) {
     requested.mode = requested.direction;
@@ -520,6 +599,7 @@ async function confirmFirstSync (data) {
     throw new Error("覆盖预览已失效，请重新预览");
   }
   let selection = await resolveFirstSyncSelection(session, requested);
+  await assertFirstSyncPreviewOwner(session, selection, requested);
   let replacementPairId = normalizeReplacementPairId(requested.replacementPairId || requested.replacePairId);
   await assertFirstSyncScope(session, selection, requested.pairId, replacementPairId);
   if (replacementPairId) {
@@ -565,7 +645,7 @@ async function confirmFirstSync (data) {
     body: JSON.stringify(body)
   });
   if (response.code === -1) {
-    await clearTokenIfCurrent(session.token);
+    await clearTokenIfCurrent(session);
     throw new Error("登录已失效，请重新登录");
   }
   if (response.code !== 1 || !response.data) {
@@ -621,6 +701,29 @@ async function requireSyncSession () {
   return session;
 }
 
+async function requireBoundSession (boundSession) {
+  if (!boundSession) {
+    let session = await getSessionAccount();
+    if (!session) {
+      throw new Error("请先登录签签世界");
+    }
+    return session;
+  }
+  await assertSessionUnchanged(boundSession);
+  return boundSession;
+}
+
+async function requireBoundSyncSession (boundSession) {
+  if (!boundSession) {
+    return requireSyncSession();
+  }
+  await assertSessionUnchanged(boundSession);
+  if (!await hasBookmarksPermission()) {
+    throw new Error("请先授权访问 Chrome 书签");
+  }
+  return boundSession;
+}
+
 async function resolveFirstSyncSelection (session, data) {
   if (!data || !Number.isInteger(data.appRootBookmarkId) || typeof data.chromeRootId !== "string"
       || data.chromeRootId.trim() === "") {
@@ -628,7 +731,7 @@ async function resolveFirstSyncSelection (session, data) {
   }
   let snapshot = await getCurrentSnapshot(session.token);
   if (!snapshot) {
-    await clearTokenIfCurrent(session.token);
+    await clearTokenIfCurrent(session);
     throw new Error("登录已失效，请重新登录");
   }
   let appDirectory = findAppDirectory(snapshot.treeData, data.appRootBookmarkId);
@@ -645,8 +748,28 @@ async function resolveFirstSyncSelection (session, data) {
     appDirectory,
     chromeDirectory,
     profileUuid,
+    ownerScope: await getAccountScopeId(session, profileUuid),
     appDirectories: buildAppDirectories(snapshot.treeData)
   };
+}
+
+async function assertFirstSyncPreviewOwner (session, selection, requested) {
+  if (requested.profileUuid && requested.profileUuid !== selection.profileUuid) {
+    throw new Error("覆盖预览不属于当前 Chrome 配置，请重新预览");
+  }
+  if (requested.ownerScope) {
+    if (requested.ownerScope !== selection.ownerScope) {
+      throw new Error("覆盖预览属于其他登录账号，请重新预览");
+    }
+    return;
+  }
+  // 兼容升级前已落盘的确认请求；只接受当前账号下同一操作的本机回执。
+  let pending = await getPendingSyncPair(session.userId, requested.pairId);
+  if (!pending || pending.profileUuid !== selection.profileUuid
+      || !pending.confirmationAttempt
+      || pending.confirmationAttempt.operationId !== requested.operationId) {
+    throw new Error("覆盖预览不属于当前登录账号，请重新预览");
+  }
 }
 
 async function assertFirstSyncScope (session, selection, pairId, replacementPairId, extraEntries) {
@@ -664,11 +787,53 @@ async function assertFirstSyncScope (session, selection, pairId, replacementPair
   if (!existing.some(function (item) { return item.pairId === pairId; })) {
     existing.push(candidate);
   }
-  let conflict = findScopeConflict(pairId, existing,
-    await getChromeTree(), selection.appDirectories);
+  let chromeTree = await getChromeTree();
+  await assertChromeRootNotReservedByOtherAccount(session, selection.profileUuid,
+    selection.chromeDirectory.id, chromeTree);
+  let conflict = findScopeConflict(pairId, existing, chromeTree, selection.appDirectories);
   if (conflict) {
     throw new Error(conflict);
   }
+}
+
+async function assertChromeRootNotReservedByOtherAccount (session, profileUuid, chromeRootId, chromeTree) {
+  let all = await getAllLocalStorage();
+  let reservations = reservationRecordsForOtherAccounts(all, session.userId, profileUuid);
+  if (reservations.length === 0) {
+    return;
+  }
+  let index = indexChromeTree(chromeTree || await getChromeTree());
+  let blocked = reservations.some(function (record) {
+    return chromeRootsOverlap(chromeRootId, record.chromeRootId, index);
+  });
+  if (blocked) {
+    throw new Error("该 Chrome 目录已被本配置中的其他账号配对或等待解除。请先切回原账号解除旧配对，再为当前账号选择首次同步方式。");
+  }
+}
+
+function reservationRecordsForOtherAccounts (all, currentUserId, profileUuid) {
+  let records = [];
+  Object.keys(all).forEach(function (key) {
+    let prefix = key.startsWith(SYNC_PAIR_PREFIX) ? SYNC_PAIR_PREFIX
+      : key.startsWith(SYNC_PENDING_PREFIX) ? SYNC_PENDING_PREFIX : null;
+    if (!prefix) {
+      return;
+    }
+    let accountAndPair = key.slice(prefix.length);
+    let separator = accountAndPair.indexOf(":");
+    if (separator <= 0) {
+      return;
+    }
+    let userId = accountAndPair.slice(0, separator);
+    let record = all[key];
+    if (userId === currentUserId || !record || typeof record !== "object"
+        || record.profileUuid !== profileUuid || record.chromeRootId == null) {
+      return;
+    }
+    // 已配对、首次同步未完成、解除未确认以及在替换交接中的记录都保持预留。
+    records.push(record);
+  });
+  return records;
 }
 
 async function requestOverwritePreview (session, selection, pairId, mode, replacementPairId) {
@@ -691,7 +856,7 @@ async function requestOverwritePreview (session, selection, pairId, mode, replac
     })
   });
   if (response.code === -1) {
-    await clearTokenIfCurrent(session.token);
+    await clearTokenIfCurrent(session);
     throw new Error("登录已失效，请重新登录");
   }
   if (response.code !== 1 || !response.data) {
@@ -724,7 +889,8 @@ function buildFirstSyncPreview (payload, selection, mode, pairId, operationId, r
     chromeRootParentId: String(selection.chromeDirectory.parentId || ""),
     appRootBookmarkId: selection.appDirectory.id,
     appRootTitle: selection.appDirectory.name || "未命名目录",
-    profileUuid: selection.profileUuid
+    profileUuid: selection.profileUuid,
+    ownerScope: selection.ownerScope
   };
 }
 
@@ -801,6 +967,7 @@ function firstSyncPairBase (selection, preview) {
     pairId: preview.pairId,
     replacementPairId: preview.replacementPairId || null,
     profileUuid: selection.profileUuid,
+    ownerScope: selection.ownerScope || preview.ownerScope || null,
     chromeRootId: selection.chromeDirectory.id,
     chromeRootTitle: typeof preview.chromeRootTitle === "string" && preview.chromeRootTitle
       ? preview.chromeRootTitle : (selection.chromeDirectory.title || "未命名目录"),
@@ -879,8 +1046,8 @@ async function performReplacementHandoff (session, replacementPairId) {
   }
 }
 
-async function resumeSyncReplacement (data) {
-  let session = await requireSyncSession();
+async function resumeSyncReplacement (data, boundSession) {
+  let session = await requireBoundSyncSession(boundSession);
   let profileUuid = await getOrCreateProfileUuid();
   let replacementPairId = normalizeReplacementPairId(data && data.pairId);
   let oldPair = await requireReplacementPair(session, profileUuid, replacementPairId);
@@ -888,6 +1055,7 @@ async function resumeSyncReplacement (data) {
   if (!draft || !UUID_PATTERN.test(String(draft.pairId || ""))) {
     throw new Error("目录替换草稿不存在，请重新选择目录");
   }
+  await assertChromeRootNotReservedByOtherAccount(session, profileUuid, draft.chromeRootId);
   let completed = await getSyncPair(session.userId, draft.pairId);
   if (completed) {
     await finishReplacement(session, completed);
@@ -899,17 +1067,17 @@ async function resumeSyncReplacement (data) {
   let pending = await getPendingSyncPair(session.userId, draft.pairId);
   if (draft.mode === "MERGE") {
     if (pending) {
-      return retrySyncPair({ pairId: pending.pairId });
+      return retrySyncPair({ pairId: pending.pairId }, session);
     }
     return startSyncPair(Object.assign({}, draft, {
       replacePairId: replacementPairId,
       pairId: draft.pairId
-    }));
+    }), session);
   }
   if (pending) {
-    return retrySyncPair({ pairId: pending.pairId });
+    return retrySyncPair({ pairId: pending.pairId }, session);
   }
-  return confirmFirstSync({ preview: cloneJson(draft.preview || draft) });
+  return confirmFirstSync({ preview: cloneJson(draft.preview || draft) }, session);
 }
 
 async function finishReplacement (session, completedPair) {
@@ -965,7 +1133,7 @@ async function completeBrowserOverwrite (session, pending, preview, accepted) {
   await clearVal(pendingKey(session.userId, pair.pairId));
   await finishReplacement(session, pair);
   notifySyncStateChanged(pair.pairId);
-  await ensureSyncAlarm();
+  await ensureSyncAlarm(session);
   return { ok: true, pair: sanitizePair(pair) };
 }
 
@@ -1178,6 +1346,7 @@ async function finalizeFirstSyncOverwrite (session, pending, finalChrome, desire
     pending.operation = operation;
     await persistActiveSync(session, pending);
   }
+  await assertActiveSession(session);
   let response = await requestJson(bookmarkHost + "/bookmark/api/bookmark/sync/overwrite/finalize", {
     method: "POST",
     headers: {
@@ -1193,7 +1362,7 @@ async function finalizeFirstSyncOverwrite (session, pending, finalChrome, desire
     })
   });
   if (response.code === -1) {
-    await clearTokenIfCurrent(session.token);
+    await clearTokenIfCurrent(session);
     throw new Error("登录已失效，请重新登录");
   }
   if (response.code !== 1 || !response.data || typeof response.data.revision !== "string"
@@ -1242,7 +1411,7 @@ async function finalizeFirstSyncOverwrite (session, pending, finalChrome, desire
   await clearVal(pendingKey(session.userId, completed.pairId));
   await finishReplacement(session, completed);
   notifySyncStateChanged(completed.pairId);
-  await ensureSyncAlarm();
+  await ensureSyncAlarm(session);
   return { ok: true, pair: sanitizePair(completed) };
 }
 
@@ -1262,11 +1431,8 @@ function toApplySyncTree (nodes) {
   });
 }
 
-async function retrySyncPair (data) {
-  let session = await getSessionAccount();
-  if (!session) {
-    throw new Error("请先登录签签世界");
-  }
+async function retrySyncPair (data, boundSession) {
+  let session = await requireBoundSyncSession(boundSession);
   if (!await hasBookmarksPermission()) {
     throw new Error("请先授权访问 Chrome 书签");
   }
@@ -1276,6 +1442,7 @@ async function retrySyncPair (data) {
   if (!pending || pending.profileUuid !== currentProfileUuid) {
     throw new Error("没有可重试的同步请求");
   }
+  await assertChromeRootNotReservedByOtherAccount(session, currentProfileUuid, pending.chromeRootId);
   if (pending.unpairing || pending.unpairPending) {
     throw new Error("解除配对尚未确认，请先重试解除");
   }
@@ -1283,7 +1450,7 @@ async function retrySyncPair (data) {
   pending.updatedAt = Date.now();
   if (pending.firstSyncPending && pending.confirmationAttempt) {
     let attempt = pending.confirmationAttempt;
-    return confirmFirstSync({ preview: cloneJson(attempt.preview) });
+    return confirmFirstSync({ preview: cloneJson(attempt.preview) }, session);
   }
   if (pending.firstSyncPending && pending.needsFreshPreview) {
     await setVal(pendingKey(session.userId, pending.pairId), pending);
@@ -1309,11 +1476,8 @@ async function retrySyncPair (data) {
   return mergePair(session, pending);
 }
 
-async function syncNow (data) {
-  let session = await getSessionAccount();
-  if (!session) {
-    throw new Error("请先登录签签世界");
-  }
+async function syncNow (data, boundSession) {
+  let session = await requireBoundSyncSession(boundSession);
   if (!await hasBookmarksPermission()) {
     throw new Error("请先授权访问 Chrome 书签");
   }
@@ -1326,11 +1490,14 @@ async function syncNow (data) {
     }
     return syncOnePair(session, pair, true);
   }
-  return syncEligiblePairs(true, "manual");
+  return syncEligiblePairs(true, "manual", session);
 }
 
-async function syncEligiblePairs (manual, reason) {
-  let session = await getSessionAccount();
+async function syncEligiblePairs (manual, reason, boundSession) {
+  let session = boundSession || await getSessionAccount();
+  if (boundSession) {
+    await assertSessionUnchanged(boundSession);
+  }
   if (!session) {
     return {
       ok: false,
@@ -1352,7 +1519,7 @@ async function syncEligiblePairs (manual, reason) {
   let profileUuid = await getOrCreateProfileUuid();
   let snapshot = await getCurrentSnapshot(session.token);
   if (!snapshot) {
-    await clearTokenIfCurrent(session.token);
+    await clearTokenIfCurrent(session);
     return {
       ok: false,
       authenticated: false,
@@ -1371,14 +1538,14 @@ async function syncEligiblePairs (manual, reason) {
         message: pairPauseMessage(pair), pair: sanitizePair(pair) });
       continue;
     }
-    if (!manual && !shouldPairAutoRun(pair, now)) {
+    if (!manual && reason !== "session-resume" && !shouldPairAutoRun(pair, now)) {
       results.push({ ok: true, skipped: true, status: pair.syncStatus, pair: sanitizePair(pair) });
       continue;
     }
     results.push(await syncOnePair(session, pair, manual));
   }
 
-  await ensureSyncAlarm();
+  await ensureSyncAlarm(session);
   let failed = results.filter(function (result) {
     return !result || (!result.ok && !result.skipped);
   });
@@ -2325,7 +2492,7 @@ async function readAppSyncState (session, pair, operationId) {
     }
   });
   if (response.code === -1) {
-    await clearTokenIfCurrent(session.token);
+    await clearTokenIfCurrent(session);
     throw new Error("登录已失效，请重新登录");
   }
   if (response.code !== 1 || !response.data || typeof response.data.revision !== "string"
@@ -2336,6 +2503,7 @@ async function readAppSyncState (session, pair, operationId) {
 }
 
 async function applyAppSyncState (session, pair, operation, copyAssociations) {
+  await assertActiveSession(session);
   let body = {
     pairId: pair.pairId,
     profileUuid: pair.profileUuid,
@@ -2355,7 +2523,7 @@ async function applyAppSyncState (session, pair, operation, copyAssociations) {
     body: JSON.stringify(body)
   });
   if (response.code === -1) {
-    await clearTokenIfCurrent(session.token);
+    await clearTokenIfCurrent(session);
     throw new Error("登录已失效，请重新登录");
   }
   if (response.code !== 1 || !response.data || typeof response.data.revision !== "string"
@@ -3002,7 +3170,7 @@ async function moveChromeByDesiredTree (session, pair, operation, nodes, rootId,
             };
             await beginChromeWrite(session, pair, operation, intent);
             try {
-              await updateChromeNode(chromeId, node);
+              await updateChromeNode(session, chromeId, node);
               await finishChromeWrite(session, pair, operation, intent);
             } catch (err) {
               if (!err || !err.permanentItemFailure) {
@@ -3023,7 +3191,7 @@ async function moveChromeByDesiredTree (session, pair, operation, nodes, rootId,
             await assertChromeParentChain(parentId, rootId);
             let intent = { kind: "move", chromeId: String(chromeId), parentId: String(parentId), index: null };
             await beginChromeWrite(session, pair, operation, intent);
-            await moveChromeNode(chromeId, parentId);
+            await moveChromeNode(session, chromeId, parentId);
             await finishChromeWrite(session, pair, operation, intent);
           }
         }
@@ -3133,7 +3301,7 @@ async function removeObsoleteChromeNodes (session, pair, operation, desiredNodes
     await assertChromeNodeAtPosition(candidate.id, expectedParentId, rootId, candidate.folder);
     let intent = { kind: "remove", chromeId: String(candidate.id) };
     await beginChromeWrite(session, pair, operation, intent);
-    await removeChromeNode(candidate.id);
+    await removeChromeNode(session, candidate.id);
     await finishChromeWrite(session, pair, operation, intent);
   }
 }
@@ -3157,7 +3325,7 @@ async function orderChromeByDesiredTree (session, pair, operation, desiredNodes,
         let index = currentIds.indexOf(currentId);
         let intent = { kind: "move", chromeId: desiredIds[i], parentId: String(parentId), index };
         await beginChromeWrite(session, pair, operation, intent);
-        await moveChromeNode(desiredIds[i], parentId, index);
+        await moveChromeNode(session, desiredIds[i], parentId, index);
         await finishChromeWrite(session, pair, operation, intent);
         currentIds = (await getChromeChildren(parentId)).map(function (node) { return String(node.id); });
         currentEligible = eligibleIds();
@@ -3247,7 +3415,8 @@ function verifyChromeProjection (chromeRoot, desiredNodes, operation) {
   return true;
 }
 
-function updateChromeNode (chromeId, node) {
+async function updateChromeNode (session, chromeId, node) {
+  await assertActiveSession(session);
   return new Promise(function (resolve, reject) {
     let changes = { title: typeof node.title === "string" ? node.title : "" };
     if (typeof node.url === "string") {
@@ -3298,7 +3467,8 @@ async function waitForChromeTree (rootId, nodes, ignoredAppIds) {
   return root;
 }
 
-function moveChromeNode (chromeId, parentId, index) {
+async function moveChromeNode (session, chromeId, parentId, index) {
+  await assertActiveSession(session);
   return new Promise(function (resolve, reject) {
     let details = { parentId: String(parentId) };
     if (Number.isInteger(index)) {
@@ -3314,7 +3484,8 @@ function moveChromeNode (chromeId, parentId, index) {
   });
 }
 
-function removeChromeNode (chromeId) {
+async function removeChromeNode (session, chromeId) {
+  await assertActiveSession(session);
   return new Promise(function (resolve, reject) {
     chrome.bookmarks.remove(String(chromeId), function () {
       if (chrome.runtime.lastError) {
@@ -3356,7 +3527,7 @@ async function mergePair (session, pending) {
       })
     });
     if (response.code === -1) {
-      await clearTokenIfCurrent(session.token);
+      await clearTokenIfCurrent(session);
       throw new Error("登录已失效，请重新登录");
     }
     if (response.code !== 1 || !response.data || !Array.isArray(response.data.tree)) {
@@ -3397,7 +3568,7 @@ async function mergePair (session, pending) {
     await clearVal(pendingKey(session.userId, pending.pairId));
     await finishReplacement(session, pair);
     notifySyncStateChanged(pending.pairId);
-    await ensureSyncAlarm();
+    await ensureSyncAlarm(session);
     return {
       ok: true,
       pair: sanitizePair(pair)
@@ -3459,7 +3630,7 @@ async function createChromeCopyWithIntent (session, pending, parentId, node, ope
   await assertChromeParentChain(parentId, pending.chromeRootId);
   await assertActiveSession(session);
 
-  let created = await createChromeBookmark(parentId, node);
+  let created = await createChromeBookmark(session, parentId, node);
   intent.chromeId = String(created.id);
   if (Number.isInteger(created.index)) {
     intent.index = created.index;
@@ -3662,7 +3833,7 @@ function toChromeSyncTree (nodes) {
 async function refreshPairScope (session, state, isPair) {
   let snapshot = await getCurrentSnapshot(session.token);
   if (!snapshot) {
-    await clearTokenIfCurrent(session.token);
+    await clearTokenIfCurrent(session);
     throw new Error("登录已失效，请重新登录");
   }
   let scopeState = await refreshScopeStates(session.userId, state.profileUuid,
@@ -3674,9 +3845,10 @@ async function refreshPairScope (session, state, isPair) {
 }
 
 async function assertPairScopeDisjoint (session, pair) {
+  await assertChromeRootNotReservedByOtherAccount(session, pair.profileUuid, pair.chromeRootId);
   let snapshot = await getCurrentSnapshot(session.token);
   if (!snapshot) {
-    await clearTokenIfCurrent(session.token);
+    await clearTokenIfCurrent(session);
     throw new Error("登录已失效，请重新登录");
   }
   let scopeState = await refreshScopeStates(session.userId, pair.profileUuid,
@@ -3980,8 +4152,25 @@ async function requestJson (url, options) {
   }
 }
 
+async function getAccountScopeId (session, profileUuid) {
+  return sha256Hex("bookmark-sync-owner\n" + session.userId + "\n" + profileUuid);
+}
+
+async function sha256Hex (value) {
+  let bytes = new TextEncoder().encode(String(value));
+  let digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest)).map(function (byte) {
+    return byte.toString(16).padStart(2, "0");
+  }).join("");
+}
+
 async function getSessionAccount () {
-  let token = await getVal("token");
+  let stored = await readSyncSessionStorage();
+  if (checkTokenValid(stored.token) && !isSyncSessionId(stored[SYNC_SESSION_KEY])) {
+    await getOrCreateSyncSessionId();
+    stored = await readSyncSessionStorage();
+  }
+  let token = stored.token;
   if (!checkTokenValid(token)) {
     return null;
   }
@@ -3991,7 +4180,19 @@ async function getSessionAccount () {
   if (!/^\d+$/.test(userId)) {
     return null;
   }
-  return { token, userId };
+  return { token, userId, sessionId: stored[SYNC_SESSION_KEY] };
+}
+
+function readSyncSessionStorage () {
+  return new Promise(function (resolve, reject) {
+    chrome.storage.local.get(["token", SYNC_SESSION_KEY], function (values) {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+        return;
+      }
+      resolve(values);
+    });
+  });
 }
 
 async function getOrCreateProfileUuid () {
@@ -3999,9 +4200,15 @@ async function getOrCreateProfileUuid () {
   if (typeof profileUuid === "string" && UUID_PATTERN.test(profileUuid)) {
     return profileUuid;
   }
-  profileUuid = crypto.randomUUID();
-  await setVal(SYNC_PROFILE_KEY, profileUuid);
-  return profileUuid;
+  return runSerializedTokenMutation(async function () {
+    let current = await getVal(SYNC_PROFILE_KEY);
+    if (typeof current === "string" && UUID_PATTERN.test(current)) {
+      return current;
+    }
+    let fresh = crypto.randomUUID();
+    await setVal(SYNC_PROFILE_KEY, fresh);
+    return fresh;
+  });
 }
 
 function syncStateKey (userId, value) {
@@ -4240,19 +4447,27 @@ async function assertChromeNodeAtPosition (chromeId, expectedParentId, rootId, e
 
 async function assertActiveSession (session) {
   let current = await getSessionAccount();
-  if (!current || current.userId !== session.userId || current.token !== session.token) {
+  if (!current || current.userId !== session.userId || current.token !== session.token
+      || current.sessionId !== session.sessionId) {
     throw new Error("登录账号已变化，已停止写入 Chrome 书签，请重新开始同步");
   }
 }
 
-async function clearTokenIfCurrent (token) {
-  let all = await getAllLocalStorage();
-  if (all.token === token) {
+function clearTokenIfCurrent (session) {
+  return runSerializedTokenMutation(async function () {
+    let stored = await readSyncSessionStorage();
+    if (stored.token !== session.token || stored[SYNC_SESSION_KEY] !== session.sessionId) {
+      return false;
+    }
     await clearVal("token");
-  }
+    await setVal(SYNC_SESSION_KEY, crypto.randomUUID());
+    await clearSyncAlarm();
+    return true;
+  });
 }
 
-function createChromeBookmark (parentId, node) {
+async function createChromeBookmark (session, parentId, node) {
+  await assertActiveSession(session);
   return new Promise(function (resolve, reject) {
     let details = {
       parentId,
@@ -4340,6 +4555,18 @@ function isTrustedLoginContentSender (sender) {
  * @param {*} val 
  * @returns 
  */
+function setVals (values) {
+  return new Promise((resolve, reject) => {
+    chrome.storage.local.set(values, function () {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message));
+        return;
+      }
+      resolve();
+    })
+  })
+}
+
 function setVal (key, val) {
   return new Promise((resolve, reject) => {
     chrome.storage.local.set({ [key]: val }, function () {

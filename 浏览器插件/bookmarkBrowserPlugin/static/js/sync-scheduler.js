@@ -7,6 +7,8 @@ var SYNC_STATUSES = ["running", "ready", "overlap", "partial", "retryable"];
 
 var automaticSyncTimer = null;
 var automaticSyncQueued = false;
+var automaticSyncQueuedReason = "auto";
+var automaticSyncQueuedSession = null;
 var automaticSyncRunning = false;
 var bookmarkListenersAttached = false;
 
@@ -42,7 +44,7 @@ function handleBrowserStartup () {
         attachBookmarkSyncListeners();
       }
       await ensureSyncAlarm();
-      scheduleAutomaticSync(0);
+      scheduleAutomaticSync(0, "session-resume");
     })
     .catch(function () {
       // 定时闹钟仍是失败后的兜底触发点。
@@ -55,7 +57,7 @@ function handleBookmarksPermissionAdded (permissions) {
   }
   attachBookmarkSyncListeners();
   ensureSyncAlarm().then(function () {
-    scheduleAutomaticSync(0);
+    scheduleAutomaticSync(0, "session-resume");
   }).catch(function () {});
 }
 
@@ -103,14 +105,17 @@ function handleBookmarkTreeEvent () {
   scheduleAutomaticSync(BOOKMARK_EVENT_DEBOUNCE_MS);
 }
 
-function scheduleAutomaticSync (delayMilliseconds) {
+function scheduleAutomaticSync (delayMilliseconds, reason, capturedSession) {
   let delay = Math.max(0, Number(delayMilliseconds) || 0);
+  let syncReason = reason || "auto";
+  // 触发点先绑定会话；延迟计时或排队等待期间切换账号时不再改跑新账号。
+  let sessionPromise = capturedSession === undefined ? getSessionAccount() : Promise.resolve(capturedSession);
   if (delay === 0) {
     if (automaticSyncTimer !== null) {
       clearTimeout(automaticSyncTimer);
       automaticSyncTimer = null;
     }
-    runAutomaticSync();
+    runAutomaticSync(syncReason, sessionPromise);
     return;
   }
   if (automaticSyncTimer !== null) {
@@ -118,20 +123,30 @@ function scheduleAutomaticSync (delayMilliseconds) {
   }
   automaticSyncTimer = setTimeout(function () {
     automaticSyncTimer = null;
-    runAutomaticSync();
+    runAutomaticSync(syncReason, sessionPromise);
   }, delay);
 }
 
-async function runAutomaticSync () {
+async function runAutomaticSync (reason, capturedSession) {
+  let syncReason = reason || "auto";
+  let sessionPromise = capturedSession || getSessionAccount();
   if (automaticSyncRunning) {
     // 自动触发只保留一个待执行标记，不堆积无限重复任务。
     automaticSyncQueued = true;
+    automaticSyncQueuedSession = sessionPromise;
+    if (syncReason === "session-resume") {
+      automaticSyncQueuedReason = syncReason;
+    }
     return;
   }
   automaticSyncRunning = true;
   try {
+    let session = await sessionPromise;
+    if (!session) {
+      return;
+    }
     await runSerializedSyncTask(function () {
-      return syncEligiblePairs(false, "auto");
+      return syncEligiblePairs(false, syncReason, session);
     });
   } catch (err) {
     // 单对失败已在配对状态中持久化，自动循环继续等待下一次闹钟。
@@ -139,28 +154,42 @@ async function runAutomaticSync () {
     automaticSyncRunning = false;
     if (automaticSyncQueued) {
       automaticSyncQueued = false;
-      scheduleAutomaticSync(250);
+      let queuedReason = automaticSyncQueuedReason;
+      let queuedSession = automaticSyncQueuedSession;
+      automaticSyncQueuedReason = "auto";
+      automaticSyncQueuedSession = null;
+      scheduleAutomaticSync(250, queuedReason, queuedSession);
     }
   }
 }
 
-async function ensureSyncAlarm () {
+async function ensureSyncAlarm (expectedSession) {
   let session = await getSessionAccount();
-  if (!session || !await hasBookmarksPermission()) {
-    await clearSyncAlarm();
+  if (expectedSession && (!session || session.token !== expectedSession.token
+      || session.sessionId !== expectedSession.sessionId)) {
     return false;
   }
-  let profileUuid = await getOrCreateProfileUuid();
-  let pairs = await getSyncPairs(session.userId, profileUuid);
-  if (!pairs.some(isPairEligible)) {
-    await clearSyncAlarm();
-    return false;
+  let shouldSchedule = false;
+  if (session && await hasBookmarksPermission()) {
+    let profileUuid = await getOrCreateProfileUuid();
+    let pairs = await getSyncPairs(session.userId, profileUuid);
+    shouldSchedule = pairs.some(isPairEligible);
   }
-  let existing = await getSyncAlarm();
-  if (!existing) {
-    await createSyncAlarm();
-  }
-  return true;
+  return runSerializedTokenMutation(async function () {
+    let stored = await readSyncSessionStorage();
+    if (session ? stored.token !== session.token || stored[SYNC_SESSION_KEY] !== session.sessionId
+      : checkTokenValid(stored.token)) {
+      return false;
+    }
+    if (!shouldSchedule) {
+      await clearSyncAlarm();
+      return false;
+    }
+    if (!await getSyncAlarm()) {
+      await createSyncAlarm();
+    }
+    return true;
+  });
 }
 
 function getSyncAlarm () {

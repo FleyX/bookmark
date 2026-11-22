@@ -38,6 +38,9 @@ var currentPreview = null;
 var currentPairs = [];
 var currentPendings = [];
 var replacementPairId = null;
+var currentSessionId = null;
+var stateRequestSerial = 0;
+var sessionRefreshQueued = false;
 
 refreshButton.addEventListener("click", refreshState);
 syncAllButton.addEventListener("click", syncAllNow);
@@ -70,18 +73,30 @@ async function init () {
 
 async function refreshState () {
   if (busy) {
+    sessionRefreshQueued = true;
     return;
   }
+  let requestId = ++stateRequestSerial;
   setBusy(true);
   showStatus("正在读取同步状态...", "");
   try {
     let state = await readState();
+    if (requestId !== stateRequestSerial) {
+      return;
+    }
     await renderState(state);
   } catch (err) {
+    if (requestId !== stateRequestSerial) {
+      return;
+    }
     showLoginOnly(false);
     showStatus(err.message || "读取同步状态失败，请重试", "error");
   } finally {
     setBusy(false);
+    if (sessionRefreshQueued) {
+      sessionRefreshQueued = false;
+      window.setTimeout(refreshState, 0);
+    }
   }
 }
 
@@ -94,6 +109,9 @@ async function readState () {
 }
 
 async function renderState (state) {
+  if (state && state.sessionId) {
+    currentSessionId = state.sessionId;
+  }
   if (!state.authenticated) {
     showLoginOnly(true);
     showStatus("请先登录签签世界后再设置同步。", "");
@@ -112,7 +130,7 @@ async function renderState (state) {
 
 function showLoginOnly (show) {
   if (show) {
-    clearReplacementSelection();
+    invalidateSessionSelections();
     currentPairs = [];
     currentPendings = [];
   }
@@ -125,7 +143,7 @@ function showLoginOnly (show) {
 }
 
 function showPermissionOnly () {
-  clearReplacementSelection();
+  invalidateSessionSelections();
   currentPairs = [];
   currentPendings = [];
   syncAllButton.disabled = true;
@@ -475,10 +493,12 @@ async function syncAllNow () {
   if (busy) {
     return;
   }
+  let actionSessionId = captureActionSession();
   setBusy(true);
   showStatus("正在同步当前配置文件的全部目录对...", "");
   try {
     let result = await sendToBackground("syncNow", null);
+    await assertActionSession(actionSessionId);
     await refreshStateWithoutBusy();
     if (!result || !result.ok) {
       showStatus(result && result.message ? result.message : "同步失败，请重试", "error");
@@ -496,6 +516,7 @@ async function syncAllNow () {
     showStatus(err.message || "同步失败，请重试", "error");
   } finally {
     setBusy(false);
+    await finishActionSession();
   }
 }
 
@@ -503,10 +524,12 @@ async function syncNow (pairId) {
   if (busy) {
     return;
   }
+  let actionSessionId = captureActionSession();
   setBusy(true);
   showStatus("正在同步该目录对，请勿关闭设置页...", "");
   try {
     let result = await sendToBackground("syncNow", { pairId });
+    await assertActionSession(actionSessionId);
     await refreshStateWithoutBusy();
     if (!result || !result.ok) {
       showStatus(result && result.message ? result.message : "同步失败，请重试", "error");
@@ -526,6 +549,7 @@ async function syncNow (pairId) {
     showStatus(err.message || "同步失败，请重试", "error");
   } finally {
     setBusy(false);
+    await finishActionSession();
   }
 }
 
@@ -569,6 +593,28 @@ function setSetupMode (mode) {
   handleSetupModeChange();
 }
 
+function invalidateSessionSelections () {
+  clearReplacementSelection();
+  currentPreview = null;
+  currentPairs = [];
+  currentPendings = [];
+  hasSyncPairs = false;
+  pairList.textContent = "";
+  pairCount.textContent = "0 对";
+  syncAllButton.disabled = true;
+  previewPanel.hidden = true;
+  setupPanel.hidden = true;
+  pairsPanel.hidden = true;
+  chromeDirectorySelect.textContent = "";
+  appDirectorySelect.textContent = "";
+  let mergeMode = setupForm.querySelector('input[name="firstSyncMode"][value="MERGE"]');
+  if (mergeMode) {
+    mergeMode.checked = true;
+  }
+  handleSetupModeChange();
+  setBusy(busy);
+}
+
 function clearReplacementSelection () {
   replacementPairId = null;
   replacementNotice.hidden = true;
@@ -595,9 +641,11 @@ async function cancelReplacementSelection () {
   if (busy) {
     return;
   }
+  let actionSessionId = captureActionSession();
   setBusy(true);
   try {
     await cancelReplacementDraftIfNeeded();
+    await assertActionSession(actionSessionId);
     clearReplacementSelection();
     currentPreview = null;
     previewPanel.hidden = true;
@@ -607,6 +655,7 @@ async function cancelReplacementSelection () {
     showStatus(err.message || "取消目录替换失败，请重试。", "error");
   } finally {
     setBusy(false);
+    await finishActionSession();
   }
 }
 
@@ -614,10 +663,12 @@ async function pausePair (pairId) {
   if (busy) {
     return;
   }
+  let actionSessionId = captureActionSession();
   setBusy(true);
   showStatus("正在暂停该目录对...", "");
   try {
     let result = await sendToBackground("pauseSyncPair", { pairId: pairId });
+    await assertActionSession(actionSessionId);
     if (!result || !result.ok) {
       throw new Error(result && result.message ? result.message : "暂停同步失败");
     }
@@ -627,6 +678,7 @@ async function pausePair (pairId) {
     showStatus(err.message || "暂停同步失败，请重试", "error");
   } finally {
     setBusy(false);
+    await finishActionSession();
   }
 }
 
@@ -634,10 +686,12 @@ async function resumePair (pairId) {
   if (busy) {
     return;
   }
+  let actionSessionId = captureActionSession();
   setBusy(true);
   showStatus("正在检查两端目录并恢复同步...", "");
   try {
     let result = await sendToBackground("resumeSyncPair", { pairId: pairId });
+    await assertActionSession(actionSessionId);
     await refreshStateWithoutBusy();
     if (!result || !result.ok) {
       showStatus(result && result.message ? result.message : "恢复同步失败，请重试", "error");
@@ -657,6 +711,7 @@ async function resumePair (pairId) {
     showStatus(err.message || "恢复同步失败，请重试", "error");
   } finally {
     setBusy(false);
+    await finishActionSession();
   }
 }
 
@@ -664,11 +719,13 @@ async function resumeReplacement (pairId) {
   if (busy) {
     return;
   }
+  let actionSessionId = captureActionSession();
   replacementPairId = pairId;
   setBusy(true);
   showStatus("正在继续完成目录替换...", "");
   try {
     let result = await sendToBackground("resumeSyncReplacement", { pairId: pairId });
+    await assertActionSession(actionSessionId);
     if (result && result.stale && result.preview) {
       showPreview(normalizePreview(result.preview, result.preview.mode || "KEEP_APP"));
       showStatus("目录内容已变化，请重新确认覆盖。", "error");
@@ -689,6 +746,7 @@ async function resumeReplacement (pairId) {
     showStatus(err.message || "继续目录替换失败，请重试", "error");
   } finally {
     setBusy(false);
+    await finishActionSession();
   }
 }
 
@@ -696,6 +754,7 @@ async function unpairPair (pairId) {
   if (busy) {
     return;
   }
+  let actionSessionId = captureActionSession();
   let pair = currentPairs.concat(currentPendings).find(function (item) {
     return item.pairId === pairId;
   });
@@ -709,6 +768,7 @@ async function unpairPair (pairId) {
   showStatus("正在解除配对并确认服务端结果...", "");
   try {
     let result = await sendToBackground("unpairSyncPair", { pairId: pairId });
+    await assertActionSession(actionSessionId);
     if (!result || !result.ok) {
       throw new Error(result && result.message ? result.message : "解除配对失败");
     }
@@ -726,6 +786,7 @@ async function unpairPair (pairId) {
     showStatus(err.message || "解除结果未确认，请重试解除配对", "error");
   } finally {
     setBusy(false);
+    await finishActionSession();
   }
 }
 
@@ -832,10 +893,12 @@ async function requestOverwritePreview (selection) {
   if (busy) {
     return;
   }
+  let actionSessionId = captureActionSession();
   setBusy(true);
   showStatus("正在计算覆盖范围和删除项数，请勿关闭设置页...", "");
   try {
     let result = await sendToBackground("previewFirstSync", selection);
+    await assertActionSession(actionSessionId);
     if (!result || !result.ok || !result.preview) {
       throw new Error(result && result.message ? result.message : "覆盖预览失败，请重试");
     }
@@ -845,6 +908,7 @@ async function requestOverwritePreview (selection) {
     showStatus(err.message || "覆盖预览失败，请重试", "error");
   } finally {
     setBusy(false);
+    await finishActionSession();
   }
 }
 
@@ -896,11 +960,13 @@ async function confirmPreview () {
   if (busy || !currentPreview) {
     return;
   }
+  let actionSessionId = captureActionSession();
   let preview = currentPreview;
   setBusy(true);
   showStatus("正在重新核对两端内容并执行覆盖...", "");
   try {
     let result = await sendToBackground("confirmFirstSync", { preview });
+    await assertActionSession(actionSessionId);
     if (!result || !result.ok) {
       throw new Error(result && result.message ? result.message : "首次同步覆盖失败，请重试");
     }
@@ -926,6 +992,7 @@ async function confirmPreview () {
     showStatus(err.message || "首次同步覆盖失败，请重试", "error");
   } finally {
     setBusy(false);
+    await finishActionSession();
   }
 }
 
@@ -937,10 +1004,12 @@ async function runMergeAction (code, data, successMessage) {
   if (busy) {
     return;
   }
+  let actionSessionId = captureActionSession();
   setBusy(true);
   showStatus("正在合并两端书签，请勿关闭设置页...", "");
   try {
     let result = await sendToBackground(code, data);
+    await assertActionSession(actionSessionId);
     if (!result || !result.ok) {
       throw new Error(result && result.message ? result.message : "同步失败，请重试");
     }
@@ -964,6 +1033,7 @@ async function runMergeAction (code, data, successMessage) {
     showStatus(err.message || "同步失败，请重试", "error");
   } finally {
     setBusy(false);
+    await finishActionSession();
   }
 }
 
@@ -1011,8 +1081,15 @@ function handleStorageChange (changes, areaName) {
   if (areaName !== "local") {
     return;
   }
-  if (changes.token) {
-    window.setTimeout(refreshState, 100);
+  if (changes.token || changes.syncSessionUuid) {
+    stateRequestSerial += 1;
+    currentSessionId = null;
+    invalidateSessionSelections();
+    if (busy) {
+      sessionRefreshQueued = true;
+    } else {
+      window.setTimeout(refreshState, 100);
+    }
     return;
   }
   let pairChanged = Object.keys(changes).some(function (key) {
@@ -1040,8 +1117,12 @@ async function refreshPairsOnly () {
   if (busy) {
     return;
   }
+  let requestId = ++stateRequestSerial;
   try {
     let state = await readState();
+    if (requestId !== stateRequestSerial) {
+      return;
+    }
     if (!state.authenticated || !state.bookmarksPermission) {
       await renderState(state);
       return;
@@ -1054,7 +1135,11 @@ async function refreshPairsOnly () {
 }
 
 async function refreshStateWithoutBusy () {
-  await renderState(await readState());
+  let requestId = ++stateRequestSerial;
+  let state = await readState();
+  if (requestId === stateRequestSerial) {
+    await renderState(state);
+  }
 }
 
 function requestPermission () {
@@ -1142,9 +1227,30 @@ function showStatus (message, kind) {
   statusElement.hidden = !message;
 }
 
+function captureActionSession () {
+  return currentSessionId;
+}
+
+async function assertActionSession (sessionId) {
+  if (!sessionId) {
+    throw new Error("登录账号已变化，已忽略上一账号的操作结果");
+  }
+  let current = await sendToBackground("getSyncSession", null);
+  if (!current || !current.ok || current.sessionId !== sessionId) {
+    throw new Error("登录账号已变化，已忽略上一账号的操作结果");
+  }
+}
+
+async function finishActionSession () {
+  if (sessionRefreshQueued) {
+    sessionRefreshQueued = false;
+    await refreshState();
+  }
+}
+
 function sendToBackground (code, data) {
   return new Promise(function (resolve, reject) {
-    chrome.runtime.sendMessage({ code, data, receiver: "background" }, function (response) {
+    chrome.runtime.sendMessage({ code, data, sessionId: currentSessionId, receiver: "background" }, function (response) {
       if (chrome.runtime.lastError) {
         reject(new Error(chrome.runtime.lastError.message));
         return;
