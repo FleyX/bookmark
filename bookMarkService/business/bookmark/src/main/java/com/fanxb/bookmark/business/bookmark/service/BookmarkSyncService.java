@@ -5,6 +5,7 @@ import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncMergeBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwriteConfirmBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwriteFinalizeBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwritePreviewBody;
+import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncUnpairBody;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncMergeVo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncOverwriteConfirmVo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncOverwriteFinalizeVo;
@@ -83,4 +84,12 @@ public interface BookmarkSyncService {
      * @return 应用后的状态
      */
     BookmarkSyncApplyVo apply(int userId, BookmarkSyncApplyBody body);
+
+    /**
+     * 解除当前账号、Chrome 配置文件内的指定目录对；不存在时按幂等成功处理
+     *
+     * @param userId 当前用户
+     * @param body 解除请求
+     */
+    void unpair(int userId, BookmarkSyncUnpairBody body);
 }

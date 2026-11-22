@@ -100,7 +100,10 @@ chrome.runtime.onMessage.addListener(function (data, sender, sendResponse) {
   let trusted = false;
   let syncMessage = data.code === "getSyncState" || data.code === "startSyncPair"
     || data.code === "retrySyncPair" || data.code === "syncNow"
-    || data.code === "previewFirstSync" || data.code === "confirmFirstSync";
+    || data.code === "previewFirstSync" || data.code === "confirmFirstSync"
+    || data.code === "pauseSyncPair" || data.code === "resumeSyncPair"
+    || data.code === "unpairSyncPair" || data.code === "cancelSyncReplacement"
+    || data.code === "resumeSyncReplacement";
   if (data.code == 'setToken') {
     trusted = isTrustedLoginContentSender(sender);
   } else if (data.code == 'getToken' || data.code == "clearToken") {
@@ -162,6 +165,21 @@ function handleSyncMessage (code, data) {
     }
     if (code === "syncNow") {
       return syncNow(data);
+    }
+    if (code === "pauseSyncPair") {
+      return pauseSyncPair(data);
+    }
+    if (code === "resumeSyncPair") {
+      return resumeSyncPair(data);
+    }
+    if (code === "unpairSyncPair") {
+      return unpairSyncPair(data);
+    }
+    if (code === "cancelSyncReplacement") {
+      return cancelSyncReplacement(data);
+    }
+    if (code === "resumeSyncReplacement") {
+      return resumeSyncReplacement(data);
     }
     throw new Error("不支持的同步操作");
   });
@@ -243,58 +261,224 @@ async function getSyncState () {
   };
 }
 
-async function startSyncPair (data) {
+async function pauseSyncPair (data) {
+  let session = await requireSyncSession();
+  let profileUuid = await getOrCreateProfileUuid();
+  let pairId = data && typeof data.pairId === "string" ? data.pairId : "";
+  let pair = await getSyncPair(session.userId, pairId);
+  if (!pair || pair.profileUuid !== profileUuid) {
+    throw new Error("尚未建立可暂停的目录对");
+  }
+  if (pair.unpairing || pair.unpairPending) {
+    throw new Error("正在解除该目录对，请稍后刷新状态");
+  }
+  pair.manualPaused = true;
+  pair.manualPausedAt = Date.now();
+  pair.pauseReason = "用户已暂停同步";
+  pair.unpairPending = false;
+  pair.unpairError = null;
+  pair.updatedAt = Date.now();
+  await persistPairStatus(session, pair);
+  await ensureSyncAlarm();
+  return { ok: true, pair: sanitizePair(pair) };
+}
+
+async function resumeSyncPair (data) {
+  let session = await requireSyncSession();
+  let profileUuid = await getOrCreateProfileUuid();
+  let pairId = data && typeof data.pairId === "string" ? data.pairId : "";
+  let pair = await getSyncPair(session.userId, pairId);
+  if (!pair || pair.profileUuid !== profileUuid) {
+    throw new Error("尚未建立可恢复的目录对");
+  }
+  if (pair.unpairing || pair.unpairPending) {
+    throw new Error("正在解除该目录对，不能恢复同步");
+  }
+  if (pair.replacementAttempt || pair.replacementUnpaired) {
+    throw new Error("目录替换已开始，请继续完成");
+  }
+  pair = await refreshPairScope(session, pair, true);
+  if (pair.missingRootPaused) {
+    throw new Error(pair.missingRootReason || "同步目录已缺失，请重新选择目录");
+  }
+  if (pair.overlapPaused && !pair.overlapResolved) {
+    throw new Error(pair.overlapReason || "同步目录范围仍然重叠，请先处理重叠目录");
+  }
+  pair.manualPaused = false;
+  pair.manualPausedAt = null;
+  pair.pauseReason = null;
+  if (pair.overlapPaused && pair.overlapResolved) {
+    clearOverlapPause(pair);
+  }
+  pair.updatedAt = Date.now();
+  await persistPairStatus(session, pair);
+  await ensureSyncAlarm();
+  return syncOnePair(session, pair, true);
+}
+
+async function unpairSyncPair (data) {
   let session = await getSessionAccount();
   if (!session) {
     throw new Error("请先登录签签世界");
   }
-  if (!await hasBookmarksPermission()) {
-    throw new Error("请先授权访问 Chrome 书签");
-  }
-  if (!data || !Number.isInteger(data.appRootBookmarkId) || typeof data.chromeRootId !== "string"
-      || data.chromeRootId.trim() === "") {
-    throw new Error("请选择完整的同步目录");
-  }
-  let mode = typeof data.mode === "string" ? data.mode : "MERGE";
-  if (mode !== "MERGE") {
-    return previewFirstSync(data);
+  let profileUuid = await getOrCreateProfileUuid();
+  let pairId = data && typeof data.pairId === "string" ? data.pairId : "";
+  let active = await getSyncPair(session.userId, pairId);
+  let pending = await getPendingSyncPair(session.userId, pairId);
+  let record = active || pending;
+  if (!record || record.profileUuid !== profileUuid) {
+    throw new Error("没有可解除的同步目录对");
   }
 
-  let snapshot = await getCurrentSnapshot(session.token);
-  if (!snapshot) {
+  // 命令一开始就持久化暂停状态，后续网络中断或 worker 退出都不会继续同步。
+  let started = Date.now();
+  [active, pending].forEach(function (item) {
+    if (!item) {
+      return;
+    }
+    item.unpairing = true;
+    item.unpairPending = true;
+    item.manualPaused = true;
+    item.pauseReason = "正在解除同步目录对";
+    item.unpairError = null;
+    item.updatedAt = started;
+  });
+  if (active) {
+    await setVal(pairKey(session.userId, active.pairId), active);
+  }
+  if (pending) {
+    await setVal(pendingKey(session.userId, pending.pairId), pending);
+  }
+  notifySyncStateChanged(pairId);
+
+  try {
+    await requestServerUnpair(session, record);
+    await clearVal(pairKey(session.userId, pairId));
+    await clearVal(pendingKey(session.userId, pairId));
+    notifySyncStateChanged(pairId);
+    await ensureSyncAlarm();
+    return { ok: true, removed: true, pairId: pairId };
+  } catch (err) {
+    let message = safeErrorText(err);
+    let markUnpairFailure = function (item) {
+      item.unpairing = false;
+      item.unpairPending = true;
+      item.manualPaused = true;
+      item.pauseReason = "解除未确认，请重试";
+      item.unpairError = message;
+      item.updatedAt = Date.now();
+    };
+    if (active) {
+      markUnpairFailure(active);
+      await setVal(pairKey(session.userId, active.pairId), active);
+    }
+    if (pending) {
+      markUnpairFailure(pending);
+      await setVal(pendingKey(session.userId, pending.pairId), pending);
+    }
+    notifySyncStateChanged(pairId);
+    await ensureSyncAlarm();
+    throw err;
+  }
+}
+
+async function cancelSyncReplacement (data) {
+  let session = await getSessionAccount();
+  if (!session) {
+    throw new Error("请先登录签签世界");
+  }
+  let profileUuid = await getOrCreateProfileUuid();
+  let pairId = data && typeof data.pairId === "string" ? data.pairId : "";
+  let pair = await getSyncPair(session.userId, pairId);
+  if (!pair || pair.profileUuid !== profileUuid) {
+    throw new Error("待恢复的目录对不存在");
+  }
+  if (pair.replacementAttempt || pair.replacementUnpaired) {
+    throw new Error("替换流程已开始，请继续完成或解除原目录对");
+  }
+  delete pair.replacementDraft;
+  delete pair.replacementError;
+  pair.updatedAt = Date.now();
+  await persistPairStatus(session, pair);
+  return { ok: true, pair: sanitizePair(pair) };
+}
+
+async function requestServerUnpair (session, record) {
+  let result = await requestJson(bookmarkHost + "/bookmark/api/bookmark/sync/unpair", {
+    method: "DELETE",
+    headers: {
+      "Content-Type": "application/json",
+      "jwt-token": session.token
+    },
+    body: JSON.stringify({
+      pairId: record.pairId,
+      profileUuid: record.profileUuid,
+      chromeRootId: record.chromeRootId,
+      appRootBookmarkId: record.appRootBookmarkId
+    })
+  });
+  if (result.code === -1) {
     await clearTokenIfCurrent(session.token);
     throw new Error("登录已失效，请重新登录");
   }
-  let appDirectory = findAppDirectory(snapshot.treeData, data.appRootBookmarkId);
-  if (!appDirectory) {
-    throw new Error("所选应用目录不存在或不是目录");
+  if (result.code !== 1) {
+    throw new Error(result.message || "解除同步目录对失败，请重试");
   }
-  let chromeDirectory = await getChromeDirectory(data.chromeRootId);
-  if (!chromeDirectory) {
-    throw new Error("所选 Chrome 目录不存在或不是目录");
-  }
+}
 
+function clearOverlapPause (pair) {
+  pair.overlapPaused = false;
+  pair.overlapReason = null;
+  pair.overlapResolved = false;
+  if (pair.syncStatus === "overlap") {
+    pair.syncStatus = pair.statusBeforeOverlap
+      || ((pair.failedItems && pair.failedItems.length > 0) ? "partial"
+        : pair.lastSyncError ? "retryable" : "ready");
+  }
+  delete pair.statusBeforeOverlap;
+}
+
+async function startSyncPair (data) {
+  let session = await requireSyncSession();
+  let mode = data && typeof data.mode === "string" ? data.mode : "MERGE";
+  if (mode !== "MERGE") {
+    return previewFirstSync(data);
+  }
+  let replacementPairId = normalizeReplacementPairId(data && data.replacePairId);
+  let selection = await resolveFirstSyncSelection(session, data);
   let profileUuid = await getOrCreateProfileUuid();
-  let appDirectories = buildAppDirectories(snapshot.treeData);
-  let pairs = await getSyncPairs(session.userId, profileUuid);
-  let pendings = await getPendingSyncPairs(session.userId, profileUuid);
-  let pairId = typeof data.pairId === "string" && UUID_PATTERN.test(data.pairId) ? data.pairId : crypto.randomUUID();
+  let pairId = typeof data.pairId === "string" && UUID_PATTERN.test(data.pairId)
+    ? data.pairId : crypto.randomUUID();
   let pending = {
     pairId,
     profileUuid,
-    chromeRootId: chromeDirectory.id,
-    chromeRootTitle: chromeDirectory.title || "未命名目录",
-    appRootBookmarkId: appDirectory.id,
-    appRootTitle: appDirectory.name || "未命名目录",
+    chromeRootId: selection.chromeDirectory.id,
+    chromeRootTitle: selection.chromeDirectory.title || "未命名目录",
+    appRootBookmarkId: selection.appDirectory.id,
+    appRootTitle: selection.appDirectory.name || "未命名目录",
+    replacementPairId: replacementPairId,
     createdAt: Date.now(),
     updatedAt: Date.now(),
     lastError: null,
     copyAssociations: {},
     inFlight: null
   };
-  let conflict = findScopeConflict(pairId, pairs.concat(pendings, [pending]), await getChromeTree(), appDirectories);
-  if (conflict) {
-    throw new Error(conflict);
+  await assertFirstSyncScope(session, selection, pairId, replacementPairId, [pending]);
+  if (replacementPairId) {
+    let oldPair = await requireReplacementPair(session, profileUuid, replacementPairId);
+    await storeReplacementDraft(session, oldPair, {
+      replacePairId: replacementPairId,
+      pairId: pairId,
+      mode: "MERGE",
+      chromeRootId: pending.chromeRootId,
+      chromeRootTitle: pending.chromeRootTitle,
+      appRootBookmarkId: pending.appRootBookmarkId,
+      appRootTitle: pending.appRootTitle,
+      operationId: crypto.randomUUID(),
+      updatedAt: Date.now()
+    });
+    await performReplacementHandoff(session, replacementPairId);
+    await assertFirstSyncScope(session, selection, pairId, replacementPairId, [pending]);
   }
   await setVal(pendingKey(session.userId, pairId), pending);
   return mergePair(session, pending);
@@ -310,12 +494,15 @@ async function previewFirstSync (data) {
   let pairId = typeof data.pairId === "string" && UUID_PATTERN.test(data.pairId) ? data.pairId : crypto.randomUUID();
   let operationId = typeof data.operationId === "string" && UUID_PATTERN.test(data.operationId)
     ? data.operationId : crypto.randomUUID();
-  await assertFirstSyncScope(session, selection, pairId);
-  let payload = await requestOverwritePreview(session, selection, pairId, mode);
-  return {
-    ok: true,
-    preview: buildFirstSyncPreview(payload, selection, mode, pairId, operationId)
-  };
+  let replacementPairId = normalizeReplacementPairId(data && data.replacePairId);
+  await assertFirstSyncScope(session, selection, pairId, replacementPairId);
+  let payload = await requestOverwritePreview(session, selection, pairId, mode, replacementPairId);
+  let preview = buildFirstSyncPreview(payload, selection, mode, pairId, operationId, replacementPairId);
+  if (replacementPairId) {
+    let oldPair = await requireReplacementPair(session, selection.profileUuid, replacementPairId);
+    await storeReplacementDraft(session, oldPair, cloneJson(preview));
+  }
+  return { ok: true, preview: preview };
 }
 
 async function confirmFirstSync (data) {
@@ -333,8 +520,18 @@ async function confirmFirstSync (data) {
     throw new Error("覆盖预览已失效，请重新预览");
   }
   let selection = await resolveFirstSyncSelection(session, requested);
-  await assertFirstSyncScope(session, selection, requested.pairId);
+  let replacementPairId = normalizeReplacementPairId(requested.replacementPairId || requested.replacePairId);
+  await assertFirstSyncScope(session, selection, requested.pairId, replacementPairId);
+  if (replacementPairId) {
+    let oldPair = await requireReplacementPair(session, selection.profileUuid, replacementPairId);
+    await storeReplacementDraft(session, oldPair, cloneJson(requested));
+  }
   let pending = await persistFirstSyncConfirmation(session, selection, requested);
+  if (replacementPairId) {
+    let oldPair = await requireReplacementPair(session, selection.profileUuid, replacementPairId);
+    oldPair.replacementAttempt = { newPairId: requested.pairId, mode: requested.mode };
+    await persistPairStatus(session, oldPair);
+  }
   let approvedChrome = firstSyncChromeRoot(requested);
   let liveChrome = await getChromeDirectory(approvedChrome.id);
   if (!liveChrome) {
@@ -354,6 +551,7 @@ async function confirmFirstSync (data) {
     direction: requested.mode,
     fingerprint: requested.fingerprint,
     operationId: requested.operationId,
+    replacementPairId: replacementPairId,
     receiptOnly,
     chromeTree: cloneJson(requested.chromeTree || [])
   };
@@ -378,20 +576,33 @@ async function confirmFirstSync (data) {
     let payload = response.data.preview;
     if (!payload) {
       selection = await resolveFirstSyncSelection(session, requested);
-      await assertFirstSyncScope(session, selection, requested.pairId);
-      payload = await requestOverwritePreview(session, selection, requested.pairId, requested.mode);
+      await assertFirstSyncScope(session, selection, requested.pairId, replacementPairId);
+      payload = await requestOverwritePreview(session, selection, requested.pairId, requested.mode,
+        replacementPairId);
     }
-    return {
-      ok: true,
-      stale: true,
-      preview: buildFirstSyncPreview(payload, selection, requested.mode, requested.pairId,
-        crypto.randomUUID())
-    };
+    let fresh = buildFirstSyncPreview(payload, selection, requested.mode, requested.pairId,
+      crypto.randomUUID(), replacementPairId);
+    if (replacementPairId) {
+      let oldPair = await getSyncPair(session.userId, replacementPairId);
+      if (oldPair) {
+        oldPair.replacementAttempt = null;
+        await storeReplacementDraft(session, oldPair, cloneJson(fresh));
+      }
+    }
+    return { ok: true, stale: true, preview: fresh };
   }
   let accepted = response.data;
   if (accepted.pairId !== requested.pairId || accepted.operationId !== requested.operationId
       || typeof accepted.revision !== "string" || !Array.isArray(accepted.tree)) {
     throw new Error("服务端返回的首次同步结果无效，请重试");
+  }
+  if (replacementPairId) {
+    let oldPair = await requireReplacementPair(session, selection.profileUuid, replacementPairId);
+    oldPair.replacementAttempt = null;
+    oldPair.replacementUnpaired = true;
+    oldPair.manualPaused = true;
+    oldPair.pauseReason = "等待完成目录替换";
+    await persistPairStatus(session, oldPair);
   }
   if (requested.mode === "KEEP_BROWSER") {
     return completeBrowserOverwrite(session, pending, requested, accepted);
@@ -438,7 +649,7 @@ async function resolveFirstSyncSelection (session, data) {
   };
 }
 
-async function assertFirstSyncScope (session, selection, pairId) {
+async function assertFirstSyncScope (session, selection, pairId, replacementPairId, extraEntries) {
   let pairs = await getSyncPairs(session.userId, selection.profileUuid);
   let pendings = await getPendingSyncPairs(session.userId, selection.profileUuid);
   let candidate = {
@@ -448,16 +659,19 @@ async function assertFirstSyncScope (session, selection, pairId) {
     appRootBookmarkId: selection.appDirectory.id
   };
   let existing = pairs.concat(pendings).filter(function (item) {
-    return item.pairId !== pairId;
-  });
-  let conflict = findScopeConflict(pairId, existing.concat([candidate]),
+    return item.pairId !== pairId && item.pairId !== replacementPairId;
+  }).concat(Array.isArray(extraEntries) ? extraEntries : []);
+  if (!existing.some(function (item) { return item.pairId === pairId; })) {
+    existing.push(candidate);
+  }
+  let conflict = findScopeConflict(pairId, existing,
     await getChromeTree(), selection.appDirectories);
   if (conflict) {
     throw new Error(conflict);
   }
 }
 
-async function requestOverwritePreview (session, selection, pairId, mode) {
+async function requestOverwritePreview (session, selection, pairId, mode, replacementPairId) {
   let response = await requestJson(bookmarkHost + "/bookmark/api/bookmark/sync/overwrite/preview", {
     method: "POST",
     headers: {
@@ -471,6 +685,7 @@ async function requestOverwritePreview (session, selection, pairId, mode) {
       chromeRootTitle: typeof selection.chromeDirectory.title === "string" ? selection.chromeDirectory.title : "",
       chromeRootParentId: String(selection.chromeDirectory.parentId || ""),
       appRootBookmarkId: selection.appDirectory.id,
+      replacementPairId: replacementPairId || null,
       direction: mode,
       chromeTree: toChromeSyncTree(selection.chromeDirectory.children || [])
     })
@@ -485,7 +700,7 @@ async function requestOverwritePreview (session, selection, pairId, mode) {
   return response.data;
 }
 
-function buildFirstSyncPreview (payload, selection, mode, pairId, operationId) {
+function buildFirstSyncPreview (payload, selection, mode, pairId, operationId, replacementPairId) {
   if (!payload || !/^[0-9a-f]{64}$/.test(String(payload.fingerprint || ""))
       || !Array.isArray(payload.tree) || !Number.isInteger(payload.deletedCount)
       || payload.deletedCount < 0) {
@@ -493,6 +708,7 @@ function buildFirstSyncPreview (payload, selection, mode, pairId, operationId) {
   }
   return {
     pairId,
+    replacementPairId: replacementPairId || null,
     operationId,
     mode,
     direction: payload.direction || mode,
@@ -583,6 +799,7 @@ function firstSyncPairBase (selection, preview) {
   let now = Date.now();
   return {
     pairId: preview.pairId,
+    replacementPairId: preview.replacementPairId || null,
     profileUuid: selection.profileUuid,
     chromeRootId: selection.chromeDirectory.id,
     chromeRootTitle: typeof preview.chromeRootTitle === "string" && preview.chromeRootTitle
@@ -595,6 +812,118 @@ function firstSyncPairBase (selection, preview) {
     copyAssociations: {},
     inFlight: null
   };
+}
+
+function normalizeReplacementPairId (value) {
+  if (value == null || value === "") {
+    return null;
+  }
+  if (typeof value !== "string" || !UUID_PATTERN.test(value)) {
+    throw new Error("待替换目录对 id 无效");
+  }
+  return value;
+}
+
+async function requireReplacementPair (session, profileUuid, replacementPairId) {
+  let pair = await getSyncPair(session.userId, replacementPairId);
+  if (!pair || pair.profileUuid !== profileUuid) {
+    throw new Error("待替换的同步目录对不存在或不属于当前配置文件");
+  }
+  return pair;
+}
+
+async function storeReplacementDraft (session, pair, draft) {
+  pair.replacementDraft = cloneJson(draft);
+  pair.replacementDraft.updatedAt = Date.now();
+  pair.replacementError = null;
+  pair.updatedAt = Date.now();
+  await persistPairStatus(session, pair);
+  return pair;
+}
+
+async function performReplacementHandoff (session, replacementPairId) {
+  let pair = await getSyncPair(session.userId, replacementPairId);
+  if (!pair) {
+    throw new Error("待替换的同步目录对已不存在，请刷新状态");
+  }
+  if (!pair.replacementDraft) {
+    throw new Error("目录替换草稿不存在，请重新选择目录");
+  }
+  pair.replacementAttempt = {
+    newPairId: pair.replacementDraft.pairId,
+    mode: pair.replacementDraft.mode,
+    startedAt: Date.now()
+  };
+  pair.manualPaused = true;
+  pair.pauseReason = "正在完成目录替换";
+  pair.replacementError = null;
+  pair.updatedAt = Date.now();
+  await persistPairStatus(session, pair);
+  try {
+    // DELETE 是幂等的：响应丢失后重试仍会确认原配对已不存在。
+    await requestServerUnpair(session, pair);
+    pair.replacementUnpaired = true;
+    pair.replacementAttempt = null;
+    pair.replacementError = null;
+    pair.pauseReason = "等待完成目录替换";
+    pair.updatedAt = Date.now();
+    await persistPairStatus(session, pair);
+  } catch (err) {
+    pair.replacementAttempt = null;
+    pair.replacementUnpaired = false;
+    pair.replacementError = safeErrorText(err);
+    pair.pauseReason = "替换中断，请继续";
+    pair.updatedAt = Date.now();
+    await persistPairStatus(session, pair);
+    throw err;
+  }
+}
+
+async function resumeSyncReplacement (data) {
+  let session = await requireSyncSession();
+  let profileUuid = await getOrCreateProfileUuid();
+  let replacementPairId = normalizeReplacementPairId(data && data.pairId);
+  let oldPair = await requireReplacementPair(session, profileUuid, replacementPairId);
+  let draft = oldPair.replacementDraft;
+  if (!draft || !UUID_PATTERN.test(String(draft.pairId || ""))) {
+    throw new Error("目录替换草稿不存在，请重新选择目录");
+  }
+  let completed = await getSyncPair(session.userId, draft.pairId);
+  if (completed) {
+    await finishReplacement(session, completed);
+    return { ok: true, pair: sanitizePair(completed) };
+  }
+  if (draft.mode === "MERGE" && !oldPair.replacementUnpaired) {
+    await performReplacementHandoff(session, replacementPairId);
+  }
+  let pending = await getPendingSyncPair(session.userId, draft.pairId);
+  if (draft.mode === "MERGE") {
+    if (pending) {
+      return retrySyncPair({ pairId: pending.pairId });
+    }
+    return startSyncPair(Object.assign({}, draft, {
+      replacePairId: replacementPairId,
+      pairId: draft.pairId
+    }));
+  }
+  if (pending) {
+    return retrySyncPair({ pairId: pending.pairId });
+  }
+  return confirmFirstSync({ preview: cloneJson(draft.preview || draft) });
+}
+
+async function finishReplacement (session, completedPair) {
+  let replacementPairId = normalizeReplacementPairId(completedPair && completedPair.replacementPairId);
+  if (!replacementPairId) {
+    return;
+  }
+  let oldPair = await getSyncPair(session.userId, replacementPairId);
+  if (!oldPair) {
+    return;
+  }
+  await clearVal(pairKey(session.userId, replacementPairId));
+  await clearVal(pendingKey(session.userId, replacementPairId));
+  notifySyncStateChanged(replacementPairId);
 }
 
 async function completeBrowserOverwrite (session, pending, preview, accepted) {
@@ -634,6 +963,7 @@ async function completeBrowserOverwrite (session, pending, preview, accepted) {
   delete pair.lastError;
   await setVal(pairKey(session.userId, pair.pairId), pair);
   await clearVal(pendingKey(session.userId, pair.pairId));
+  await finishReplacement(session, pair);
   notifySyncStateChanged(pair.pairId);
   await ensureSyncAlarm();
   return { ok: true, pair: sanitizePair(pair) };
@@ -824,9 +1154,12 @@ async function refreshPendingApplicationPreview (session, pending) {
     appRootBookmarkId: pending.appRootBookmarkId,
     mode: "KEEP_APP"
   });
-  await assertFirstSyncScope(session, selection, pending.pairId);
-  let payload = await requestOverwritePreview(session, selection, pending.pairId, "KEEP_APP");
-  return buildFirstSyncPreview(payload, selection, "KEEP_APP", pending.pairId, crypto.randomUUID());
+  let replacementPairId = normalizeReplacementPairId(pending.replacementPairId);
+  await assertFirstSyncScope(session, selection, pending.pairId, replacementPairId);
+  let payload = await requestOverwritePreview(session, selection, pending.pairId, "KEEP_APP",
+    replacementPairId);
+  return buildFirstSyncPreview(payload, selection, "KEEP_APP", pending.pairId,
+    crypto.randomUUID(), replacementPairId);
 }
 
 function assertFirstSyncTreeChromeIds (nodes) {
@@ -907,6 +1240,7 @@ async function finalizeFirstSyncOverwrite (session, pending, finalChrome, desire
   delete completed.lastError;
   await setVal(pairKey(session.userId, completed.pairId), completed);
   await clearVal(pendingKey(session.userId, completed.pairId));
+  await finishReplacement(session, completed);
   notifySyncStateChanged(completed.pairId);
   await ensureSyncAlarm();
   return { ok: true, pair: sanitizePair(completed) };
@@ -942,6 +1276,9 @@ async function retrySyncPair (data) {
   if (!pending || pending.profileUuid !== currentProfileUuid) {
     throw new Error("没有可重试的同步请求");
   }
+  if (pending.unpairing || pending.unpairPending) {
+    throw new Error("解除配对尚未确认，请先重试解除");
+  }
   pending.lastError = null;
   pending.updatedAt = Date.now();
   if (pending.firstSyncPending && pending.confirmationAttempt) {
@@ -962,8 +1299,11 @@ async function retrySyncPair (data) {
     return resumeFirstSyncOverwrite(session, pending);
   }
   pending = await refreshPairScope(session, pending, false);
-  if (pending.overlapPaused) {
-    throw new Error(pending.overlapReason || "同步目录范围重叠，请先移开重叠目录");
+  if (pending.overlapPaused && pending.overlapResolved) {
+    clearOverlapPause(pending);
+  }
+  if (!isPairEligible(pending)) {
+    throw new Error(pairPauseMessage(pending) || "同步目录对已暂停，请恢复后重试");
   }
   await persistSyncState(session, pending);
   return mergePair(session, pending);
@@ -1010,12 +1350,25 @@ async function syncEligiblePairs (manual, reason) {
   }
 
   let profileUuid = await getOrCreateProfileUuid();
-  let pairs = await getSyncPairs(session.userId, profileUuid);
+  let snapshot = await getCurrentSnapshot(session.token);
+  if (!snapshot) {
+    await clearTokenIfCurrent(session.token);
+    return {
+      ok: false,
+      authenticated: false,
+      message: "登录已失效，请重新登录",
+      results: []
+    };
+  }
+  let scopeState = await refreshScopeStates(session.userId, profileUuid,
+    buildAppDirectories(snapshot.treeData));
+  let pairs = scopeState.pairs;
   let results = [];
   let now = Date.now();
   for (let pair of pairs) {
     if (!isPairEligible(pair)) {
-      results.push({ ok: true, skipped: true, status: "overlap", pair: sanitizePair(pair) });
+      results.push({ ok: true, skipped: true, status: normalizePairStatus(pair),
+        message: pairPauseMessage(pair), pair: sanitizePair(pair) });
       continue;
     }
     if (!manual && !shouldPairAutoRun(pair, now)) {
@@ -1057,14 +1410,13 @@ async function syncOnePair (session, pair, manual) {
   try {
     pair = await refreshPairScope(session, pair, true);
     if (!isPairEligible(pair)) {
-      pair.syncStatus = "overlap";
       pair.updatedAt = Date.now();
       await persistPairStatus(session, pair);
       return {
-        ok: false,
+        ok: true,
         skipped: true,
-        status: "overlap",
-        message: pair.overlapReason || "同步目录范围重叠，请先移开重叠目录",
+        status: normalizePairStatus(pair),
+        message: pairPauseMessage(pair),
         pair: sanitizePair(pair)
       };
     }
@@ -3043,6 +3395,7 @@ async function mergePair (session, pending) {
     });
     await setVal(pairKey(session.userId, pending.pairId), pair);
     await clearVal(pendingKey(session.userId, pending.pairId));
+    await finishReplacement(session, pair);
     notifySyncStateChanged(pending.pairId);
     await ensureSyncAlarm();
     return {
@@ -3331,10 +3684,15 @@ async function assertPairScopeDisjoint (session, pair) {
   let current = scopeState.pairs.concat(scopeState.pendings).find(function (item) {
     return item.pairId === pair.pairId;
   });
-  if (current && current.overlapPaused) {
-    pair.overlapPaused = true;
-    pair.overlapReason = current.overlapReason;
-    throw new Error(current.overlapReason || "同步目录范围重叠，请先移开重叠目录");
+  if (current && !isPairEligible(current)) {
+    pair.manualPaused = Boolean(current.manualPaused);
+    pair.missingRootPaused = Boolean(current.missingRootPaused);
+    pair.missingRootSide = current.missingRootSide || null;
+    pair.missingRootReason = current.missingRootReason || null;
+    pair.overlapPaused = Boolean(current.overlapPaused);
+    pair.overlapReason = current.overlapReason || null;
+    pair.overlapResolved = Boolean(current.overlapResolved);
+    throw new Error(pairPauseMessage(current) || "同步目录对已暂停，请恢复后重试");
   }
 }
 
@@ -3343,27 +3701,39 @@ async function refreshScopeStates (userId, profileUuid, appDirectories) {
   let pendings = await getPendingSyncPairs(userId, profileUuid);
   let chromeTree = await getChromeTree();
   let chromeIndex = indexChromeTree(chromeTree);
-  let appById = new Map(appDirectories.map(function (item) {
+  let appById = new Map((Array.isArray(appDirectories) ? appDirectories : []).map(function (item) {
     return [String(item.id), item];
   }));
   let pairIds = new Set(pairs.map(function (item) { return item.pairId; }));
   let visiblePendings = pendings.filter(function (item) { return !pairIds.has(item.pairId); });
-  let conflicts = buildScopeConflicts(pairs.concat(visiblePendings), chromeIndex, appById);
-  function updateScope (item, storageKey) {
+  // 已确认解除的旧配对只保留在本地供界面继续替换，不再参与新配对范围校验。
+  let scopeEntries = pairs.concat(visiblePendings).filter(function (item) {
+    return !item.replacementUnpaired;
+  });
+  let conflicts = buildScopeConflicts(scopeEntries, chromeIndex, appById);
+
+  async function updateScope (item, storageKey) {
+    let before = JSON.stringify(item);
     let chromeNode = chromeIndex.nodes.get(String(item.chromeRootId));
     let appNode = appById.get(String(item.appRootBookmarkId));
-    let chromeTitle = chromeNode ? chromeNode.title || "未命名目录" : item.chromeRootTitle;
-    let appTitle = appNode ? appNode.name || "未命名目录" : item.appRootTitle;
-    let reason = conflicts.get(item.pairId);
-    if (item.chromeRootTitle === chromeTitle && item.appRootTitle === appTitle
-        && item.overlapReason === reason && Boolean(item.overlapPaused) === Boolean(reason)
-        && (item.syncStatus === "overlap") === Boolean(reason)) {
-      return;
+    let chromeAvailable = Boolean(chromeNode && typeof chromeNode.url !== "string");
+    let appAvailable = Boolean(appNode);
+    if (chromeAvailable) {
+      item.chromeRootTitle = chromeNode.title || "未命名目录";
     }
-    item.chromeRootTitle = chromeTitle;
-    item.appRootTitle = appTitle;
-    applyScopeStatus(item, reason);
-    return setVal(storageKey, item);
+    if (appAvailable) {
+      item.appRootTitle = appNode.name || "未命名目录";
+    }
+    if (!chromeAvailable || !appAvailable) {
+      item.missingRootPaused = true;
+      item.missingRootSide = !chromeAvailable && !appAvailable ? "both"
+        : !chromeAvailable ? "chrome" : "app";
+      item.missingRootReason = missingRootReason(item.missingRootSide);
+    }
+    applyScopeStatus(item, conflicts.get(item.pairId) || null);
+    if (JSON.stringify(item) !== before) {
+      return setVal(storageKey, item);
+    }
   }
   await Promise.all(pairs.map(function (item) {
     return updateScope(item, pairKey(userId, item.pairId));
@@ -3371,6 +3741,34 @@ async function refreshScopeStates (userId, profileUuid, appDirectories) {
     return updateScope(item, pendingKey(userId, item.pairId));
   })));
   return { pairs, pendings };
+}
+
+function missingRootReason (side) {
+  if (side === "chrome") {
+    return "Chrome 同步目录已缺失，请重新选择目录并完成首次同步";
+  }
+  if (side === "app") {
+    return "签签世界同步目录已缺失，请重新选择目录并完成首次同步";
+  }
+  return "两端同步目录均已缺失，请重新选择目录并完成首次同步";
+}
+
+function pairPauseMessage (pair) {
+  if (pair.unpairing) {
+    return "正在解除同步目录对，请稍候";
+  }
+  if (pair.missingRootPaused) {
+    return pair.missingRootReason || missingRootReason(pair.missingRootSide || "both");
+  }
+  if (pair.overlapPaused) {
+    return pair.overlapResolved
+      ? "同步目录范围重叠已解除，请恢复同步"
+      : (pair.overlapReason || "同步目录范围重叠，请先移开重叠目录");
+  }
+  if (pair.manualPaused) {
+    return pair.pauseReason || "同步已暂停，请恢复后继续";
+  }
+  return "";
 }
 
 function findScopeConflict (pairId, entries, chromeTree, appDirectories) {
@@ -3432,19 +3830,19 @@ function applyScopeStatus (item, reason) {
   if (reason) {
     item.overlapPaused = true;
     item.overlapReason = reason;
+    item.overlapResolved = false;
     if (item.syncStatus && item.syncStatus !== "overlap") {
       item.statusBeforeOverlap = item.syncStatus;
     }
     item.syncStatus = "overlap";
-  } else {
-    delete item.overlapPaused;
-    delete item.overlapReason;
-    if (item.syncStatus === "overlap") {
-      item.syncStatus = item.statusBeforeOverlap
-        || ((item.failedItems && item.failedItems.length > 0) ? "partial"
-          : item.lastSyncError ? "retryable" : "ready");
-      delete item.statusBeforeOverlap;
+  } else if (item.overlapPaused || item.syncStatus === "overlap") {
+    // 重叠消除后仍保持暂停，等待用户明确恢复；只把可恢复状态持久化。
+    item.overlapPaused = true;
+    item.overlapResolved = true;
+    if (item.syncStatus && item.syncStatus !== "overlap") {
+      item.statusBeforeOverlap = item.syncStatus;
     }
+    item.syncStatus = "overlap";
   }
 }
 
@@ -3660,6 +4058,7 @@ function valuesForProfile (all, prefix, profileUuid) {
 }
 
 function sanitizePair (pair) {
+  let status = normalizePairStatus(pair);
   return {
     pairId: pair.pairId,
     chromeRootId: pair.chromeRootId,
@@ -3672,19 +4071,42 @@ function sanitizePair (pair) {
     itemCount: pair.items && typeof pair.items === "object" ? Object.keys(pair.items).length : 0,
     lastSyncedAt: pair.lastSyncedAt || null,
     lastSyncAttemptAt: pair.lastSyncAttemptAt || null,
-    syncStatus: normalizePairStatus(pair),
+    syncStatus: status,
     lastSyncError: pair.lastSyncError ? safeErrorText(pair.lastSyncError) : null,
     retryAt: Number.isFinite(pair.nextRetryAt) ? pair.nextRetryAt : null,
     autoRetry: pair.autoRetry !== false,
     failedItems: sanitizeFailedItems(pair.failedItems),
     canRetry: Boolean(pair.operation) || pair.syncStatus === "retryable"
-      || pair.syncStatus === "partial" || normalizePairStatus(pair) === "partial",
+      || pair.syncStatus === "partial" || status === "partial",
+    manualPaused: Boolean(pair.manualPaused),
+    pauseReason: pair.pauseReason || null,
+    missingRootPaused: Boolean(pair.missingRootPaused),
+    missingRootSide: pair.missingRootSide || null,
+    missingRootReason: pair.missingRootReason || null,
     overlapPaused: Boolean(pair.overlapPaused),
-    overlapReason: pair.overlapReason || null
+    overlapReason: pair.overlapReason || null,
+    overlapResolved: Boolean(pair.overlapResolved),
+    unpairing: Boolean(pair.unpairing),
+    unpairPending: Boolean(pair.unpairPending),
+    unpairError: pair.unpairError || null,
+    replacementPending: Boolean(pair.replacementDraft),
+    replacementMode: pair.replacementDraft && pair.replacementDraft.mode || null,
+    replacementChromeRootId: pair.replacementDraft && pair.replacementDraft.chromeRootId || null,
+    replacementAppRootBookmarkId: pair.replacementDraft && pair.replacementDraft.appRootBookmarkId || null,
+    replacementStarted: Boolean(pair.replacementAttempt || pair.replacementUnpaired),
+    replacementUnpaired: Boolean(pair.replacementUnpaired),
+    replacementError: pair.replacementError || null,
+    canPause: !pair.unpairing && !pair.unpairPending && !pair.manualPaused,
+    canResume: !pair.unpairing && !pair.unpairPending && !pair.missingRootPaused && !pair.replacementAttempt
+      && !pair.replacementUnpaired
+      && (Boolean(pair.manualPaused) || Boolean(pair.overlapPaused)),
+    canReselect: Boolean(pair.missingRootPaused) && !pair.unpairing,
+    canResumeReplacement: Boolean(pair.replacementDraft) && !pair.unpairing
   };
 }
 
 function sanitizePending (pending) {
+  let status = normalizePairStatus(pending);
   return {
     pairId: pending.pairId,
     chromeRootId: pending.chromeRootId,
@@ -3694,8 +4116,19 @@ function sanitizePending (pending) {
     lastError: pending.lastError || null,
     firstSyncMode: pending.firstSyncMode || null,
     updatedAt: pending.updatedAt,
+    syncStatus: status,
+    manualPaused: Boolean(pending.manualPaused),
+    pauseReason: pending.pauseReason || null,
+    missingRootPaused: Boolean(pending.missingRootPaused),
+    missingRootSide: pending.missingRootSide || null,
+    missingRootReason: pending.missingRootReason || null,
     overlapPaused: Boolean(pending.overlapPaused),
-    overlapReason: pending.overlapReason || null
+    overlapReason: pending.overlapReason || null,
+    overlapResolved: Boolean(pending.overlapResolved),
+    unpairing: Boolean(pending.unpairing),
+    unpairPending: Boolean(pending.unpairPending),
+    unpairError: pending.unpairError || null,
+    replacementPairId: pending.replacementPairId || null
   };
 }
 

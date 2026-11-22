@@ -201,9 +201,36 @@ button:disabled {
 }
 
 .statusBadge.overlap,
-.statusBadge.retryable {
+.statusBadge.retryable,
+.statusBadge.unpairing {
   color: #cf222e;
   background: #ffebe9;
+}
+
+.statusBadge.paused,
+.statusBadge.missing {
+  color: #9a6700;
+  background: #fff8c5;
+}
+
+button.danger {
+  border-color: #cf222e;
+  color: #cf222e;
+  background: #fff;
+}
+
+.replacementNotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 14px 0;
+  padding: 12px 14px;
+  border: 1px solid #f0b429;
+  border-radius: 10px;
+  background: #fff8c5;
+  color: #7d4e00;
+  line-height: 1.5;
 }
 
 .statusBadge.partial {

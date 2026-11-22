@@ -7,6 +7,7 @@ import com.fanxb.bookmark.business.bookmark.dao.BookmarkSyncPairDao;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncCopyBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncMergeBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncNodeBody;
+import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncUnpairBody;
 import com.fanxb.bookmark.business.bookmark.entity.po.BookmarkSyncItemPo;
 import com.fanxb.bookmark.business.bookmark.entity.po.BookmarkSyncPairPo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncMergeVo;
@@ -366,6 +367,44 @@ class BookmarkSyncServiceImplTest {
     }
 
     @Test
+    void unpairRejectsForeignProfileAndPreservesBookmarks() {
+        BookmarkSyncPairPo pair = pair();
+        pair.setId(100L);
+        when(pairDao.selectByPairId(PAIR_ID)).thenReturn(pair);
+
+        CustomException error = assertThrows(CustomException.class,
+                () -> service.unpair(7, unpairBody(PROFILE_B_ID, "chrome-root", 10)));
+
+        assertEquals("配对标识已绑定到其他目录或账号", error.getMessage());
+        verify(pairDao, never()).deleteById(any(java.io.Serializable.class));
+        verifyNoInteractions(bookmarkDao, userApi);
+    }
+
+    @Test
+    void unpairMissingPairIsIdempotent() {
+        when(pairDao.selectByPairId(PAIR_ID)).thenReturn(null);
+
+        service.unpair(7, unpairBody(PROFILE_ID, "chrome-root", 10));
+
+        verify(pairDao, never()).deleteById(any(java.io.Serializable.class));
+        verifyNoInteractions(bookmarkDao, itemDao, userApi);
+    }
+
+    @Test
+    void unpairDeletesOnlyPairRecordAndLeavesBookmarksUntouched() {
+        BookmarkSyncPairPo pair = pair();
+        pair.setId(100L);
+        when(pairDao.selectByPairId(PAIR_ID)).thenReturn(pair);
+        when(pairDao.deleteById(100L)).thenReturn(1);
+
+        service.unpair(7, unpairBody(PROFILE_ID, "chrome-root", 10));
+
+        verify(pairDao).selectByProfileForUpdate(7, PROFILE_ID);
+        verify(pairDao).deleteById(100L);
+        verifyNoInteractions(bookmarkDao, itemDao, pinYinService, userApi);
+    }
+
+    @Test
     void rejectsDuplicateChromeIdsBeforeReads() {
         BookmarkSyncNodeBody first = chromeBookmark("duplicate", "一", "https://one.example");
         BookmarkSyncNodeBody second = chromeBookmark("duplicate", "二", "https://two.example");
@@ -400,6 +439,15 @@ class BookmarkSyncServiceImplTest {
         body.setChromeRootId(chromeRootId);
         body.setAppRootBookmarkId(10);
         body.setChromeTree(tree);
+        return body;
+    }
+
+    private static BookmarkSyncUnpairBody unpairBody(String profileUuid, String chromeRootId, int appRootBookmarkId) {
+        BookmarkSyncUnpairBody body = new BookmarkSyncUnpairBody();
+        body.setPairId(PAIR_ID);
+        body.setProfileUuid(profileUuid);
+        body.setChromeRootId(chromeRootId);
+        body.setAppRootBookmarkId(appRootBookmarkId);
         return body;
     }
 

@@ -5,11 +5,13 @@ import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncMergeBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwriteConfirmBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwriteFinalizeBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwritePreviewBody;
+import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncUnpairBody;
 import com.fanxb.bookmark.business.bookmark.service.BookmarkSyncService;
 import com.fanxb.bookmark.common.entity.Result;
 import com.fanxb.bookmark.common.util.UserContextHolder;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -56,5 +58,11 @@ public class BookmarkSyncController {
     @PostMapping("/apply")
     public Result apply(@Valid @RequestBody BookmarkSyncApplyBody body) {
         return Result.success(bookmarkSyncService.apply(UserContextHolder.get().getUserId(), body));
+    }
+
+    @DeleteMapping("/unpair")
+    public Result unpair(@Valid @RequestBody BookmarkSyncUnpairBody body) {
+        bookmarkSyncService.unpair(UserContextHolder.get().getUserId(), body);
+        return Result.success();
     }
 }

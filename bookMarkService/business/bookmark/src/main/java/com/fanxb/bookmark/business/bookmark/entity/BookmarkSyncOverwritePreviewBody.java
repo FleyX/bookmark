@@ -23,6 +23,12 @@ public class BookmarkSyncOverwritePreviewBody {
     @Pattern(regexp = UUID_PATTERN, message = "配对 id 格式不正确")
     private String pairId;
 
+    /**
+     * 缺失目录恢复时可替换的旧配对 id；只用于本次预览/确认排除旧配对的范围校验。
+     */
+    @Pattern(regexp = UUID_PATTERN, message = "待替换配对 id 格式不正确")
+    private String replacementPairId;
+
     @NotBlank(message = "Chrome 配置文件 id 不能为空")
     @Pattern(regexp = UUID_PATTERN, message = "Chrome 配置文件 id 格式不正确")
     private String profileUuid;

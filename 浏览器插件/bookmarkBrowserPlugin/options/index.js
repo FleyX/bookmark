@@ -14,6 +14,9 @@ var pairsPanel = document.getElementById("pairsPanel");
 var pairList = document.getElementById("pairList");
 var pairCount = document.getElementById("pairCount");
 var setupMode = document.getElementById("setupMode");
+var replacementNotice = document.getElementById("replacementNotice");
+var replacementNoticeText = document.getElementById("replacementNoticeText");
+var cancelReplacementSelectionButton = document.getElementById("cancelReplacementSelection");
 var previewPanel = document.getElementById("previewPanel");
 var previewTitle = document.getElementById("previewTitle");
 var previewDirection = document.getElementById("previewDirection");
@@ -32,6 +35,9 @@ var setupAvailable = false;
 var hasSyncPairs = false;
 var pairRefreshTimer = null;
 var currentPreview = null;
+var currentPairs = [];
+var currentPendings = [];
+var replacementPairId = null;
 
 refreshButton.addEventListener("click", refreshState);
 syncAllButton.addEventListener("click", syncAllNow);
@@ -42,6 +48,7 @@ setupForm.addEventListener("change", handleSetupModeChange);
 pairList.addEventListener("click", handlePairAction);
 cancelPreviewButton.addEventListener("click", cancelPreview);
 confirmPreviewButton.addEventListener("click", confirmPreview);
+cancelReplacementSelectionButton.addEventListener("click", cancelReplacementSelection);
 chrome.windows.onRemoved.addListener(handleWindowRemoved);
 chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 chrome.storage.onChanged.addListener(handleStorageChange);
@@ -104,6 +111,11 @@ async function renderState (state) {
 }
 
 function showLoginOnly (show) {
+  if (show) {
+    clearReplacementSelection();
+    currentPairs = [];
+    currentPendings = [];
+  }
   syncAllButton.disabled = true;
   loginPanel.hidden = !show;
   permissionPanel.hidden = true;
@@ -113,6 +125,9 @@ function showLoginOnly (show) {
 }
 
 function showPermissionOnly () {
+  clearReplacementSelection();
+  currentPairs = [];
+  currentPendings = [];
   syncAllButton.disabled = true;
   loginPanel.hidden = true;
   permissionPanel.hidden = false;
@@ -143,6 +158,8 @@ function showMainPanels (appDirectories, chromeDirectories, pairs, pendings) {
 }
 
 function renderSavedPairs (pairs, pendings) {
+  currentPairs = Array.isArray(pairs) ? pairs : [];
+  currentPendings = Array.isArray(pendings) ? pendings : [];
   pairList.textContent = "";
   hasSyncPairs = pairs.length > 0;
   pairCount.textContent = String(pairs.length + pendings.length) + " 对";
@@ -185,13 +202,44 @@ function renderPairCard (pair) {
 
   let actions = document.createElement("div");
   actions.className = "syncActions";
-  let button = createPairButton(status === "retryable" || status === "partial" ? "重试同步" : "立即同步", "sync", pair.pairId);
-  button.className = "primary";
-  button.dataset.paused = String(Boolean(pair.overlapPaused));
-  button.disabled = busy || pair.overlapPaused;
-  actions.appendChild(button);
+  if (status === "ready" || status === "running" || status === "retryable" || status === "partial") {
+    let syncButton = createPairButton(status === "retryable" || status === "partial" ? "重试同步" : "立即同步",
+      "sync", pair.pairId);
+    syncButton.className = "primary";
+    syncButton.disabled = busy;
+    actions.appendChild(syncButton);
+  }
+  if (pair.canResume) {
+    let resumeButton = createPairButton("恢复同步", "resume", pair.pairId);
+    resumeButton.className = "primary";
+    resumeButton.disabled = busy || pair.unpairing;
+    actions.appendChild(resumeButton);
+  }
+  if (pair.replacementPending && pair.canResumeReplacement) {
+    let continueButton = createPairButton("继续替换", "resumeReplacement", pair.pairId);
+    continueButton.className = "primary";
+    continueButton.disabled = busy || pair.unpairing;
+    actions.appendChild(continueButton);
+  }
+  if (pair.canReselect) {
+    let reselectButton = createPairButton("重新选择目录", "reselect", pair.pairId);
+    reselectButton.className = pair.replacementPending ? "secondary" : "primary";
+    reselectButton.disabled = busy || pair.unpairing;
+    actions.appendChild(reselectButton);
+  }
+  if (pair.canPause && status !== "unpairing") {
+    let pauseButton = createPairButton("暂停同步", "pause", pair.pairId);
+    pauseButton.disabled = busy || pair.unpairing;
+    actions.appendChild(pauseButton);
+  }
+  let unpairButton = createPairButton(pair.unpairPending ? "重试解除配对" : "解除配对", "unpair", pair.pairId);
+  unpairButton.className = "danger";
+  unpairButton.disabled = busy || pair.unpairing;
+  actions.appendChild(unpairButton);
+
   let syncStatus = document.createElement("p");
-  syncStatus.className = "syncStatus" + (status === "overlap" || status === "retryable" ? " error" : "");
+  syncStatus.className = "syncStatus" + (status === "overlap" || status === "retryable"
+    || status === "missing" || status === "unpairing" ? " error" : "");
   syncStatus.textContent = syncStatusText(pair, status);
   actions.appendChild(syncStatus);
   card.appendChild(actions);
@@ -220,8 +268,17 @@ function renderPairCard (pair) {
 }
 
 function normalizeStatus (pair) {
+  if (pair.unpairing) {
+    return "unpairing";
+  }
+  if (pair.missingRootPaused) {
+    return "missing";
+  }
   if (pair.overlapPaused) {
     return "overlap";
+  }
+  if (pair.manualPaused) {
+    return "paused";
   }
   let statuses = ["running", "ready", "overlap", "partial", "retryable"];
   return statuses.indexOf(pair.syncStatus) >= 0
@@ -233,8 +290,17 @@ function pairStatusLabel (pair, status) {
   if (status === "running") {
     return "同步中";
   }
+  if (status === "unpairing") {
+    return "正在解除";
+  }
+  if (status === "missing") {
+    return "目录缺失已暂停";
+  }
   if (status === "overlap") {
-    return "范围重叠已暂停";
+    return pair.overlapResolved ? "重叠已解除，待恢复" : "范围重叠已暂停";
+  }
+  if (status === "paused") {
+    return "已暂停";
   }
   if (status === "partial") {
     return "部分同步 " + (Array.isArray(pair.failedItems) ? pair.failedItems.length : 0) + " 项";
@@ -246,8 +312,25 @@ function pairStatusLabel (pair, status) {
 }
 
 function syncStatusText (pair, status) {
+  if (status === "unpairing") {
+    return "正在向服务端确认解除配对，完成前不会继续同步。";
+  }
+  if (pair.unpairPending && pair.unpairError) {
+    return "解除结果未确认：" + pair.unpairError + "；请点击“重试解除配对”。";
+  }
+  if (status === "missing") {
+    return pair.missingRootReason || "同步目录已缺失，请重新选择目录并完成首次同步。";
+  }
   if (status === "overlap") {
-    return pair.overlapReason || "同步目录范围重叠，请先移开重叠目录";
+    return pair.overlapResolved
+      ? "目录范围重叠已解除，目录对仍保持暂停；点击“恢复同步”即可继续。"
+      : (pair.overlapReason || "同步目录范围重叠，请先移开重叠目录。");
+  }
+  if (status === "paused") {
+    if (pair.replacementPending) {
+      return (pair.replacementError || "目录替换尚未完成") + "；请继续替换后恢复同步。";
+    }
+    return pair.pauseReason || "用户已暂停同步；两端内容仍可编辑，恢复后会补同步。";
   }
   if (status === "retryable" && pair.lastSyncError) {
     if (pair.retryAt) {
@@ -291,30 +374,39 @@ function renderPendingCard (pending) {
   titleRow.className = "cardTitle";
   let title = document.createElement("h3");
   title.textContent = (pending.chromeRootTitle || pending.chromeRootId) + " ↔ " + (pending.appRootTitle || pending.appRootBookmarkId);
+  let status = normalizeStatus(pending);
   let badge = document.createElement("span");
-  badge.className = "mode";
-  badge.textContent = pending.overlapPaused ? "范围重叠已暂停"
-    : pending.firstSyncMode === "KEEP_APP" || pending.firstSyncMode === "KEEP_BROWSER"
-      ? "待完成覆盖首次同步" : "待完成首次同步";
+  badge.className = "statusBadge " + status;
+  badge.textContent = pairStatusLabel(pending, status);
   titleRow.appendChild(title);
   titleRow.appendChild(badge);
   card.appendChild(titleRow);
   card.appendChild(renderPairMeta(pending));
 
   let message = document.createElement("p");
-  message.className = pending.overlapPaused || pending.lastError ? "pendingError" : "hint";
-  message.textContent = pending.overlapPaused
-    ? (pending.overlapReason || "同步目录范围重叠，请先移开重叠目录")
-    : pending.lastError || "上次同步在完成前中断，可继续重试。";
+  let blocked = pending.missingRootPaused || pending.unpairing || pending.manualPaused
+    || (pending.overlapPaused && !pending.overlapResolved);
+  message.className = blocked || pending.lastError ? "pendingError" : "hint";
+  message.textContent = pending.missingRootPaused
+    ? (pending.missingRootReason || "同步目录已缺失，请解除后重新选择")
+    : pending.unpairing ? "正在确认解除配对，完成前不会继续同步。"
+      : pending.overlapPaused ? (pending.overlapResolved
+        ? "范围重叠已解除，可以重试该首次同步。"
+        : (pending.overlapReason || "同步目录范围重叠，请先移开重叠目录"))
+        : pending.lastError || "上次同步在完成前中断，可继续重试。";
   card.appendChild(message);
 
   let actions = document.createElement("div");
   actions.className = "syncActions";
   let button = createPairButton("重试同步", "retry", pending.pairId);
   button.className = "primary";
-  button.dataset.paused = String(Boolean(pending.overlapPaused));
-  button.disabled = busy || pending.overlapPaused;
+  button.dataset.paused = String(blocked);
+  button.disabled = busy || blocked;
   actions.appendChild(button);
+  let unpairButton = createPairButton(pending.unpairPending ? "重试解除配对" : "解除配对", "unpair", pending.pairId);
+  unpairButton.className = "danger";
+  unpairButton.disabled = busy || pending.unpairing;
+  actions.appendChild(unpairButton);
   card.appendChild(actions);
   return card;
 }
@@ -352,10 +444,22 @@ function handlePairAction (event) {
   if (!button) {
     return;
   }
-  if (button.dataset.pairAction === "retry") {
-    void retrySyncPair(button.dataset.pairId);
-  } else if (button.dataset.pairAction === "sync") {
-    void syncNow(button.dataset.pairId);
+  let action = button.dataset.pairAction;
+  let pairId = button.dataset.pairId;
+  if (action === "retry") {
+    void retrySyncPair(pairId);
+  } else if (action === "sync") {
+    void syncNow(pairId);
+  } else if (action === "pause") {
+    void pausePair(pairId);
+  } else if (action === "resume") {
+    void resumePair(pairId);
+  } else if (action === "reselect") {
+    beginReplacementSelection(pairId);
+  } else if (action === "resumeReplacement") {
+    void resumeReplacement(pairId);
+  } else if (action === "unpair") {
+    void unpairPair(pairId);
   }
 }
 
@@ -406,6 +510,8 @@ async function syncNow (pairId) {
     await refreshStateWithoutBusy();
     if (!result || !result.ok) {
       showStatus(result && result.message ? result.message : "同步失败，请重试", "error");
+    } else if (result.skipped) {
+      showStatus(result.message || "该目录对已暂停，未执行同步。", "");
     } else if (result.pair && result.pair.syncStatus === "partial") {
       showStatus("部分条目无法同步，其他条目已处理；请查看失败项。", "");
     } else {
@@ -423,6 +529,205 @@ async function syncNow (pairId) {
   }
 }
 
+
+function beginReplacementSelection (pairId) {
+  let pair = currentPairs.find(function (item) {
+    return item.pairId === pairId;
+  });
+  if (!pair || busy) {
+    return;
+  }
+  replacementPairId = pairId;
+  currentPreview = null;
+  previewPanel.hidden = true;
+  let chromeRootId = pair.replacementChromeRootId || pair.chromeRootId;
+  let appRootBookmarkId = pair.replacementAppRootBookmarkId || pair.appRootBookmarkId;
+  selectDirectoryValue(chromeDirectorySelect, chromeRootId);
+  selectDirectoryValue(appDirectorySelect, appRootBookmarkId);
+  let mode = pair.replacementMode || getSelectedSetupMode();
+  setSetupMode(mode);
+  replacementNoticeText.textContent = "正在为“" + (pair.chromeRootTitle || pair.chromeRootId)
+    + " ↔ " + (pair.appRootTitle || pair.appRootBookmarkId)
+    + "”重新选择目录。确认覆盖或开始合并前，原目录对和两端内容保持不变。";
+  replacementNotice.hidden = false;
+  startButton.textContent = "开始目录替换";
+  setupPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function selectDirectoryValue (select, value) {
+  let expected = String(value == null ? "" : value);
+  if (Array.from(select.options).some(function (option) { return option.value === expected; })) {
+    select.value = expected;
+  }
+}
+
+function setSetupMode (mode) {
+  let input = setupForm.querySelector('input[name="firstSyncMode"][value="' + mode + '"]');
+  if (input) {
+    input.checked = true;
+  }
+  handleSetupModeChange();
+}
+
+function clearReplacementSelection () {
+  replacementPairId = null;
+  replacementNotice.hidden = true;
+  replacementNoticeText.textContent = "";
+  startButton.textContent = "开始首次同步";
+}
+
+async function cancelReplacementDraftIfNeeded () {
+  let pairId = replacementPairId;
+  if (!pairId) {
+    return;
+  }
+  try {
+    await sendToBackground("cancelSyncReplacement", { pairId: pairId });
+  } catch (err) {
+    // 替换交接已经开始时不能取消；保留草稿并让用户继续完成或解除。
+    showStatus(err.message || "目录替换已经开始，无法取消。", "error");
+    throw err;
+  }
+  clearReplacementSelection();
+}
+
+async function cancelReplacementSelection () {
+  if (busy) {
+    return;
+  }
+  setBusy(true);
+  try {
+    await cancelReplacementDraftIfNeeded();
+    clearReplacementSelection();
+    currentPreview = null;
+    previewPanel.hidden = true;
+    await refreshStateWithoutBusy();
+    showStatus("已取消目录替换，原目录对和两端内容保持不变。", "");
+  } catch (err) {
+    showStatus(err.message || "取消目录替换失败，请重试。", "error");
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function pausePair (pairId) {
+  if (busy) {
+    return;
+  }
+  setBusy(true);
+  showStatus("正在暂停该目录对...", "");
+  try {
+    let result = await sendToBackground("pauseSyncPair", { pairId: pairId });
+    if (!result || !result.ok) {
+      throw new Error(result && result.message ? result.message : "暂停同步失败");
+    }
+    await refreshStateWithoutBusy();
+    showStatus("已暂停同步；配对、对应关系和两端内容均已保留。", "success");
+  } catch (err) {
+    showStatus(err.message || "暂停同步失败，请重试", "error");
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function resumePair (pairId) {
+  if (busy) {
+    return;
+  }
+  setBusy(true);
+  showStatus("正在检查两端目录并恢复同步...", "");
+  try {
+    let result = await sendToBackground("resumeSyncPair", { pairId: pairId });
+    await refreshStateWithoutBusy();
+    if (!result || !result.ok) {
+      showStatus(result && result.message ? result.message : "恢复同步失败，请重试", "error");
+    } else if (result.skipped) {
+      showStatus(result.message || "目录对仍未满足恢复条件。", "");
+    } else if (result.pair && result.pair.syncStatus === "partial") {
+      showStatus("同步已恢复，但部分条目无法同步；请查看失败项。", "");
+    } else {
+      showStatus("同步已恢复，暂停期间的编辑已补同步。", "success");
+    }
+  } catch (err) {
+    try {
+      await refreshStateWithoutBusy();
+    } catch (refreshError) {
+      showLoginOnly(false);
+    }
+    showStatus(err.message || "恢复同步失败，请重试", "error");
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function resumeReplacement (pairId) {
+  if (busy) {
+    return;
+  }
+  replacementPairId = pairId;
+  setBusy(true);
+  showStatus("正在继续完成目录替换...", "");
+  try {
+    let result = await sendToBackground("resumeSyncReplacement", { pairId: pairId });
+    if (result && result.stale && result.preview) {
+      showPreview(normalizePreview(result.preview, result.preview.mode || "KEEP_APP"));
+      showStatus("目录内容已变化，请重新确认覆盖。", "error");
+      return;
+    }
+    if (!result || !result.ok) {
+      throw new Error(result && result.message ? result.message : "继续目录替换失败");
+    }
+    clearReplacementSelection();
+    await refreshStateWithoutBusy();
+    showStatus("目录替换已完成，新的目录对已建立。", "success");
+  } catch (err) {
+    try {
+      await refreshStateWithoutBusy();
+    } catch (refreshError) {
+      showLoginOnly(false);
+    }
+    showStatus(err.message || "继续目录替换失败，请重试", "error");
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function unpairPair (pairId) {
+  if (busy) {
+    return;
+  }
+  let pair = currentPairs.concat(currentPendings).find(function (item) {
+    return item.pairId === pairId;
+  });
+  let name = pair
+    ? (pair.chromeRootTitle || pair.chromeRootId) + " ↔ " + (pair.appRootTitle || pair.appRootBookmarkId)
+    : "该目录对";
+  if (!window.confirm("解除“" + name + "”？两端书签目录和内容都会保留，后续修改不再同步。")) {
+    return;
+  }
+  setBusy(true);
+  showStatus("正在解除配对并确认服务端结果...", "");
+  try {
+    let result = await sendToBackground("unpairSyncPair", { pairId: pairId });
+    if (!result || !result.ok) {
+      throw new Error(result && result.message ? result.message : "解除配对失败");
+    }
+    if (replacementPairId === pairId) {
+      clearReplacementSelection();
+    }
+    await refreshStateWithoutBusy();
+    showStatus("已解除配对；两端目录及内容均已保留。", "success");
+  } catch (err) {
+    try {
+      await refreshStateWithoutBusy();
+    } catch (refreshError) {
+      showLoginOnly(false);
+    }
+    showStatus(err.message || "解除结果未确认，请重试解除配对", "error");
+  } finally {
+    setBusy(false);
+  }
+}
 
 function renderPairTree (container, nodes) {
   container.textContent = "";
@@ -500,11 +805,13 @@ async function startSyncPair (event) {
     showStatus("请选择完整的同步目录。", "error");
     return;
   }
+  let replacePairId = replacementPairId;
   if (mode === "MERGE") {
-    await runMergeAction("startSyncPair", { chromeRootId, appRootBookmarkId, mode }, "目录对已建立，首次同步已完成。");
+    await runMergeAction("startSyncPair", { chromeRootId, appRootBookmarkId, mode, replacePairId },
+      replacePairId ? "目录替换完成，新的目录对已建立。" : "目录对已建立，首次同步已完成。");
     return;
   }
-  await requestOverwritePreview({ chromeRootId, appRootBookmarkId, mode });
+  await requestOverwritePreview({ chromeRootId, appRootBookmarkId, mode, replacePairId });
 }
 
 function handleSetupModeChange () {
@@ -551,7 +858,8 @@ function normalizePreview (preview, mode) {
 function showPreview (preview) {
   currentPreview = preview;
   let keepApp = preview.mode === "KEEP_APP";
-  previewTitle.textContent = keepApp ? "确认覆盖 Chrome 目录" : "确认覆盖签签世界目录";
+  previewTitle.textContent = (preview.replacementPairId || replacementPairId ? "目录替换：" : "")
+    + (keepApp ? "确认覆盖 Chrome 目录" : "确认覆盖签签世界目录");
   previewDirection.textContent = keepApp ? "保留应用侧" : "保留浏览器侧";
   previewSummary.textContent = keepApp
     ? "将保留签签世界侧内容，把所选 Chrome 目录内现有内容替换为应用侧内容。"
@@ -580,6 +888,7 @@ function showPreview (preview) {
 function cancelPreview () {
   currentPreview = null;
   previewPanel.hidden = true;
+  void cancelReplacementDraftIfNeeded().catch(function () {});
   showStatus("已取消覆盖，两端原有内容保持不变。", "");
 }
 
@@ -602,8 +911,12 @@ async function confirmPreview () {
     }
     currentPreview = null;
     previewPanel.hidden = true;
+    let replaced = Boolean(replacementPairId);
+    if (replaced) {
+      clearReplacementSelection();
+    }
     await refreshStateWithoutBusy();
-    showStatus("覆盖完成，目录对已建立。", "success");
+    showStatus(replaced ? "目录替换完成，新的目录对已建立。" : "覆盖完成，目录对已建立。", "success");
   } catch (err) {
     try {
       await refreshStateWithoutBusy();
@@ -635,6 +948,10 @@ async function runMergeAction (code, data, successMessage) {
       showPreview(normalizePreview(result.preview, "KEEP_APP"));
       showStatus("Chrome 内容在确认后发生变化，已刷新预览，请重新确认。", "error");
       return;
+    }
+    let replaced = Boolean(data && data.replacePairId);
+    if (replaced) {
+      clearReplacementSelection();
     }
     await refreshStateWithoutBusy();
     showStatus(successMessage, "success");
@@ -813,6 +1130,7 @@ function setBusy (value) {
   startButton.disabled = value || !setupAvailable;
   cancelPreviewButton.disabled = value;
   confirmPreviewButton.disabled = value || !currentPreview;
+  cancelReplacementSelectionButton.disabled = value;
   pairList.querySelectorAll("button").forEach(function (button) {
     button.disabled = value || button.dataset.paused === "true";
   });

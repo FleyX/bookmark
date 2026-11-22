@@ -200,11 +200,20 @@ async function recoverInterruptedPairStatuses () {
   let all = await getAllLocalStorage();
   let updates = {};
   Object.keys(all).forEach(function (key) {
-    if (!key.startsWith(SYNC_PAIR_PREFIX)) {
+    if (!key.startsWith(SYNC_PAIR_PREFIX) && !key.startsWith(SYNC_PENDING_PREFIX)) {
       return;
     }
     let pair = all[key];
-    if (pair && pair.syncStatus === "running") {
+    if (pair && pair.unpairing) {
+      updates[key] = Object.assign({}, pair, {
+        unpairing: false,
+        unpairPending: true,
+        manualPaused: true,
+        pauseReason: "解除未确认，请重试",
+        unpairError: "上次解除配对在完成前中断",
+        updatedAt: Date.now()
+      });
+    } else if (key.startsWith(SYNC_PAIR_PREFIX) && pair && pair.syncStatus === "running") {
       updates[key] = Object.assign({}, pair, {
         syncStatus: "retryable",
         lastSyncError: pair.lastSyncError || "上次同步在完成前中断，等待自动重试",
@@ -231,7 +240,9 @@ async function recoverInterruptedPairStatuses () {
 }
 
 function isPairEligible (pair) {
-  return Boolean(pair && typeof pair === "object" && !pair.overlapPaused
+  return Boolean(pair && typeof pair === "object" && !pair.unpairing && !pair.unpairPending
+    && !pair.replacementAttempt && !pair.replacementUnpaired
+    && !pair.manualPaused && !pair.missingRootPaused && !pair.overlapPaused
     && pair.syncStatus !== "overlap");
 }
 
@@ -252,8 +263,17 @@ function shouldPairAutoRun (pair, now) {
 
 function normalizePairStatus (pair) {
   let status = pair && pair.syncStatus;
+  if (pair && pair.unpairing) {
+    return "unpairing";
+  }
+  if (pair && pair.missingRootPaused) {
+    return "missing";
+  }
   if (pair && pair.overlapPaused) {
     return "overlap";
+  }
+  if (pair && pair.manualPaused) {
+    return "paused";
   }
   if (SYNC_STATUSES.indexOf(status) >= 0) {
     return status;

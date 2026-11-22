@@ -13,6 +13,7 @@ import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncNodeBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwriteConfirmBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwriteFinalizeBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwritePreviewBody;
+import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncUnpairBody;
 import com.fanxb.bookmark.business.bookmark.entity.po.BookmarkSyncItemPo;
 import com.fanxb.bookmark.business.bookmark.entity.po.BookmarkSyncPairPo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncAcceptedOperationVo;
@@ -126,10 +127,12 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         }
         validatePairParameters(body.getPairId(), body.getProfileUuid());
         validateChromeTree(body.getChromeRootId(), body.getChromeTree());
-        OverwriteInput input = new OverwriteInput(body.getPairId(), body.getProfileUuid(), body.getChromeRootId(),
-                body.getChromeRootTitle(), body.getChromeRootParentId(), body.getAppRootBookmarkId(),
-                body.getDirection(), body.getChromeTree());
+        OverwriteInput input = new OverwriteInput(body.getPairId(), body.getReplacementPairId(),
+                body.getProfileUuid(), body.getChromeRootId(), body.getChromeRootTitle(),
+                body.getChromeRootParentId(), body.getAppRootBookmarkId(), body.getDirection(),
+                body.getChromeTree());
         List<BookmarkSyncPairPo> pairs = loadUserPairs(userId);
+        validateReplacementReference(pairs, input);
         BookmarkSyncPairPo pair = findPair(pairs, body.getPairId());
         if (pair != null) {
             validatePairBinding(pair, userId, body.getProfileUuid(), body.getChromeRootId(),
@@ -153,12 +156,14 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         }
         validatePairParameters(body.getPairId(), body.getProfileUuid());
         String operationId = normalizeRequiredOperationId(body.getOperationId());
-        OverwriteInput input = new OverwriteInput(body.getPairId(), body.getProfileUuid(), body.getChromeRootId(),
-                body.getChromeRootTitle(), body.getChromeRootParentId(), body.getAppRootBookmarkId(),
-                body.getDirection(), body.getChromeTree());
+        OverwriteInput input = new OverwriteInput(body.getPairId(), body.getReplacementPairId(),
+                body.getProfileUuid(), body.getChromeRootId(), body.getChromeRootTitle(),
+                body.getChromeRootParentId(), body.getAppRootBookmarkId(), body.getDirection(),
+                body.getChromeTree());
         validateChromeTree(body.getChromeRootId(), body.getChromeTree());
 
         List<BookmarkSyncPairPo> pairs = loadUserPairsForUpdate(userId);
+        validateReplacementReference(pairs, input);
         BookmarkSyncPairPo pair = pairDao.selectByPairId(body.getPairId());
         boolean reconfirmPendingApplication = false;
         boolean replayMismatch = false;
@@ -195,7 +200,8 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         SyncMappingContext mappings = new SyncMappingContext();
         List<BookmarkSyncNodeVo> appTree = buildProjection(snapshot, mappings, snapshot.rootPath());
         String appRevision = calculateApplicationRevision(appTree);
-        List<BookmarkSyncAffectedProfileVo> affected = affectedProfiles(input.pairId(), root, pairs, pairRoots);
+        List<BookmarkSyncAffectedProfileVo> affected = affectedProfiles(input.pairId(), input.replacementPairId(),
+                root, pairs, pairRoots);
         String fingerprint = calculateOverwriteFingerprint(userId, input, root, appRevision, affected);
         if (replayMismatch || !Objects.equals(fingerprint, body.getFingerprint())) {
             BookmarkSyncOverwritePreviewVo fresh = buildOverwritePreview(userId, input, root, snapshot, mappings,
@@ -207,6 +213,10 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         if (reconfirmPendingApplication) {
             clearOverwriteMappings(pair.getPairId());
         } else {
+            BookmarkSyncPairPo replacedPair = findPair(pairs, input.replacementPairId());
+            if (replacedPair != null && pairDao.deleteById(replacedPair.getId()) != 1) {
+                throw new CustomException("解除原同步目录对失败，请重试");
+            }
             pair = createOverwritePair(userId, input);
         }
         if (BookmarkSyncOverwriteDirection.KEEP_BROWSER.equals(body.getDirection())) {
@@ -358,6 +368,30 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         return new BookmarkSyncApplyVo(operationId, revision, tree, false);
     }
 
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void unpair(int userId, BookmarkSyncUnpairBody body) {
+        if (body == null) {
+            throw new CustomException("解除同步请求不能为空");
+        }
+        validatePairParameters(body.getPairId(), body.getProfileUuid());
+        // 与配对注册、范围校验使用同一配置文件注册表锁，避免解除过程中并发重建旧绑定。
+        loadProfilePairsForUpdate(userId, body.getProfileUuid());
+        BookmarkSyncPairPo pair = pairDao.selectByPairId(body.getPairId());
+        if (pair == null) {
+            return;
+        }
+        validatePairBinding(pair, userId, body.getProfileUuid(), body.getChromeRootId(),
+                body.getAppRootBookmarkId());
+        if (pairDao.deleteById(pair.getId()) != 1) {
+            // 并发请求已经删除同一目录对时，重放仍应成功。
+            BookmarkSyncPairPo remaining = pairDao.selectByPairId(body.getPairId());
+            if (remaining != null) {
+                throw new CustomException("解除同步目录对失败，请重试");
+            }
+        }
+    }
+
     private List<BookmarkSyncPairPo> loadUserPairs(int userId) {
         List<BookmarkSyncPairPo> pairs = pairDao.selectByUser(userId);
         return pairs == null ? new ArrayList<>() : new ArrayList<>(pairs);
@@ -406,11 +440,25 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         }
     }
 
+    private void validateReplacementReference(List<BookmarkSyncPairPo> pairs, OverwriteInput input) {
+        if (input.replacementPairId() == null) {
+            return;
+        }
+        if (Objects.equals(input.replacementPairId(), input.pairId())) {
+            throw new CustomException("新配对不能复用待替换配对 id");
+        }
+        BookmarkSyncPairPo replacement = findPair(pairs, input.replacementPairId());
+        if (replacement != null && !Objects.equals(replacement.getProfileUuid(), input.profileUuid())) {
+            throw new CustomException("待替换配对与当前 Chrome 配置文件不匹配");
+        }
+    }
+
     private void validateOverwriteRegistration(Bookmark selectedRoot, OverwriteInput input,
             List<BookmarkSyncPairPo> pairs, Map<Integer, Bookmark> roots) {
         String selectedPath = fullPath(selectedRoot);
         for (BookmarkSyncPairPo pair : pairs) {
-            if (Objects.equals(pair.getPairId(), input.pairId())) {
+            if (Objects.equals(pair.getPairId(), input.pairId())
+                    || Objects.equals(pair.getPairId(), input.replacementPairId())) {
                 continue;
             }
             if (!Objects.equals(pair.getProfileUuid(), input.profileUuid())) {
@@ -426,12 +474,13 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         }
     }
 
-    private List<BookmarkSyncAffectedProfileVo> affectedProfiles(String excludePairId, Bookmark selectedRoot,
-            List<BookmarkSyncPairPo> pairs, Map<Integer, Bookmark> roots) {
+    private List<BookmarkSyncAffectedProfileVo> affectedProfiles(String excludePairId, String replacementPairId,
+            Bookmark selectedRoot, List<BookmarkSyncPairPo> pairs, Map<Integer, Bookmark> roots) {
         String selectedPath = fullPath(selectedRoot);
         List<BookmarkSyncAffectedProfileVo> result = new ArrayList<>();
         for (BookmarkSyncPairPo pair : pairs) {
-            if (Objects.equals(pair.getPairId(), excludePairId)) {
+            if (Objects.equals(pair.getPairId(), excludePairId)
+                    || Objects.equals(pair.getPairId(), replacementPairId)) {
                 continue;
             }
             Bookmark otherRoot = roots.get(pair.getAppRootBookmarkId());
@@ -450,7 +499,8 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
             Map<Integer, Bookmark> pairRoots) {
         List<BookmarkSyncNodeVo> appTree = buildProjection(snapshot, mappings, snapshot.rootPath());
         String appRevision = calculateApplicationRevision(appTree);
-        List<BookmarkSyncAffectedProfileVo> affected = affectedProfiles(input.pairId(), root, pairs, pairRoots);
+        List<BookmarkSyncAffectedProfileVo> affected = affectedProfiles(input.pairId(), input.replacementPairId(),
+                root, pairs, pairRoots);
         OverwritePlan plan = buildOverwritePlan(input.direction(), appTree, input.chromeTree());
         String fingerprint = calculateOverwriteFingerprint(userId, input, root, appRevision, affected);
         return new BookmarkSyncOverwritePreviewVo(input.pairId(), input.direction(), fingerprint, appRevision,
@@ -608,6 +658,7 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
             updateFingerprintString(digest, "bookmark-sync-overwrite-v1");
             updateRevisionInt(digest, userId);
             updateFingerprintString(digest, input.pairId());
+            updateFingerprintString(digest, input.replacementPairId());
             updateFingerprintString(digest, input.profileUuid());
             updateFingerprintString(digest, input.chromeRootId());
             updateFingerprintString(digest, input.chromeRootTitle());
@@ -768,9 +819,9 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         return receipt;
     }
 
-    private record OverwriteInput(String pairId, String profileUuid, String chromeRootId, String chromeRootTitle,
-            String chromeRootParentId, Integer appRootBookmarkId, String direction,
-            List<BookmarkSyncNodeBody> chromeTree) {
+    private record OverwriteInput(String pairId, String replacementPairId, String profileUuid,
+            String chromeRootId, String chromeRootTitle, String chromeRootParentId,
+            Integer appRootBookmarkId, String direction, List<BookmarkSyncNodeBody> chromeTree) {
     }
 
     private record OverwritePlan(List<BookmarkSyncNodeVo> tree, int deletedCount) {

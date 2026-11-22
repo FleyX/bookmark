@@ -136,6 +136,57 @@ class BookmarkSyncOverwriteServiceImplTest {
     }
 
     @Test
+    void replacementPreviewExcludesOnlyTheChosenOldPairFromOverlapChecks() {
+        Bookmark root = folder(10, "", "应用根目录", 1);
+        BookmarkSyncPairPo oldPair = otherPair(PROFILE_ID, OTHER_PAIR_ID, 10);
+        when(pairDao.selectByUser(7)).thenReturn(List.of(oldPair));
+        when(bookmarkDao.selectByUserAndId(7, 10)).thenReturn(root);
+        when(bookmarkDao.getSubtreeByPath(7, ".10")).thenReturn(List.of());
+        BookmarkSyncOverwritePreviewBody body = previewBody("KEEP_BROWSER", List.of());
+        body.setReplacementPairId(OTHER_PAIR_ID);
+
+        BookmarkSyncOverwritePreviewVo preview = service.previewOverwrite(7, body);
+
+        assertEquals(0, preview.getAffectedProfiles().size());
+        verifyNoInteractions(itemDao, pinYinService, userApi);
+    }
+
+    @Test
+    void staleReplacementKeepsOldPairUntilFreshConfirmation() {
+        Bookmark root = folder(10, "", "应用根目录", 1);
+        BookmarkSyncPairPo oldPair = otherPair(PROFILE_ID, OTHER_PAIR_ID, 10);
+        oldPair.setId(30L);
+        when(pairDao.selectByUser(7)).thenReturn(List.of(oldPair));
+        when(bookmarkDao.selectByUserAndId(7, 10)).thenReturn(root);
+        when(bookmarkDao.getSubtreeByPath(7, ".10")).thenReturn(List.of());
+        BookmarkSyncOverwritePreviewBody preview = previewBody("KEEP_APP", List.of());
+        preview.setReplacementPairId(OTHER_PAIR_ID);
+        String fingerprint = service.previewOverwrite(7, preview).getFingerprint();
+
+        Bookmark after = bookmark(11, ".10", "预览后的书签", "https://new.example", 1);
+        when(pairDao.selectByUserForUpdate(7)).thenReturn(List.of(oldPair));
+        when(bookmarkDao.selectForUpdate(7, 10)).thenReturn(root);
+        when(bookmarkDao.getSubtreeByPathForUpdate(7, ".10")).thenReturn(List.of(after));
+        BookmarkSyncOverwriteConfirmBody confirm = confirmBody("KEEP_APP", List.of(), fingerprint);
+        confirm.setReplacementPairId(OTHER_PAIR_ID);
+
+        BookmarkSyncOverwriteConfirmVo stale = service.confirmOverwrite(7, confirm);
+
+        assertTrue(stale.isStale());
+        verify(pairDao, never()).deleteById(30L);
+        verify(pairDao, never()).insert(any(BookmarkSyncPairPo.class));
+
+        confirm.setFingerprint(stale.getPreview().getFingerprint());
+        when(pairDao.deleteById(30L)).thenReturn(1);
+        assertFalse(service.confirmOverwrite(7, confirm).isStale());
+        InOrder writes = inOrder(pairDao);
+        writes.verify(pairDao).deleteById(30L);
+        writes.verify(pairDao).insert(any(BookmarkSyncPairPo.class));
+        verify(bookmarkDao, never()).deleteUserBookmark(any(Integer.class), any());
+        verifyNoInteractions(userApi);
+    }
+
+    @Test
     void staleApplicationSnapshotReturnsFreshPreviewWithoutWrites() {
         Bookmark root = folder(10, "", "应用根目录", 1);
         Bookmark before = bookmark(11, ".10", "预览值", "https://before.example", 1);
