@@ -44,7 +44,16 @@ chrome.commands.onCommand.addListener(function (command, tab) {
       || !chrome.sidePanel || typeof chrome.sidePanel.open !== "function") {
     return;
   }
-  chrome.sidePanel.open({ windowId: tab.windowId }).catch(function () {});
+  chrome.sidePanel.open({ windowId: tab.windowId }).then(function () {
+    chrome.runtime.sendMessage({
+      code: "focusSidePanelSearch",
+      data: { windowId: tab.windowId },
+      receiver: "sidePanel"
+    }, function () {
+      // 侧栏尚未加载或没有监听者时，不影响打开操作。
+      void chrome.runtime.lastError;
+    });
+  }).catch(function () {});
 });
 
 async function openBookmarkForTab (tab) {

@@ -10,8 +10,14 @@
     <main>
       <h1>我的书签</h1>
       <p id="status" role="status">正在加载书签...</p>
+      <div id="search" hidden>
+        <label for="search-input">搜索书签</label>
+        <input id="search-input" type="search" autocomplete="off" placeholder="搜索标题、拼音、网址或目录" />
+      </div>
+      <div id="search-results" aria-live="polite" hidden></div>
       <div id="tree"></div>
     </main>
+    <script type="text/javascript" src="/side-panel/search.js"></script>
     <script type="text/javascript" src="/side-panel/index.js"></script>
   </body>
 </html>

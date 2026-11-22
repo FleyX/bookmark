@@ -1,7 +1,14 @@
 var statusElement = document.getElementById("status");
+var searchContainerElement = document.getElementById("search");
+var searchInput = document.getElementById("search-input");
+var searchResultsElement = document.getElementById("search-results");
 var treeElement = document.getElementById("tree");
 var latestRequestId = 0;
 var sidePanelWindowId = null;
+var sidePanelSearchIndex = null;
+var sidePanelFolderNameMap = new Map();
+var sidePanelSearchResults = [];
+var selectedSearchIndex = null;
 
 chrome.windows.getCurrent(function (currentWindow) {
   if (!chrome.runtime.lastError && currentWindow && Number.isInteger(currentWindow.id)) {
@@ -9,11 +16,43 @@ chrome.windows.getCurrent(function (currentWindow) {
   }
 });
 
-loadBookmarks();
+chrome.runtime.onMessage.addListener(function (data, sender) {
+  if (!data || data.receiver !== "sidePanel" || data.code !== "focusSidePanelSearch"
+      || !isTrustedBackgroundSender(sender) || !data.data
+      || data.data.windowId !== sidePanelWindowId) {
+    return;
+  }
+  focusSearchInput();
+});
 
 chrome.storage.onChanged.addListener(function (changes, areaName) {
   if (areaName === "local" && Object.prototype.hasOwnProperty.call(changes, "token")) {
     loadBookmarks();
+  }
+});
+
+searchInput.addEventListener("input", function () {
+  updateSearchResults();
+});
+
+searchInput.addEventListener("keydown", function (event) {
+  if (event.isComposing || event.keyCode === 229) {
+    return;
+  }
+  if (event.key === "ArrowDown" && sidePanelSearchResults.length > 0) {
+    event.preventDefault();
+    selectedSearchIndex = selectedSearchIndex === null ? 0
+      : selectedSearchIndex === sidePanelSearchResults.length - 1 ? null : selectedSearchIndex + 1;
+    renderSearchResults();
+  } else if (event.key === "ArrowUp" && sidePanelSearchResults.length > 0) {
+    event.preventDefault();
+    selectedSearchIndex = selectedSearchIndex === null ? sidePanelSearchResults.length - 1
+      : selectedSearchIndex === 0 ? null : selectedSearchIndex - 1;
+    renderSearchResults();
+  } else if (event.key === "Enter" && selectedSearchIndex !== null
+      && sidePanelSearchResults[selectedSearchIndex]) {
+    event.preventDefault();
+    openBookmark(sidePanelSearchResults[selectedSearchIndex].url, event.ctrlKey || event.metaKey);
   }
 });
 
@@ -26,8 +65,11 @@ document.addEventListener("keydown", function (event) {
   chrome.sidePanel.close({ windowId: sidePanelWindowId }).catch(function () {});
 });
 
+loadBookmarks();
+
 function loadBookmarks () {
   let requestId = ++latestRequestId;
+  clearSearchState();
   statusElement.hidden = false;
   statusElement.textContent = "正在加载书签...";
   treeElement.replaceChildren();
@@ -52,20 +94,102 @@ function loadBookmarks () {
       showStatus("书签读取失败，请稍后重试。");
       return;
     }
+    sidePanelSearchIndex = createSidePanelBookmarkSearchIndex(response.treeData);
+    sidePanelFolderNameMap = createSidePanelFolderNameMap(response.treeData);
+    searchContainerElement.hidden = false;
     renderTree(response.treeData);
+    updateSearchResults();
+    focusSearchInput();
   });
 }
 
+function clearSearchState () {
+  sidePanelSearchIndex = null;
+  sidePanelFolderNameMap = new Map();
+  sidePanelSearchResults = [];
+  selectedSearchIndex = null;
+  searchContainerElement.hidden = true;
+  searchResultsElement.hidden = true;
+  searchResultsElement.replaceChildren();
+  treeElement.hidden = false;
+}
+
 function showStatus (message) {
+  clearSearchState();
   statusElement.hidden = false;
   statusElement.textContent = message;
   treeElement.replaceChildren();
 }
 
+function focusSearchInput () {
+  if (sidePanelSearchIndex !== null) {
+    searchInput.focus();
+  }
+}
+
+function isTrustedBackgroundSender (sender) {
+  if (!sender || sender.id !== chrome.runtime.id || sender.tab) {
+    return false;
+  }
+  if (!sender.url) {
+    return true;
+  }
+  return sender.url === chrome.runtime.getURL("background.js");
+}
+
+function updateSearchResults () {
+  selectedSearchIndex = null;
+  if (sidePanelSearchIndex === null) {
+    return;
+  }
+  let content = searchInput.value.toLocaleLowerCase().trim();
+  if (content === "") {
+    sidePanelSearchResults = [];
+    searchResultsElement.hidden = true;
+    searchResultsElement.replaceChildren();
+    treeElement.hidden = false;
+    return;
+  }
+  sidePanelSearchResults = searchSidePanelBookmarks(sidePanelSearchIndex, content);
+  treeElement.hidden = true;
+  searchResultsElement.hidden = false;
+  renderSearchResults();
+}
+
+function renderSearchResults () {
+  if (sidePanelSearchResults.length === 0) {
+    let empty = document.createElement("p");
+    empty.className = "search-empty";
+    empty.textContent = "未找到匹配的书签。";
+    searchResultsElement.replaceChildren(empty);
+    return;
+  }
+  let list = document.createElement("ul");
+  sidePanelSearchResults.forEach(function (bookmark, index) {
+    let listItem = renderBookmark(bookmark, getBookmarkDirectory(bookmark));
+    if (index === selectedSearchIndex) {
+      listItem.className = "search-selected";
+      listItem.setAttribute("aria-selected", "true");
+    }
+    list.appendChild(listItem);
+  });
+  searchResultsElement.replaceChildren(list);
+}
+
+function getBookmarkDirectory (bookmark) {
+  let names = (bookmark.path || "")
+    .split(".")
+    .filter(function (id) { return id !== "" && sidePanelFolderNameMap.has(id); })
+    .map(function (id) { return sidePanelFolderNameMap.get(id); });
+  return names.length > 0 ? names.join(" / ") : "根目录";
+}
+
 function renderTree (treeData) {
   let rootItems = Array.isArray(treeData[""]) ? treeData[""] : [];
   if (rootItems.length === 0) {
-    showStatus("暂无书签。");
+    statusElement.hidden = false;
+    statusElement.textContent = "暂无书签。";
+    treeElement.replaceChildren();
     return;
   }
   let visited = new Set([""]);
@@ -106,7 +230,7 @@ function renderItems (treeData, parentPath, items, visited) {
   return list;
 }
 
-function renderBookmark (bookmark) {
+function renderBookmark (bookmark, directory) {
   let listItem = document.createElement("li");
   let link = document.createElement("a");
   link.textContent = typeof bookmark.name === "string" && bookmark.name ? bookmark.name : "未命名书签";
@@ -114,22 +238,28 @@ function renderBookmark (bookmark) {
     link.setAttribute("aria-disabled", "true");
     link.title = "此链接协议不支持打开";
     listItem.appendChild(link);
-    return listItem;
+  } else {
+    link.href = bookmark.url;
+    link.addEventListener("click", function (event) {
+      event.preventDefault();
+      openBookmark(bookmark.url, event.ctrlKey || event.metaKey);
+    });
+    link.addEventListener("auxclick", function (event) {
+      if (event.button !== 1) {
+        return;
+      }
+      event.preventDefault();
+      openBookmark(bookmark.url, true);
+    });
+    // Enter 和 Ctrl/⌘+Enter 沿用链接原生 click 事件，避免键盘与点击重复打开。
+    listItem.appendChild(link);
   }
-  link.href = bookmark.url;
-  link.addEventListener("click", function (event) {
-    event.preventDefault();
-    openBookmark(bookmark.url, event.ctrlKey || event.metaKey);
-  });
-  link.addEventListener("auxclick", function (event) {
-    if (event.button !== 1) {
-      return;
-    }
-    event.preventDefault();
-    openBookmark(bookmark.url, true);
-  });
-  // Enter 和 Ctrl/⌘+Enter 沿用链接原生 click 事件，避免键盘与点击重复打开。
-  listItem.appendChild(link);
+  if (directory) {
+    let directoryElement = document.createElement("span");
+    directoryElement.className = "search-directory";
+    directoryElement.textContent = directory;
+    listItem.appendChild(directoryElement);
+  }
   return listItem;
 }
 
