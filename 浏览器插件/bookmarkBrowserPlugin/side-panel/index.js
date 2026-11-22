@@ -1,4 +1,6 @@
 var statusElement = document.getElementById("status");
+var loginButton = document.getElementById("login");
+var retryButton = document.getElementById("retry");
 var searchContainerElement = document.getElementById("search");
 var searchInput = document.getElementById("search-input");
 var searchResultsElement = document.getElementById("search-results");
@@ -9,6 +11,8 @@ var sidePanelSearchIndex = null;
 var sidePanelFolderNameMap = new Map();
 var sidePanelSearchResults = [];
 var selectedSearchIndex = null;
+var sidePanelState = "loading";
+var loginOpening = false;
 
 chrome.windows.getCurrent(function (currentWindow) {
   if (!chrome.runtime.lastError && currentWindow && Number.isInteger(currentWindow.id)) {
@@ -30,6 +34,9 @@ chrome.storage.onChanged.addListener(function (changes, areaName) {
     loadBookmarks();
   }
 });
+
+loginButton.addEventListener("click", openLogin);
+retryButton.addEventListener("click", loadBookmarks);
 
 searchInput.addEventListener("input", function () {
   updateSearchResults();
@@ -69,7 +76,10 @@ loadBookmarks();
 
 function loadBookmarks () {
   let requestId = ++latestRequestId;
+  sidePanelState = "loading";
+  loginOpening = false;
   clearSearchState();
+  hideRecoveryActions();
   statusElement.hidden = false;
   statusElement.textContent = "正在加载书签...";
   treeElement.replaceChildren();
@@ -83,17 +93,18 @@ function loadBookmarks () {
       return;
     }
     if (requestFailed || !response || !response.ok) {
-      showStatus("书签读取失败，请稍后重试。");
+      showStatus("书签读取失败，请稍后重试。", "failed");
       return;
     }
     if (!response.authenticated) {
-      showStatus("当前未登录，无法显示个人书签。");
+      showStatus("当前未登录，无法显示个人书签。", "unauthenticated");
       return;
     }
     if (!response.treeData || typeof response.treeData !== "object" || Array.isArray(response.treeData)) {
-      showStatus("书签读取失败，请稍后重试。");
+      showStatus("书签读取失败，请稍后重试。", "failed");
       return;
     }
+    sidePanelState = "loaded";
     sidePanelSearchIndex = createSidePanelBookmarkSearchIndex(response.treeData);
     sidePanelFolderNameMap = createSidePanelFolderNameMap(response.treeData);
     searchContainerElement.hidden = false;
@@ -114,11 +125,51 @@ function clearSearchState () {
   treeElement.hidden = false;
 }
 
-function showStatus (message) {
+function showStatus (message, state) {
+  sidePanelState = state;
   clearSearchState();
+  hideRecoveryActions();
   statusElement.hidden = false;
   statusElement.textContent = message;
   treeElement.replaceChildren();
+  loginButton.hidden = state !== "unauthenticated";
+  retryButton.hidden = state !== "failed";
+}
+
+function hideRecoveryActions () {
+  loginButton.hidden = true;
+  loginButton.disabled = false;
+  retryButton.hidden = true;
+}
+
+function openLogin () {
+  if (loginOpening || sidePanelState !== "unauthenticated") {
+    return;
+  }
+  if (!Number.isInteger(sidePanelWindowId)) {
+    statusElement.textContent = "登录页面打开失败，请重试。";
+    return;
+  }
+  let requestId = latestRequestId;
+  loginOpening = true;
+  loginButton.disabled = true;
+  chrome.tabs.create({
+    windowId: sidePanelWindowId,
+    url: bookmarkHost + "/manage/sso/auth"
+  }).then(function () {
+    if (requestId !== latestRequestId || sidePanelState !== "unauthenticated") {
+      return;
+    }
+    loginOpening = false;
+    loginButton.disabled = false;
+  }, function () {
+    if (requestId !== latestRequestId || sidePanelState !== "unauthenticated") {
+      return;
+    }
+    loginOpening = false;
+    loginButton.disabled = false;
+    statusElement.textContent = "登录页面打开失败，请重试。";
+  });
 }
 
 function focusSearchInput () {
