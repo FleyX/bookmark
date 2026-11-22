@@ -168,14 +168,23 @@ export default {
     },
     dealSearch(content) {
       let res = [];
-      let arrs = Object.values(this.totalTreeData);
+      let terms = content.trim().split(/\s+/);
+      let arrs = Object.values(this.totalTreeData || {});
+      let folderNameMap = {};
+      arrs.forEach((list) => {
+        list.forEach((item) => {
+          if (item.type === 1) {
+            folderNameMap[item.bookmarkId] = (item.name || "").toLocaleLowerCase();
+          }
+        });
+      });
       for (let i1 = 0, length1 = arrs.length; i1 < length1; i1++) {
         for (let i2 = 0, length2 = arrs[i1].length; i2 < length2; i2++) {
           let item = arrs[i1][i2];
           if (item.type === 1) {
             continue;
           }
-          if (item.searchKey.indexOf(content) > -1) {
+          if (this.bookmarkMatches(item, terms, folderNameMap)) {
             res.push(item);
             if (res.length >= 12) {
               return res;
@@ -184,6 +193,23 @@ export default {
         }
       }
       return res;
+    },
+    bookmarkMatches(item, terms, folderNameMap) {
+      let name = (item.name || "").toLocaleLowerCase();
+      let fields = [name, (item.url || "").toLocaleLowerCase()];
+      let searchKey = item.searchKey || "";
+      let namePrefix = name + "||";
+      if (searchKey.startsWith(namePrefix)) {
+        let pinyinParts = searchKey.slice(namePrefix.length).split("||");
+        fields.push(...pinyinParts.slice(0, 2));
+      }
+      let folderNames = (item.path || "")
+        .split(".")
+        .filter((id) => id !== "")
+        .map((id) => folderNameMap[id])
+        .filter((folderName) => folderName !== undefined);
+      fields.push(...folderNames);
+      return terms.every((term) => fields.some((field) => field.indexOf(term) > -1));
     },
     //复制
     async copy(event, item) {
