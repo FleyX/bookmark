@@ -1,4 +1,4 @@
-importScripts("static/js/config.js");
+importScripts("static/js/config.js", "static/js/sync-scheduler.js");
 
 var ADD_BOOKMARK_MENU_ID = "addBookmark";
 var BOOKMARK_DRAFT_PREFIX = "bookmarkDraft:";
@@ -6,6 +6,9 @@ var SYNC_PROFILE_KEY = "syncProfileUuid";
 var SYNC_PAIR_PREFIX = "syncPair:";
 var SYNC_PENDING_PREFIX = "syncPending:";
 var UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+var REQUEST_TIMEOUT_MS = 15000;
+var APP_MAX_TITLE_CODE_POINTS = 2000;
+var APP_MAX_URL_BYTES = 65535;
 var syncTaskTail = Promise.resolve();
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -74,6 +77,10 @@ async function openBookmarkErrorWindow (marker) {
   }
 }
 
+function isPermanentChromeItemError (message) {
+  return /invalid url|invalid bookmark|invalid value|too long|not allowed/i.test(String(message || ""));
+}
+
 function isHttpPage (url) {
   try {
     let protocol = new URL(url).protocol;
@@ -120,12 +127,16 @@ async function handleSessionMessage (code, data, sender) {
     }
     await setVal("token", data);
     notifyBookmarkLoginCompleted(sender);
+    ensureSyncAlarm().then(function () {
+      scheduleAutomaticSync(0);
+    }).catch(function () {});
     return { ok: true, authenticated: true };
   } else if (code == 'getToken') {
     let token = await getVal("token");
     return { ok: true, authenticated: Boolean(token) };
   } else if (code == "clearToken") {
     await clearVal("token");
+    await clearSyncAlarm();
     return { ok: true, authenticated: false };
   }
   return { ok: false };
@@ -193,6 +204,7 @@ async function getSyncState () {
   let scopeState = { pairs: await getSyncPairs(session.userId, profileUuid), pendings: await getPendingSyncPairs(session.userId, profileUuid) };
   if (bookmarksPermission) {
     scopeState = await refreshScopeStates(session.userId, profileUuid, appDirectories);
+    await ensureSyncAlarm();
   }
   let pairs = scopeState.pairs.map(sanitizePair);
   let pendings = scopeState.pendings.map(sanitizePending);
@@ -294,34 +306,138 @@ async function syncNow (data) {
     throw new Error("请先授权访问 Chrome 书签");
   }
   let pairId = data && typeof data.pairId === "string" ? data.pairId : "";
-  let pair = await getSyncPair(session.userId, pairId);
-  let currentProfileUuid = await getOrCreateProfileUuid();
-  if (!pair || pair.profileUuid !== currentProfileUuid) {
-    throw new Error("尚未建立可同步的目录对");
+  if (pairId) {
+    let pair = await getSyncPair(session.userId, pairId);
+    let currentProfileUuid = await getOrCreateProfileUuid();
+    if (!pair || pair.profileUuid !== currentProfileUuid) {
+      throw new Error("尚未建立可同步的目录对");
+    }
+    return syncOnePair(session, pair, true);
   }
-  pair = await refreshPairScope(session, pair, true);
-  if (pair.overlapPaused) {
-    throw new Error(pair.overlapReason || "同步目录范围重叠，请先移开重叠目录");
+  return syncEligiblePairs(true, "manual");
+}
+
+async function syncEligiblePairs (manual, reason) {
+  let session = await getSessionAccount();
+  if (!session) {
+    return {
+      ok: false,
+      authenticated: false,
+      message: "请先登录签签世界",
+      results: []
+    };
   }
+  if (!await hasBookmarksPermission()) {
+    return {
+      ok: false,
+      authenticated: true,
+      bookmarksPermission: false,
+      message: "请先授权访问 Chrome 书签",
+      results: []
+    };
+  }
+
+  let profileUuid = await getOrCreateProfileUuid();
+  let pairs = await getSyncPairs(session.userId, profileUuid);
+  let results = [];
+  let now = Date.now();
+  for (let pair of pairs) {
+    if (!isPairEligible(pair)) {
+      results.push({ ok: true, skipped: true, status: "overlap", pair: sanitizePair(pair) });
+      continue;
+    }
+    if (!manual && !shouldPairAutoRun(pair, now)) {
+      results.push({ ok: true, skipped: true, status: pair.syncStatus, pair: sanitizePair(pair) });
+      continue;
+    }
+    results.push(await syncOnePair(session, pair, manual));
+  }
+
+  await ensureSyncAlarm();
+  let failed = results.filter(function (result) {
+    return !result || (!result.ok && !result.skipped);
+  });
+  let partial = results.filter(function (result) {
+    return result && result.pair && result.pair.syncStatus === "partial";
+  });
+  let completed = results.filter(function (result) {
+    return result && result.ok && !result.skipped;
+  });
+  let message;
+  if (failed.length > 0) {
+    message = "已尝试 " + results.length + " 对目录，其中 " + failed.length + " 对同步失败";
+  } else if (partial.length > 0) {
+    message = "已处理 " + completed.length + " 对目录，其中 " + partial.length + " 对存在未同步条目";
+  } else {
+    message = "已完成 " + completed.length + " 对目录同步";
+  }
+  return {
+    ok: failed.length === 0,
+    reason: reason,
+    results: results,
+    failedCount: failed.length,
+    partialCount: partial.length,
+    message: message
+  };
+}
+
+async function syncOnePair (session, pair, manual) {
   try {
+    pair = await refreshPairScope(session, pair, true);
+    if (!isPairEligible(pair)) {
+      pair.syncStatus = "overlap";
+      pair.updatedAt = Date.now();
+      await persistPairStatus(session, pair);
+      return {
+        ok: false,
+        skipped: true,
+        status: "overlap",
+        message: pair.overlapReason || "同步目录范围重叠，请先移开重叠目录",
+        pair: sanitizePair(pair)
+      };
+    }
+    pair = normalizePairSyncData(pair);
+    let retryItems = manual && Array.isArray(pair.failedItems) && pair.failedItems.length > 0;
+    if (!retryItems && await isPairAlreadySynchronized(session, pair)) {
+      await markPairNoOpComplete(session, pair);
+      return { ok: true, pair: sanitizePair(pair) };
+    }
+
+    await markPairRunning(session, pair);
     for (let round = 0; round < 4; round++) {
       pair = normalizePairSyncData(pair);
       let result = await syncPairRound(session, pair);
+      pair = result.pair;
       if (result.completed) {
         return {
           ok: true,
-          pair: sanitizePair(result.pair)
+          partial: pair.syncStatus === "partial",
+          pair: sanitizePair(pair)
         };
       }
-      pair = result.pair;
     }
     throw new Error("两端在同步期间持续修改，请停止编辑后重试");
   } catch (err) {
-    pair.lastSyncError = err && err.message ? err.message : "同步失败，请重试";
-    pair.updatedAt = Date.now();
-    await setVal(pairKey(session.userId, pair.pairId), pair);
-    throw err;
+    await markPairFailure(session, pair, err);
+    return {
+      ok: false,
+      message: safeErrorText(err),
+      pair: sanitizePair(pair)
+    };
   }
+}
+
+async function isPairAlreadySynchronized (session, pair) {
+  if (pair.operation || typeof pair.revision !== "string" || !Array.isArray(pair.chromeBaseline)) {
+    return false;
+  }
+  let appState = await readAppSyncState(session, pair, null);
+  let chromeRoot = await getChromeDirectory(pair.chromeRootId);
+  if (!chromeRoot) {
+    throw new Error("Chrome 同步目录已不存在");
+  }
+  return appState.revision === pair.revision
+    && sameChromeSubtrees(pair.chromeBaseline, chromeRoot.children || []);
 }
 
 async function syncPairRound (session, pair) {
@@ -372,6 +488,7 @@ async function acceptStableAppPlan (session, pair, chromeRoot) {
       operation = createSyncOperation(appState.revision, desiredTree, appBaseline, chromeBaseline,
         chromeBaselineCompatibility, chromeRoot);
       operation.pendingAppDeletions = pendingDeletions;
+      applyFailureIsolation(operation, appState.tree, chromeRoot, mapping);
       pair.operation = operation;
     } else if (accepted) {
       rememberAcceptedOperation(operation, accepted);
@@ -423,6 +540,7 @@ async function acceptStableAppPlan (session, pair, chromeRoot) {
     operation = createSyncOperation(latestState.revision, desiredTree, latestAccepted.tree,
       acceptedChromeBaseline, false, liveRoot);
     operation.pendingAppDeletions = pendingDeletions;
+    applyFailureIsolation(operation, latestState.tree, liveRoot, mapping);
     pair.items = mapping.appToChrome;
     pair.operation = operation;
   }
@@ -467,6 +585,7 @@ async function replanFromFreshChrome (session, pair, state, accepted, chromeRoot
   let replacement = createSyncOperation(state.revision, desiredTree, appBaseline,
     checkpoint.children || [], false, chromeRoot);
   replacement.pendingAppDeletions = pendingDeletions;
+  applyFailureIsolation(replacement, state.tree, chromeRoot, mapping);
   pair.items = mapping.appToChrome;
   pair.operation = replacement;
   pair.lastSyncError = null;
@@ -504,12 +623,229 @@ function createSyncOperation (inputRevision, desiredTree, appBaseline, chromeBas
     acceptedRevision: null,
     acceptedTree: null,
     chromeApplySnapshot: null,
+    failedItems: [],
+    failedAppIds: [],
+    failedChromeIds: [],
+    protectedChromeIds: [],
     finalizeOperationId: null,
     finalizeInputRevision: null,
     finalizeTree: null,
     finalizeCopyAssociations: null,
     startedAt: Date.now()
   };
+}
+
+function isolateUnrepresentableLeaves (desiredTree, appCurrentTree, chromeRoot, mapping) {
+  let appCurrent = flattenAppTree(appCurrentTree, mapping);
+  let chromeCurrent = flattenChromeTree(chromeRoot.children || [], mapping);
+  let chromeIndex = indexChromeSubtree(chromeRoot);
+  let failures = [];
+  let failedAppIds = new Set();
+  let failedChromeIds = new Set();
+  let protectedChromeIds = new Set();
+  let frozenAppLeaves = [];
+  let outputByAppId = new Map();
+
+  function protectChromeSubtree (chromeId) {
+    let node = chromeIndex.nodes.get(String(chromeId));
+    if (!node) {
+      protectedChromeIds.add(String(chromeId));
+      return;
+    }
+    protectedChromeIds.add(String(node.id));
+    (Array.isArray(node.children) ? node.children : []).forEach(function (child) {
+      protectChromeSubtree(child.id);
+    });
+  }
+
+  function addFailure (side, key, appNode, chromeNode, reason, code) {
+    let appId = appNode && Number.isInteger(appNode.appId) ? appNode.appId : null;
+    let chromeId = chromeNode && chromeNode.chromeId ? String(chromeNode.chromeId) : null;
+    let source = side === "app" ? appNode : chromeNode;
+    let title = source ? source.title : "未命名条目";
+    let url = source ? source.url : null;
+    let fingerprint = fingerprintFailedItem(side, appId, chromeId, title, url);
+    failures.push(sanitizeFailedItems([{
+      id: side + ":" + key,
+      side: side,
+      appId: appId,
+      chromeId: chromeId,
+      title: title,
+      reason: reason,
+      code: code,
+      fingerprint: fingerprint
+    }])[0]);
+    if (appId != null) {
+      failedAppIds.add(String(appId));
+    }
+    if (chromeId) {
+      failedChromeIds.add(chromeId);
+      protectedChromeIds.add(chromeId);
+    }
+  }
+
+  function visit (nodes) {
+    let result = [];
+    (Array.isArray(nodes) ? nodes : []).forEach(function (node) {
+      let appId = Number.isInteger(node.appId) ? node.appId : null;
+      let chromeId = node.chromeId ? String(node.chromeId) : (appId != null ? mapping.appToChrome[String(appId)] : null);
+      let mappedAppId = chromeId ? mapping.chromeToApp[chromeId] : null;
+      let key = chromeId && mappedAppId ? "m:" + chromeId : chromeId ? "c:" + chromeId
+        : appId != null ? "a:" + appId : "";
+      let appNode = appCurrent[key] || null;
+      let chromeNode = chromeCurrent[key] || null;
+      let titleTooLong = typeof node.title === "string"
+        && countCodePoints(node.title) > APP_MAX_TITLE_CODE_POINTS;
+      let urlTooLarge = typeof node.url === "string" && utf8ByteLength(node.url) > APP_MAX_URL_BYTES;
+      let chromeBadValue = titleTooLong || urlTooLarge;
+
+      if (chromeNode && chromeBadValue && !appNode) {
+        addFailure("chrome", key || ("c:" + chromeNode.chromeId), null, chromeNode,
+          titleTooLong ? "书签标题超过签签世界 2000 字符限制" : "书签网址超过签签世界存储限制",
+          titleTooLong ? "app_title_too_long" : "app_url_too_large");
+        protectChromeSubtree(chromeNode.chromeId);
+        return;
+      }
+
+      let output = Object.assign({}, node);
+      if (chromeNode && chromeBadValue && appNode) {
+        output.title = appNode.title;
+        if (appNode.url == null) {
+          delete output.url;
+          output.children = visit(Array.isArray(node.children) ? node.children : []);
+        } else {
+          output.url = appNode.url;
+          delete output.children;
+          frozenAppLeaves.push({ node: appNode, output, parent: result });
+        }
+        addFailure("chrome", key, appNode, chromeNode,
+          titleTooLong ? "书签标题超过签签世界 2000 字符限制" : "书签网址超过签签世界存储限制",
+          titleTooLong ? "app_title_too_long" : "app_url_too_large");
+        protectChromeSubtree(chromeNode.chromeId);
+      } else if (Array.isArray(output.children)) {
+        output.children = visit(output.children);
+      }
+
+      let appUrl = output.url;
+      if (appNode && !failedAppIds.has(String(appId)) && typeof appUrl === "string"
+          && !isChromeRepresentableUrl(appUrl)) {
+        addFailure("app", key, appNode, chromeNode,
+          'Chrome 无法保存该书签网址“' + shortenText(appUrl, 80) + '”',
+          "chrome_url_invalid");
+        output.title = appNode.title;
+        output.url = appNode.url;
+        frozenAppLeaves.push({ node: appNode, output, parent: result });
+      }
+      if (appId != null) {
+        outputByAppId.set(appId, output);
+      }
+      result.push(output);
+    });
+    return result;
+  }
+
+  let tree = visit(desiredTree);
+  frozenAppLeaves.forEach(function (leaf) {
+    let appParent = appCurrent[leaf.node.parentKey];
+    let outputParent = appParent ? outputByAppId.get(appParent.appId) : null;
+    let siblings = appParent ? outputParent && outputParent.children : tree;
+    if (!Array.isArray(siblings)) {
+      throw new Error("无法保留失败书签的原目录，请处理目录冲突后重试");
+    }
+    if (siblings !== leaf.parent) {
+      leaf.parent.splice(leaf.parent.indexOf(leaf.output), 1);
+      siblings.splice(leaf.node.order, 0, leaf.output);
+    }
+  });
+  return {
+    tree: tree,
+    failures: sanitizeFailedItems(failures),
+    failedAppIds: Array.from(failedAppIds),
+    failedChromeIds: Array.from(failedChromeIds),
+    protectedChromeIds: Array.from(protectedChromeIds)
+  };
+}
+
+function applyFailureIsolation (operation, appCurrentTree, chromeRoot, mapping) {
+  let isolation = isolateUnrepresentableLeaves(operation.desiredTree, appCurrentTree,
+    chromeRoot, mapping);
+  operation.desiredTree = isolation.tree;
+  operation.failedItems = isolation.failures;
+  operation.failedAppIds = isolation.failedAppIds;
+  operation.failedChromeIds = isolation.failedChromeIds;
+  operation.protectedChromeIds = isolation.protectedChromeIds;
+  return operation;
+}
+
+function addOperationItemFailure (operation, pair, node, side, reason, code) {
+  let appId = node && Number.isInteger(node.appId) ? node.appId : null;
+  let chromeId = node && node.chromeId ? String(node.chromeId) : null;
+  let key = chromeId ? "m:" + chromeId : appId != null ? "a:" + appId : "item";
+  let item = sanitizeFailedItems([{
+    id: side + ":" + key,
+    side: side,
+    appId: appId,
+    chromeId: chromeId,
+    title: node && node.title || "未命名条目",
+    reason: reason,
+    code: code,
+    fingerprint: fingerprintFailedItem(side, appId, chromeId,
+      node && node.title, node && node.url)
+  }])[0];
+  let failures = Array.isArray(operation.failedItems) ? operation.failedItems.slice() : [];
+  failures = failures.filter(function (failure) {
+    return failure.id !== item.id && failure.fingerprint !== item.fingerprint;
+  });
+  failures.push(item);
+  operation.failedItems = sanitizeFailedItems(failures);
+  operation.failedAppIds = uniqueStrings((operation.failedAppIds || []).concat(appId == null ? [] : [String(appId)]));
+  operation.failedChromeIds = uniqueStrings((operation.failedChromeIds || []).concat(chromeId == null ? [] : [chromeId]));
+  operation.protectedChromeIds = uniqueStrings((operation.protectedChromeIds || []).concat(chromeId == null ? [] : [chromeId]));
+}
+
+function operationFailureSets (operation) {
+  return {
+    appIds: new Set((operation && operation.failedAppIds || []).map(String)),
+    chromeIds: new Set((operation && operation.failedChromeIds || []).map(String)),
+    protectedChromeIds: new Set((operation && operation.protectedChromeIds || []).map(String))
+  };
+}
+
+function uniqueStrings (values) {
+  return Array.from(new Set((values || []).map(String)));
+}
+
+function fingerprintFailedItem (side, appId, chromeId, title, url) {
+  let text = [side, appId == null ? "" : appId, chromeId || "", title || "", url || ""].join("\u0000");
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index++) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return side + ":" + (appId == null ? "" : appId) + ":" + (chromeId || "") + ":"
+    + (hash >>> 0).toString(16);
+}
+
+function countCodePoints (value) {
+  return Array.from(String(value || "")).length;
+}
+
+function utf8ByteLength (value) {
+  return new TextEncoder().encode(String(value || "")).length;
+}
+
+function isChromeRepresentableUrl (value) {
+  if (typeof value !== "string" || value.trim() === "") {
+    return false;
+  }
+  try {
+    let parsed = new URL(value);
+    return /^[a-z][a-z0-9+.-]*:$/i.test(parsed.protocol)
+      && parsed.protocol.toLowerCase() !== "javascript:"
+      && parsed.protocol.toLowerCase() !== "data:";
+  } catch (err) {
+    return false;
+  }
 }
 
 function chromeInputSnapshotChildren (operation) {
@@ -814,6 +1150,7 @@ async function applyChromePlan (session, pair, operation) {
     throw new Error("Chrome 同步目录已不存在");
   }
   let checkpoint = requireChromeCheckpoint(operation);
+  let failureSets = operationFailureSets(operation);
   if (!sameChromeSubtrees(checkpoint.children || [], chromeRoot.children || [])) {
     throw new Error("Chrome 书签在同步写入前发生变化，已保留两端内容，请重试");
   }
@@ -823,8 +1160,9 @@ async function applyChromePlan (session, pair, operation) {
   await reconcileChromeByServerResult(session, pair, desiredTree, pair.chromeRootId,
     chromeRoot, responseMapping, operation);
   await assertActiveSession(session);
+  failureSets = operationFailureSets(operation);
 
-  let movedRoot = await waitForChromeTree(pair.chromeRootId, desiredTree);
+  let movedRoot = await waitForChromeTree(pair.chromeRootId, desiredTree, failureSets.appIds);
   if (!movedRoot) {
     throw new Error("Chrome 同步目录已不存在");
   }
@@ -837,8 +1175,9 @@ async function applyChromePlan (session, pair, operation) {
   await orderChromeByDesiredTree(session, pair, operation, desiredTree, pair.chromeRootId);
   await assertActiveSession(session);
 
-  let finalChrome = await waitForChromeTree(pair.chromeRootId, desiredTree);
-  if (!finalChrome || !sameChromeTreeWithAppTree(finalChrome.children || [], desiredTree)) {
+  failureSets = operationFailureSets(operation);
+  let finalChrome = await waitForChromeTree(pair.chromeRootId, desiredTree, failureSets.appIds);
+  if (!finalChrome || !verifyChromeProjection(finalChrome, desiredTree, operation)) {
     throw new Error("Chrome 书签未达到同步结果，请重试");
   }
   let finalCheckpoint = requireChromeCheckpoint(operation);
@@ -846,7 +1185,9 @@ async function applyChromePlan (session, pair, operation) {
     throw new Error("Chrome 书签在同步写入后发生变化，已保留两端内容，请重试");
   }
   seedCopyAssociations(pair, finalChrome, responseMapping);
-  let associations = buildCopyAssociationBodies(pair, finalChrome);
+  let associations = buildCopyAssociationBodies(pair, finalChrome).filter(function (item) {
+    return !failureSets.appIds.has(String(item.appBookmarkId));
+  });
   operation.phase = "finalize";
   operation.finalizeOperationId = operation.finalizeOperationId || crypto.randomUUID();
   operation.finalizeInputRevision = operation.acceptedRevision;
@@ -883,8 +1224,9 @@ async function finalizeChromePlan (session, pair, finalChrome) {
   if (!latestAccepted) {
     throw new Error("同步操作状态已变化，请重新同步");
   }
-  let finalRoot = await waitForChromeTree(pair.chromeRootId, latestAccepted.tree);
-  if (!finalRoot || !sameChromeTreeWithAppTree(finalRoot.children || [], latestAccepted.tree)) {
+  let failureSets = operationFailureSets(operation);
+  let finalRoot = await waitForChromeTree(pair.chromeRootId, latestAccepted.tree, failureSets.appIds);
+  if (!finalRoot || !verifyChromeProjection(finalRoot, latestAccepted.tree, operation)) {
     return replanAfterFinalizeStale(session, pair, latestState, latestAccepted);
   }
   if (latestState.revision !== latestAccepted.revision) {
@@ -902,6 +1244,8 @@ async function finalizeChromePlan (session, pair, finalChrome) {
     return { completed: false, pair };
   }
 
+  let now = Date.now();
+  let failures = sanitizeFailedItems(operation.failedItems);
   let completed = Object.assign({}, pair, {
     appBaseline: cloneJson(latestAccepted.tree),
     chromeBaseline: cloneJson(requireChromeCheckpoint(operation).children || []),
@@ -911,11 +1255,21 @@ async function finalizeChromePlan (session, pair, finalChrome) {
     items: itemsFromAppTree(latestAccepted.tree),
     copyAssociations: {},
     operation: null,
+    failedItems: failures,
+    failedAppIds: [],
+    failedChromeIds: [],
+    protectedChromeIds: [],
+    syncStatus: failures.length > 0 ? "partial" : "ready",
     lastSyncError: null,
-    lastSyncedAt: Date.now(),
-    updatedAt: Date.now()
+    lastSyncAttemptAt: now,
+    lastSyncedAt: failures.length > 0 ? (pair.lastSyncedAt || null) : now,
+    nextRetryAt: null,
+    autoRetry: false,
+    retryCount: 0,
+    updatedAt: now
   });
   await setVal(pairKey(session.userId, completed.pairId), completed);
+  notifySyncStateChanged(completed.pairId);
   return { completed: true, pair: completed };
 }
 
@@ -982,6 +1336,9 @@ async function applyAppSyncState (session, pair, operation, copyAssociations) {
   }
   if (response.code !== 1 || !response.data || typeof response.data.revision !== "string"
       || !Array.isArray(response.data.tree)) {
+    if (response.message === "应用书签已在其他位置更新，请重新同步") {
+      throw createRetryableSyncError(response.message, "stale_revision");
+    }
     throw new Error(response.message || "应用同步写入失败，请重试");
   }
   return response.data;
@@ -999,6 +1356,17 @@ function normalizePairSyncData (pair) {
   }
   if (!Object.prototype.hasOwnProperty.call(pair, "inFlight")) {
     pair.inFlight = null;
+  }
+  pair.failedItems = sanitizeFailedItems(pair.failedItems);
+  pair.syncStatus = normalizePairStatus(pair);
+  if (!Array.isArray(pair.failedAppIds)) {
+    pair.failedAppIds = [];
+  }
+  if (!Array.isArray(pair.failedChromeIds)) {
+    pair.failedChromeIds = [];
+  }
+  if (!Array.isArray(pair.protectedChromeIds)) {
+    pair.protectedChromeIds = [];
   }
   if (!Array.isArray(pair.appBaseline)) {
     pair.appBaseline = hydrateAppTreeWithItems(pair.tree, pair.items);
@@ -1040,6 +1408,10 @@ function normalizePairSyncData (pair) {
       if (!Object.prototype.hasOwnProperty.call(pair.operation, "chromeWriteIntent")) {
         pair.operation.chromeWriteIntent = null;
       }
+      pair.operation.failedItems = sanitizeFailedItems(pair.operation.failedItems);
+      pair.operation.failedAppIds = Array.isArray(pair.operation.failedAppIds) ? pair.operation.failedAppIds : [];
+      pair.operation.failedChromeIds = Array.isArray(pair.operation.failedChromeIds) ? pair.operation.failedChromeIds : [];
+      pair.operation.protectedChromeIds = Array.isArray(pair.operation.protectedChromeIds) ? pair.operation.protectedChromeIds : [];
       if (!Array.isArray(pair.operation.desiredTree) && !Array.isArray(pair.operation.acceptedTree)) {
         pair.operation = null;
       } else if (pair.operation.finalizeOperationId
@@ -1511,11 +1883,17 @@ function normalizedBrowserUrl (url) {
 async function reconcileChromeByServerResult (session, pair, nodes, parentId, chromeRoot, mapping, operation) {
   // 保留输入快照不变，后续删除阶段只允许删除快照内明确存在且已不在计划中的条目。
   let index = indexChromeSubtree(cloneJson(chromeRoot));
+  let failureSets = operationFailureSets(operation);
 
   async function visit (desiredNodes, currentParentId) {
     for (let node of desiredNodes) {
       await assertActiveSession(session);
-      let chromeId = node.chromeId ? String(node.chromeId) : null;
+      let chromeId = node.chromeId ? String(node.chromeId) : (node.appId != null ? mapping.appToChrome[String(node.appId)] : null);
+      if ((node.appId != null && failureSets.appIds.has(String(node.appId)))
+          || (chromeId && failureSets.chromeIds.has(String(chromeId)))) {
+        // 单项不可表示时保留原记录和已有对应关系，不尝试创建或覆盖。
+        continue;
+      }
       if (!chromeId && node.appId != null) {
         chromeId = mapping.appToChrome[String(node.appId)] || null;
       }
@@ -1533,7 +1911,23 @@ async function reconcileChromeByServerResult (session, pair, nodes, parentId, ch
         if (!parentNode || typeof parentNode.url === "string") {
           throw new Error("Chrome 目标目录已移动或不存在，请重试");
         }
-        chromeId = String(await createChromeCopyWithIntent(session, pair, currentParentId, node, operation));
+        try {
+          chromeId = String(await createChromeCopyWithIntent(session, pair, currentParentId, node, operation));
+        } catch (err) {
+          if (!err || !err.permanentItemFailure) {
+            throw err;
+          }
+          let recoveredId = await recoverPermanentChromeCreateFailure(session, pair, operation, node, err);
+          if (!recoveredId) {
+            addOperationItemFailure(operation, pair, node, "app",
+              'Chrome 无法创建该书签：' + safeErrorText(err), "chrome_create_rejected");
+            pair.operation = operation;
+            pair.updatedAt = Date.now();
+            await setVal(pairKey(session.userId, pair.pairId), pair);
+            continue;
+          }
+          chromeId = recoveredId;
+        }
         node.chromeId = chromeId;
         addMapping(mapping, node.appId, chromeId);
         let createdNode = { id: chromeId, parentId: String(currentParentId), title: node.title };
@@ -1558,35 +1952,58 @@ async function reconcileChromeByServerResult (session, pair, nodes, parentId, ch
 }
 
 async function moveChromeByDesiredTree (session, pair, operation, nodes, rootId, chromeRoot, mapping) {
+  let failureSets = operationFailureSets(operation);
   function visit (desiredNodes, parentId) {
     return desiredNodes.reduce(function (promise, node) {
       return promise.then(async function () {
         let chromeId = node.chromeId ? String(node.chromeId) : mapping.appToChrome[String(node.appId)];
+        let failed = (node.appId != null && failureSets.appIds.has(String(node.appId)))
+          || (chromeId && failureSets.chromeIds.has(String(chromeId)));
         let currentNode = chromeId ? await getChromeNodeStable(chromeId) : null;
-        if (!currentNode) {
+        if (!currentNode && !failed && !node.appId) {
           throw new Error("期望同步的 Chrome 条目已不在所选目录内，请重试");
         }
-        await assertChromeParentChain(currentNode.parentId, rootId);
-        if (currentNode.title !== node.title
-            || (typeof node.url === "string" && !sameBrowserUrl(currentNode.url, node.url))) {
-          let intent = {
-            kind: "update",
-            chromeId: String(chromeId),
-            title: node.title,
-            url: typeof node.url === "string" ? node.url : null
-          };
-          await beginChromeWrite(session, pair, operation, intent);
-          await updateChromeNode(chromeId, node);
-          await finishChromeWrite(session, pair, operation, intent);
+        if (!failed && !currentNode) {
+          throw new Error("期望同步的 Chrome 条目已不在所选目录内，请重试");
         }
-        if (String(currentNode.parentId) !== String(parentId)) {
-          await assertChromeParentChain(parentId, rootId);
-          let intent = { kind: "move", chromeId: String(chromeId), parentId: String(parentId), index: null };
-          await beginChromeWrite(session, pair, operation, intent);
-          await moveChromeNode(chromeId, parentId);
-          await finishChromeWrite(session, pair, operation, intent);
+        if (!failed) {
+          await assertChromeParentChain(currentNode.parentId, rootId);
+          if (currentNode.title !== node.title
+              || (typeof node.url === "string" && !sameBrowserUrl(currentNode.url, node.url))) {
+            let intent = {
+              kind: "update",
+              chromeId: String(chromeId),
+              title: node.title,
+              url: typeof node.url === "string" ? node.url : null
+            };
+            await beginChromeWrite(session, pair, operation, intent);
+            try {
+              await updateChromeNode(chromeId, node);
+              await finishChromeWrite(session, pair, operation, intent);
+            } catch (err) {
+              if (!err || !err.permanentItemFailure) {
+                throw err;
+              }
+              let applied = await settleFailedChromeIntent(session, pair, operation, intent);
+              if (!applied) {
+                addOperationItemFailure(operation, pair, node, "app",
+                  'Chrome 无法更新该书签：' + safeErrorText(err), "chrome_update_rejected");
+                pair.operation = operation;
+                pair.updatedAt = Date.now();
+                await setVal(pairKey(session.userId, pair.pairId), pair);
+                failed = true;
+              }
+            }
+          }
+          if (!failed && String(currentNode.parentId) !== String(parentId)) {
+            await assertChromeParentChain(parentId, rootId);
+            let intent = { kind: "move", chromeId: String(chromeId), parentId: String(parentId), index: null };
+            await beginChromeWrite(session, pair, operation, intent);
+            await moveChromeNode(chromeId, parentId);
+            await finishChromeWrite(session, pair, operation, intent);
+          }
         }
-        if (Array.isArray(node.children) && node.children.length > 0) {
+        if (chromeId && Array.isArray(node.children) && node.children.length > 0) {
           await visit(node.children, chromeId);
         }
       });
@@ -1595,8 +2012,29 @@ async function moveChromeByDesiredTree (session, pair, operation, nodes, rootId,
   await visit(nodes, rootId);
 }
 
+async function settleFailedChromeIntent (session, pair, operation, intent) {
+  let liveRoot = await getChromeDirectory(pair.chromeRootId);
+  if (!liveRoot) {
+    throw new Error("Chrome 同步目录已不存在");
+  }
+  let checkpoint = requireChromeCheckpoint(operation);
+  let applied = chromeIntentWasApplied(intent, checkpoint, liveRoot, pair);
+  if (applied === null) {
+    throw new Error("Chrome 书签在中断写入后状态不明确，已保留两端内容，请重试");
+  }
+  if (applied) {
+    operation.chromeCheckpoint = expectedChromeAfterIntent(checkpoint, intent, pair);
+  }
+  operation.chromeWriteIntent = null;
+  pair.operation = operation;
+  pair.updatedAt = Date.now();
+  await setVal(pairKey(session.userId, pair.pairId), pair);
+  return applied;
+}
+
 async function removeObsoleteChromeNodes (session, pair, operation, desiredNodes, rootId) {
   let desiredIds = new Set();
+  let failureSets = operationFailureSets(operation);
   function collectDesired (nodes) {
     (Array.isArray(nodes) ? nodes : []).forEach(function (node) {
       if (node.chromeId) {
@@ -1627,7 +2065,8 @@ async function removeObsoleteChromeNodes (session, pair, operation, desiredNodes
   let candidates = [];
   liveIndex.nodes.forEach(function (node, id) {
     id = String(id);
-    if (id === String(rootId) || desiredIds.has(id)) {
+    if (id === String(rootId) || desiredIds.has(id)
+        || failureSets.chromeIds.has(id) || failureSets.protectedChromeIds.has(id)) {
       return;
     }
     let snapshotNode = snapshotIndex.nodes.get(id);
@@ -1676,32 +2115,34 @@ async function removeObsoleteChromeNodes (session, pair, operation, desiredNodes
 }
 
 async function orderChromeByDesiredTree (session, pair, operation, desiredNodes, rootId) {
+  let failureSets = operationFailureSets(operation);
   async function applyOrder (nodes, parentId) {
-    let desiredIds = nodes.map(function (node) { return String(node.chromeId); });
-    for (let attempt = 0; attempt < 8; attempt++) {
-      let children = await getChromeChildren(parentId);
-      let currentIds = children.map(function (node) { return String(node.id); });
-      if (currentIds.join("\u0000") === desiredIds.join("\u0000")) {
-        break;
-      }
-      for (let i = 0; i < desiredIds.length; i++) {
-        let currentIndex = currentIds.indexOf(desiredIds[i]);
-        if (currentIndex !== i) {
-          let intent = { kind: "move", chromeId: desiredIds[i], parentId: String(parentId), index: i };
-          await beginChromeWrite(session, pair, operation, intent);
-          await moveChromeNode(desiredIds[i], parentId, i);
-          await finishChromeWrite(session, pair, operation, intent);
-          currentIds = (await getChromeChildren(parentId)).map(function (node) {
-            return String(node.id);
-          });
-        }
+    let eligible = nodes.filter(function (node) {
+      return !failureSets.appIds.has(String(node.appId))
+        && !failureSets.chromeIds.has(String(node.chromeId));
+    });
+    let desiredIds = eligible.map(function (node) { return String(node.chromeId); });
+    let currentIds = (await getChromeChildren(parentId)).map(function (node) { return String(node.id); });
+    function eligibleIds () {
+      return currentIds.filter(function (id) { return !failureSets.protectedChromeIds.has(id); });
+    }
+    let currentEligible = eligibleIds();
+    for (let i = 0; i < desiredIds.length; i++) {
+      let currentId = currentEligible[i];
+      if (currentId && currentId !== desiredIds[i]) {
+        let index = currentIds.indexOf(currentId);
+        let intent = { kind: "move", chromeId: desiredIds[i], parentId: String(parentId), index };
+        await beginChromeWrite(session, pair, operation, intent);
+        await moveChromeNode(desiredIds[i], parentId, index);
+        await finishChromeWrite(session, pair, operation, intent);
+        currentIds = (await getChromeChildren(parentId)).map(function (node) { return String(node.id); });
+        currentEligible = eligibleIds();
       }
     }
-    let finalIds = (await getChromeChildren(parentId)).map(function (node) { return String(node.id); });
-    if (finalIds.join("\u0000") !== desiredIds.join("\u0000")) {
+    if (currentEligible.join("\u0000") !== desiredIds.join("\u0000")) {
       throw new Error("Chrome 书签排序未达到同步结果，请重试");
     }
-    for (let node of nodes) {
+    for (let node of eligible) {
       if (Array.isArray(node.children) && node.children.length > 0) {
         await applyOrder(node.children, String(node.chromeId));
       }
@@ -1710,23 +2151,72 @@ async function orderChromeByDesiredTree (session, pair, operation, desiredNodes,
   await applyOrder(desiredNodes, rootId);
 }
 
-function sameChromeTreeWithAppTree (chromeNodes, appNodes) {
-  if ((chromeNodes || []).length !== (appNodes || []).length) {
+function verifyChromeProjection (chromeRoot, desiredNodes, operation) {
+  let rootId = String(chromeRoot.id);
+  let failureSets = operationFailureSets(operation);
+  let expected = new Map();
+  let expectedChildren = new Map();
+
+  function collect (nodes, parentId) {
+    let childIds = [];
+    (Array.isArray(nodes) ? nodes : []).forEach(function (node) {
+      let chromeId = node.chromeId ? String(node.chromeId) : null;
+      if ((node.appId != null && failureSets.appIds.has(String(node.appId)))
+          || (chromeId && failureSets.chromeIds.has(chromeId))) {
+        return;
+      }
+      if (!chromeId) {
+        expected.set("", null);
+        return;
+      }
+      expected.set(chromeId, { node: node, parentId: String(parentId) });
+      childIds.push(chromeId);
+      collect(node.children, chromeId);
+    });
+    expectedChildren.set(String(parentId), childIds);
+  }
+
+  collect(desiredNodes, rootId);
+  if (expected.has("")) {
     return false;
   }
-  for (let i = 0; i < appNodes.length; i++) {
-    let chromeNode = chromeNodes[i];
-    let appNode = appNodes[i];
-    if (!chromeNode || String(chromeNode.id) !== String(appNode.chromeId)
-        || (typeof chromeNode.title === "string" ? chromeNode.title : "") !== appNode.title
-        || (typeof chromeNode.url === "string") !== (appNode.url != null)) {
+  let actual = indexChromeSubtree(chromeRoot);
+  for (let entry of expected) {
+    let chromeId = entry[0];
+    let item = entry[1];
+    let live = actual.nodes.get(chromeId);
+    if (!live || String(actual.parents.get(chromeId)) !== item.parentId
+        || (typeof live.title === "string" ? live.title : "") !== item.node.title
+        || (typeof live.url === "string") !== (typeof item.node.url === "string")) {
       return false;
     }
-    if (typeof appNode.url === "string" && !sameBrowserUrl(chromeNode.url, appNode.url)) {
+    if (typeof item.node.url === "string" && !sameBrowserUrl(live.url, item.node.url)) {
       return false;
     }
-    if (Array.isArray(appNode.children)
-        && !sameChromeTreeWithAppTree(chromeNode.children || [], appNode.children)) {
+  }
+
+  let unexpected = false;
+  actual.nodes.forEach(function (node, chromeId) {
+    if (chromeId === rootId || expected.has(chromeId)
+        || failureSets.protectedChromeIds.has(chromeId)) {
+      return;
+    }
+    unexpected = true;
+  });
+  if (unexpected) {
+    return false;
+  }
+
+  for (let entry of expectedChildren) {
+    let parentId = entry[0];
+    let expectedIds = entry[1];
+    let liveChildren = (actual.nodes.get(parentId) || {}).children || [];
+    let liveExpectedIds = liveChildren.map(function (node) {
+      return String(node.id);
+    }).filter(function (id) {
+      return expected.has(id) && expected.get(id).parentId === parentId;
+    });
+    if (liveExpectedIds.join("\u0000") !== expectedIds.join("\u0000")) {
       return false;
     }
   }
@@ -1741,7 +2231,11 @@ function updateChromeNode (chromeId, node) {
     }
     chrome.bookmarks.update(String(chromeId), changes, function (updated) {
       if (chrome.runtime.lastError || !updated) {
-        reject(new Error("更新 Chrome 书签失败"));
+        let detail = chrome.runtime.lastError && chrome.runtime.lastError.message
+          ? chrome.runtime.lastError.message : "";
+        let err = new Error("更新 Chrome 书签失败" + (detail ? "（" + detail + "）" : ""));
+        err.permanentItemFailure = isPermanentChromeItemError(detail);
+        reject(err);
         return;
       }
       resolve(updated);
@@ -1749,8 +2243,9 @@ function updateChromeNode (chromeId, node) {
   });
 }
 
-async function waitForChromeTree (rootId, nodes) {
+async function waitForChromeTree (rootId, nodes, ignoredAppIds) {
   let root = null;
+  let ignored = ignoredAppIds instanceof Set ? ignoredAppIds : new Set(Array.from(ignoredAppIds || []).map(String));
   for (let attempt = 0; attempt < 50; attempt++) {
     root = await getChromeDirectory(rootId);
     if (root) {
@@ -1758,6 +2253,9 @@ async function waitForChromeTree (rootId, nodes) {
       let complete = true;
       function visit (items) {
         (Array.isArray(items) ? items : []).forEach(function (node) {
+          if (node.appId != null && ignored.has(String(node.appId))) {
+            return;
+          }
           if (!node.chromeId || !index.nodes.has(String(node.chromeId))) {
             complete = false;
           }
@@ -1858,12 +2356,23 @@ async function mergePair (session, pending) {
       tree: appBaseline,
       createdAt: pending.createdAt || Date.now(),
       lastSyncedAt: Date.now(),
+      lastSyncAttemptAt: Date.now(),
+      syncStatus: "ready",
       lastSyncError: null,
+      failedItems: [],
+      failedAppIds: [],
+      failedChromeIds: [],
+      protectedChromeIds: [],
+      retryCount: 0,
+      nextRetryAt: null,
+      autoRetry: false,
       updatedAt: Date.now(),
       lastError: null
     });
     await setVal(pairKey(session.userId, pending.pairId), pair);
     await clearVal(pendingKey(session.userId, pending.pairId));
+    notifySyncStateChanged(pending.pairId);
+    await ensureSyncAlarm();
     return {
       ok: true,
       pair: sanitizePair(pair)
@@ -1945,6 +2454,30 @@ async function createChromeCopyWithIntent (session, pending, parentId, node, ope
   pending.updatedAt = Date.now();
   await setVal(syncStateKey(session.userId, pending), pending);
   return String(created.id);
+}
+
+async function recoverPermanentChromeCreateFailure (session, pair, operation, node, err) {
+  let root = await getChromeDirectory(pair.chromeRootId);
+  if (!root) {
+    throw new Error("Chrome 同步目录已不存在");
+  }
+  await reconcilePendingCopies(session, pair, root);
+  let association = pair.copyAssociations && pair.copyAssociations[String(node.appId)];
+  if (!association || !association.chromeId) {
+    operation.chromeWriteIntent = null;
+    pair.operation = operation;
+    pair.updatedAt = Date.now();
+    await setVal(pairKey(session.userId, pair.pairId), pair);
+    return null;
+  }
+  let intent = cloneJson(operation.chromeWriteIntent || {});
+  intent.chromeId = String(association.chromeId);
+  let found = findChromeNode(root.children || [], association.chromeId);
+  if (found) {
+    intent.index = found.index;
+  }
+  await finishChromeWrite(session, pair, operation, intent);
+  return String(association.chromeId);
 }
 
 async function reconcilePendingCopies (session, pending, chromeRoot) {
@@ -2149,7 +2682,8 @@ async function refreshScopeStates (userId, profileUuid, appDirectories) {
     let appTitle = appNode ? appNode.name || "未命名目录" : item.appRootTitle;
     let reason = conflicts.get(item.pairId);
     if (item.chromeRootTitle === chromeTitle && item.appRootTitle === appTitle
-        && item.overlapReason === reason && Boolean(item.overlapPaused) === Boolean(reason)) {
+        && item.overlapReason === reason && Boolean(item.overlapPaused) === Boolean(reason)
+        && (item.syncStatus === "overlap") === Boolean(reason)) {
       return;
     }
     item.chromeRootTitle = chromeTitle;
@@ -2224,9 +2758,19 @@ function applyScopeStatus (item, reason) {
   if (reason) {
     item.overlapPaused = true;
     item.overlapReason = reason;
+    if (item.syncStatus && item.syncStatus !== "overlap") {
+      item.statusBeforeOverlap = item.syncStatus;
+    }
+    item.syncStatus = "overlap";
   } else {
     delete item.overlapPaused;
     delete item.overlapReason;
+    if (item.syncStatus === "overlap") {
+      item.syncStatus = item.statusBeforeOverlap
+        || ((item.failedItems && item.failedItems.length > 0) ? "partial"
+          : item.lastSyncError ? "retryable" : "ready");
+      delete item.statusBeforeOverlap;
+    }
   }
 }
 
@@ -2316,15 +2860,52 @@ function getCurrentSnapshot (token) {
 }
 
 async function requestJson (url, options) {
-  let response = await fetch(url, Object.assign({}, options, { redirect: "error" }));
-  if (!response.ok) {
-    throw new Error("网络请求失败，请稍后重试");
+  let controller = new AbortController();
+  let timeout = setTimeout(function () {
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+  try {
+    let response;
+    try {
+      response = await fetch(url, Object.assign({}, options, {
+        redirect: "error",
+        signal: controller.signal
+      }));
+    } catch (err) {
+      throw createRetryableSyncError("网络连接失败，正在等待自动重试", "network");
+    }
+    if (!response.ok) {
+      let responseMessage = "";
+      try {
+        let body = await response.json();
+        responseMessage = body && body.message ? String(body.message) : "";
+      } catch (err) {
+        responseMessage = "";
+      }
+      let retryable = response.status === 408 || response.status === 425 || response.status === 429
+        || response.status >= 500;
+      let message = responseMessage || ("服务端请求失败（HTTP " + response.status + "）");
+      if (retryable) {
+        throw createRetryableSyncError(message, "http_" + response.status);
+      }
+      throw new Error(message);
+    }
+    let result;
+    try {
+      result = await response.json();
+    } catch (err) {
+      if (err && (err.name === "AbortError" || err.name === "TypeError")) {
+        throw createRetryableSyncError("读取同步响应时连接中断，正在等待自动重试", "network");
+      }
+      throw new Error("服务端响应格式无效");
+    }
+    if (!result || typeof result.code !== "number") {
+      throw new Error("服务端响应格式无效");
+    }
+    return result;
+  } finally {
+    clearTimeout(timeout);
   }
-  let result = await response.json();
-  if (!result || typeof result.code !== "number") {
-    throw new Error("服务端响应格式无效");
-  }
-  return result;
 }
 
 async function getSessionAccount () {
@@ -2415,9 +2996,15 @@ function sanitizePair (pair) {
     updatedAt: pair.updatedAt,
     tree: Array.isArray(pair.tree) ? pair.tree : [],
     itemCount: pair.items && typeof pair.items === "object" ? Object.keys(pair.items).length : 0,
-    lastSyncedAt: pair.lastSyncedAt || pair.updatedAt || null,
-    lastSyncError: pair.lastSyncError || null,
-    canRetry: Boolean(pair.operation),
+    lastSyncedAt: pair.lastSyncedAt || null,
+    lastSyncAttemptAt: pair.lastSyncAttemptAt || null,
+    syncStatus: normalizePairStatus(pair),
+    lastSyncError: pair.lastSyncError ? safeErrorText(pair.lastSyncError) : null,
+    retryAt: Number.isFinite(pair.nextRetryAt) ? pair.nextRetryAt : null,
+    autoRetry: pair.autoRetry !== false,
+    failedItems: sanitizeFailedItems(pair.failedItems),
+    canRetry: Boolean(pair.operation) || pair.syncStatus === "retryable"
+      || pair.syncStatus === "partial" || normalizePairStatus(pair) === "partial",
     overlapPaused: Boolean(pair.overlapPaused),
     overlapReason: pair.overlapReason || null
   };
@@ -2568,7 +3155,11 @@ function createChromeBookmark (parentId, node) {
     }
     chrome.bookmarks.create(details, function (created) {
       if (chrome.runtime.lastError || !created) {
-        reject(new Error("写入 Chrome 书签失败：" + details.title));
+        let detail = chrome.runtime.lastError && chrome.runtime.lastError.message
+          ? chrome.runtime.lastError.message : "";
+        let err = new Error("写入 Chrome 书签失败：" + details.title + (detail ? "（" + detail + "）" : ""));
+        err.permanentItemFailure = isPermanentChromeItemError(detail);
+        reject(err);
         return;
       }
       resolve(created);
@@ -2733,3 +3324,5 @@ function getTokenPayload (token) {
     return null;
   }
 }
+
+initializeSyncScheduling();

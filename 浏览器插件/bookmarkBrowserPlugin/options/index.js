@@ -1,4 +1,5 @@
 var refreshButton = document.getElementById("refresh");
+var syncAllButton = document.getElementById("syncAll");
 var statusElement = document.getElementById("status");
 var loginPanel = document.getElementById("loginPanel");
 var loginButton = document.getElementById("login");
@@ -16,8 +17,11 @@ var pairCount = document.getElementById("pairCount");
 var busy = false;
 var loginWindowId = null;
 var setupAvailable = false;
+var hasSyncPairs = false;
+var pairRefreshTimer = null;
 
 refreshButton.addEventListener("click", refreshState);
+syncAllButton.addEventListener("click", syncAllNow);
 loginButton.addEventListener("click", openLoginWindow);
 permissionButton.addEventListener("click", requestBookmarksPermission);
 setupForm.addEventListener("submit", startSyncPair);
@@ -83,6 +87,7 @@ async function renderState (state) {
 }
 
 function showLoginOnly (show) {
+  syncAllButton.disabled = true;
   loginPanel.hidden = !show;
   permissionPanel.hidden = true;
   setupPanel.hidden = true;
@@ -90,6 +95,7 @@ function showLoginOnly (show) {
 }
 
 function showPermissionOnly () {
+  syncAllButton.disabled = true;
   loginPanel.hidden = true;
   permissionPanel.hidden = false;
   setupPanel.hidden = true;
@@ -104,6 +110,7 @@ function showMainPanels (appDirectories, chromeDirectories, pairs, pendings) {
   renderDirectoryOptions(chromeDirectorySelect, chromeDirectories);
   renderDirectoryOptions(appDirectorySelect, appDirectories);
   renderSavedPairs(pairs, pendings);
+  syncAllButton.disabled = busy || pairs.length === 0;
 
   let noDirectories = appDirectories.length === 0 || chromeDirectories.length === 0;
   setupAvailable = !noDirectories;
@@ -118,6 +125,7 @@ function showMainPanels (appDirectories, chromeDirectories, pairs, pendings) {
 
 function renderSavedPairs (pairs, pendings) {
   pairList.textContent = "";
+  hasSyncPairs = pairs.length > 0;
   pairCount.textContent = String(pairs.length + pendings.length) + " 对";
   if (pairs.length === 0 && pendings.length === 0) {
     let empty = document.createElement("p");
@@ -142,9 +150,10 @@ function renderPairCard (pair) {
   titleRow.className = "cardTitle";
   let title = document.createElement("h3");
   title.textContent = (pair.chromeRootTitle || pair.chromeRootId) + " ↔ " + (pair.appRootTitle || pair.appRootBookmarkId);
+  let status = normalizeStatus(pair);
   let badge = document.createElement("span");
-  badge.className = "successBadge";
-  badge.textContent = pair.overlapPaused ? "范围重叠已暂停" : "已同步";
+  badge.className = "statusBadge " + status;
+  badge.textContent = pairStatusLabel(pair, status);
   titleRow.appendChild(title);
   titleRow.appendChild(badge);
   card.appendChild(titleRow);
@@ -157,22 +166,27 @@ function renderPairCard (pair) {
 
   let actions = document.createElement("div");
   actions.className = "syncActions";
-  let button = createPairButton(pair.overlapPaused ? "已暂停" : "立即同步", "sync", pair.pairId);
+  let button = createPairButton(status === "retryable" || status === "partial" ? "重试同步" : "立即同步", "sync", pair.pairId);
   button.className = "primary";
   button.dataset.paused = String(Boolean(pair.overlapPaused));
   button.disabled = busy || pair.overlapPaused;
   actions.appendChild(button);
   let syncStatus = document.createElement("p");
-  syncStatus.className = "syncStatus" + (pair.overlapPaused || pair.lastSyncError ? " error" : "");
-  syncStatus.textContent = pair.overlapPaused
-    ? (pair.overlapReason || "同步目录范围重叠，请先移开重叠目录")
-    : pair.lastSyncError
-      ? pair.lastSyncError
-      : pair.lastSyncedAt
-        ? "上次同步成功：" + formatTime(pair.lastSyncedAt)
-        : "建立目录对后尚未执行日常同步。";
+  syncStatus.className = "syncStatus" + (status === "overlap" || status === "retryable" ? " error" : "");
+  syncStatus.textContent = syncStatusText(pair, status);
   actions.appendChild(syncStatus);
   card.appendChild(actions);
+
+  let success = document.createElement("p");
+  success.className = "lastSuccess";
+  success.textContent = pair.lastSyncedAt
+    ? "最近一次成功同步：" + formatTime(pair.lastSyncedAt)
+    : "尚无成功同步记录。";
+  card.appendChild(success);
+
+  if (Array.isArray(pair.failedItems) && pair.failedItems.length > 0) {
+    card.appendChild(renderFailedItems(pair.failedItems));
+  }
 
   let details = document.createElement("details");
   let detailsSummary = document.createElement("summary");
@@ -184,6 +198,71 @@ function renderPairCard (pair) {
   details.appendChild(tree);
   card.appendChild(details);
   return card;
+}
+
+function normalizeStatus (pair) {
+  if (pair.overlapPaused) {
+    return "overlap";
+  }
+  let statuses = ["running", "ready", "overlap", "partial", "retryable"];
+  return statuses.indexOf(pair.syncStatus) >= 0
+    ? pair.syncStatus
+    : pair.lastSyncError ? "retryable" : "ready";
+}
+
+function pairStatusLabel (pair, status) {
+  if (status === "running") {
+    return "同步中";
+  }
+  if (status === "overlap") {
+    return "范围重叠已暂停";
+  }
+  if (status === "partial") {
+    return "部分同步 " + (Array.isArray(pair.failedItems) ? pair.failedItems.length : 0) + " 项";
+  }
+  if (status === "retryable") {
+    return pair.autoRetry === false ? "同步失败" : "等待自动重试";
+  }
+  return "已同步";
+}
+
+function syncStatusText (pair, status) {
+  if (status === "overlap") {
+    return pair.overlapReason || "同步目录范围重叠，请先移开重叠目录";
+  }
+  if (status === "retryable" && pair.lastSyncError) {
+    if (pair.retryAt) {
+      return pair.lastSyncError + "；预计 " + formatTime(pair.retryAt) + " 自动重试";
+    }
+    return pair.lastSyncError;
+  }
+  if (status === "partial") {
+    return "部分条目无法同步，其他条目已处理；修正失败项后点击重试同步。";
+  }
+  if (status === "running") {
+    return "正在处理当前目录对...";
+  }
+  return pair.lastSyncedAt ? "当前目录对已同步。" : "等待首次日常同步。";
+}
+
+function renderFailedItems (items) {
+  let section = document.createElement("section");
+  section.className = "failureList";
+  let title = document.createElement("h4");
+  title.textContent = "未同步条目";
+  section.appendChild(title);
+  items.forEach(function (item) {
+    let row = document.createElement("div");
+    row.className = "failureItem";
+    let name = document.createElement("strong");
+    name.textContent = (item.side === "app" ? "签签世界：" : "Chrome：") + (item.title || "未命名条目");
+    let reason = document.createElement("span");
+    reason.textContent = item.reason || "无法同步该条目";
+    row.appendChild(name);
+    row.appendChild(reason);
+    section.appendChild(row);
+  });
+  return section;
 }
 
 function renderPendingCard (pending) {
@@ -267,42 +346,62 @@ function formatTime (value) {
   return date.toLocaleString("zh-CN", { hour12: false });
 }
 
+async function syncAllNow () {
+  if (busy) {
+    return;
+  }
+  setBusy(true);
+  showStatus("正在同步当前配置文件的全部目录对...", "");
+  try {
+    let result = await sendToBackground("syncNow", null);
+    await refreshStateWithoutBusy();
+    if (!result || !result.ok) {
+      showStatus(result && result.message ? result.message : "同步失败，请重试", "error");
+    } else if (result.partialCount > 0) {
+      showStatus(result.message + "，请查看失败项。", "");
+    } else {
+      showStatus(result.message || "同步完成。", "success");
+    }
+  } catch (err) {
+    showStatus(err.message || "同步失败，请重试", "error");
+    try {
+      await refreshStateWithoutBusy();
+    } catch (refreshError) {
+      showLoginOnly(false);
+    }
+  } finally {
+    setBusy(false);
+  }
+}
+
 async function syncNow (pairId) {
   if (busy) {
     return;
   }
   setBusy(true);
   showStatus("正在同步该目录对，请勿关闭设置页...", "");
-  let lastError = null;
   try {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        let result = await sendToBackground("syncNow", { pairId });
-        if (!result || !result.ok) {
-          throw new Error(result && result.message ? result.message : "同步失败，请重试");
-        }
-        await refreshStateWithoutBusy();
-        showStatus("同步完成，两端书签已更新。", "success");
-        return;
-      } catch (err) {
-        lastError = err;
-        if (attempt < 2) {
-          showStatus("同步尚未完成，正在继续处理...", "");
-          await delay(250);
-        }
-      }
+    let result = await sendToBackground("syncNow", { pairId });
+    await refreshStateWithoutBusy();
+    if (!result || !result.ok) {
+      showStatus(result && result.message ? result.message : "同步失败，请重试", "error");
+    } else if (result.pair && result.pair.syncStatus === "partial") {
+      showStatus("部分条目无法同步，其他条目已处理；请查看失败项。", "");
+    } else {
+      showStatus("同步完成，两端书签已更新。", "success");
     }
-    showStatus(lastError && lastError.message ? lastError.message : "同步失败，请重试", "error");
+  } catch (err) {
+    showStatus(err.message || "同步失败，请重试", "error");
+    try {
+      await refreshStateWithoutBusy();
+    } catch (refreshError) {
+      showLoginOnly(false);
+    }
   } finally {
     setBusy(false);
   }
 }
 
-function delay (milliseconds) {
-  return new Promise(function (resolve) {
-    window.setTimeout(resolve, milliseconds);
-  });
-}
 
 function renderPairTree (container, nodes) {
   container.textContent = "";
@@ -441,14 +540,59 @@ function handleWindowRemoved (windowId) {
 }
 
 function handleRuntimeMessage (message) {
-  if (message && message.code === "bookmarkLoginCompleted") {
+  if (!message) {
+    return;
+  }
+  if (message.code === "bookmarkLoginCompleted") {
     window.setTimeout(refreshState, 300);
+  } else if (message.code === "syncStateChanged") {
+    schedulePairRefresh();
   }
 }
 
 function handleStorageChange (changes, areaName) {
-  if (areaName === "local" && changes.token) {
+  if (areaName !== "local") {
+    return;
+  }
+  if (changes.token) {
     window.setTimeout(refreshState, 100);
+    return;
+  }
+  let pairChanged = Object.keys(changes).some(function (key) {
+    return key.startsWith("syncPair:") || key.startsWith("syncPending:");
+  });
+  if (pairChanged) {
+    schedulePairRefresh();
+  }
+}
+
+function schedulePairRefresh () {
+  if (busy) {
+    return;
+  }
+  if (pairRefreshTimer !== null) {
+    window.clearTimeout(pairRefreshTimer);
+  }
+  pairRefreshTimer = window.setTimeout(function () {
+    pairRefreshTimer = null;
+    refreshPairsOnly();
+  }, 120);
+}
+
+async function refreshPairsOnly () {
+  if (busy) {
+    return;
+  }
+  try {
+    let state = await readState();
+    if (!state.authenticated || !state.bookmarksPermission) {
+      await renderState(state);
+      return;
+    }
+    renderSavedPairs(state.pairs || [], state.pendings || []);
+    syncAllButton.disabled = (state.pairs || []).length === 0;
+  } catch (err) {
+    // 状态刷新失败不覆盖设置表单当前输入，下一次存储或消息事件会再次尝试。
   }
 }
 
@@ -523,6 +667,7 @@ function renderDirectoryOptions (select, directories) {
 function setBusy (value) {
   busy = value;
   refreshButton.disabled = value;
+  syncAllButton.disabled = value || !hasSyncPairs;
   loginButton.disabled = value;
   permissionButton.disabled = value;
   startButton.disabled = value || !setupAvailable;

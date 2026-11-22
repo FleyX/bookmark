@@ -37,6 +37,12 @@ select {
   margin-bottom: 20px;
 }
 
+.heroActions {
+  display: flex;
+  flex: none;
+  gap: 10px;
+}
+
 h1,
 h2,
 h3,
@@ -176,6 +182,35 @@ button:disabled {
   background: #dafbe1;
 }
 
+.statusBadge {
+  flex: none;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.statusBadge.ready {
+  color: #1a7f37;
+  background: #dafbe1;
+}
+
+.statusBadge.running {
+  color: #0969da;
+  background: #ddf4ff;
+}
+
+.statusBadge.overlap,
+.statusBadge.retryable {
+  color: #cf222e;
+  background: #ffebe9;
+}
+
+.statusBadge.partial {
+  color: #9a6700;
+  background: #fff8c5;
+}
+
 .pending {
   margin-top: 18px;
   padding: 16px;
@@ -245,6 +280,43 @@ button:disabled {
 
 .pendingError {
   color: #cf222e;
+  line-height: 1.5;
+}
+
+.lastSuccess {
+  margin: 0 0 12px;
+  color: #57606a;
+  font-size: 13px;
+}
+
+.failureList {
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid #ff8182;
+  border-radius: 10px;
+  background: #fff5f5;
+}
+
+.failureList h4 {
+  margin: 0 0 10px;
+  color: #cf222e;
+  font-size: 14px;
+}
+
+.failureItem {
+  display: grid;
+  gap: 3px;
+  padding: 9px 0;
+  border-top: 1px solid #ffcecb;
+  overflow-wrap: anywhere;
+}
+
+.failureItem:first-of-type {
+  border-top: 0;
+}
+
+.failureItem span {
+  color: #57606a;
   line-height: 1.5;
 }
 
