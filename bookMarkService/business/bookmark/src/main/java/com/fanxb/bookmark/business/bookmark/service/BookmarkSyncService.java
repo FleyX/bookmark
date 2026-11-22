@@ -2,7 +2,13 @@ package com.fanxb.bookmark.business.bookmark.service;
 
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncApplyBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncMergeBody;
+import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwriteConfirmBody;
+import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwriteFinalizeBody;
+import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwritePreviewBody;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncMergeVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncOverwriteConfirmVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncOverwriteFinalizeVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncOverwritePreviewVo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncApplyVo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncStateVo;
 
@@ -20,6 +26,33 @@ public interface BookmarkSyncService {
      * @return 合并结果
      */
     BookmarkSyncMergeVo merge(int userId, BookmarkSyncMergeBody body);
+
+    /**
+     * 预览首次同步覆盖将删除的条目及跨配置影响，不写数据库和 Chrome
+     *
+     * @param userId 当前用户
+     * @param body 预览请求
+     * @return 覆盖预览
+     */
+    BookmarkSyncOverwritePreviewVo previewOverwrite(int userId, BookmarkSyncOverwritePreviewBody body);
+
+    /**
+     * 确认首次同步覆盖；输入快照过期时返回新预览且不写入
+     *
+     * @param userId 当前用户
+     * @param body 确认请求
+     * @return 确认结果或刷新后的预览
+     */
+    BookmarkSyncOverwriteConfirmVo confirmOverwrite(int userId, BookmarkSyncOverwriteConfirmBody body);
+
+    /**
+     * 保留应用侧的首次同步在 Chrome 写入完成后登记新增对应关系
+     *
+     * @param userId 当前用户
+     * @param body 完成请求
+     * @return 已登记的目录树
+     */
+    BookmarkSyncOverwriteFinalizeVo finalizeOverwrite(int userId, BookmarkSyncOverwriteFinalizeBody body);
 
     /**
      * 读取目录对当前应用侧子树和修订号

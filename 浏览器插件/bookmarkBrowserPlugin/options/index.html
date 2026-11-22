@@ -40,11 +40,26 @@
             <p class="eyebrow">建立目录对</p>
             <h2>首次同步</h2>
           </div>
-          <span class="mode">全部保留</span>
+          <span id="setupMode" class="mode">全部保留</span>
         </div>
-        <p class="hint">可继续添加目录对。两端目录名称和位置保持不变；同层同名目录按顺序合并。只处理所选目录内部的条目。</p>
+        <p class="hint">可继续添加目录对。两端目录名称和位置保持不变；只处理所选目录内部的条目。</p>
 
         <form id="setupForm">
+          <fieldset class="modeChoices">
+            <legend>已有内容如何处理</legend>
+            <label class="modeChoice">
+              <input type="radio" name="firstSyncMode" value="MERGE" checked />
+              <span><strong>全部保留</strong><small>合并两端独有内容，同内容按条配对。</small></span>
+            </label>
+            <label class="modeChoice">
+              <input type="radio" name="firstSyncMode" value="KEEP_APP" />
+              <span><strong>保留应用侧</strong><small>用签签世界目录覆盖 Chrome 目录。</small></span>
+            </label>
+            <label class="modeChoice">
+              <input type="radio" name="firstSyncMode" value="KEEP_BROWSER" />
+              <span><strong>保留浏览器侧</strong><small>用 Chrome 目录覆盖签签世界目录。</small></span>
+            </label>
+          </fieldset>
           <label class="field">
             <span>Chrome 书签目录</span>
             <select id="chromeDirectory" required></select>
@@ -56,6 +71,28 @@
           <button id="start" class="primary" type="submit">开始首次同步</button>
         </form>
 
+      </section>
+
+      <section id="previewPanel" class="panel overwritePreview" role="dialog" aria-modal="true" aria-labelledby="previewTitle" hidden>
+        <div class="panelTitle">
+          <div>
+            <p class="eyebrow">覆盖前确认</p>
+            <h2 id="previewTitle">首次同步预览</h2>
+          </div>
+          <span id="previewDirection" class="mode"></span>
+        </div>
+        <p id="previewSummary" class="previewSummary"></p>
+        <div class="previewStats">
+          <div><span>将删除</span><strong id="previewDeletedCount">0 项</strong></div>
+          <div><span>保留来源</span><strong id="previewSource"></strong></div>
+          <div><span>覆盖目标</span><strong id="previewDestination"></strong></div>
+        </div>
+        <p id="previewImpact" class="impactNotice" hidden></p>
+        <p class="fingerprint">预览指纹：<code id="previewFingerprint"></code></p>
+        <div class="previewActions">
+          <button id="cancelPreview" class="secondary" type="button">取消，不修改任何内容</button>
+          <button id="confirmPreview" class="primary" type="button">确认覆盖</button>
+        </div>
       </section>
 
       <section id="pairsPanel" class="panel" hidden>

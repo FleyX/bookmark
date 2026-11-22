@@ -99,7 +99,8 @@ chrome.runtime.onMessage.addListener(function (data, sender, sendResponse) {
 
   let trusted = false;
   let syncMessage = data.code === "getSyncState" || data.code === "startSyncPair"
-    || data.code === "retrySyncPair" || data.code === "syncNow";
+    || data.code === "retrySyncPair" || data.code === "syncNow"
+    || data.code === "previewFirstSync" || data.code === "confirmFirstSync";
   if (data.code == 'setToken') {
     trusted = isTrustedLoginContentSender(sender);
   } else if (data.code == 'getToken' || data.code == "clearToken") {
@@ -150,6 +151,12 @@ function handleSyncMessage (code, data) {
     if (code === "startSyncPair") {
       return startSyncPair(data);
     }
+    if (code === "previewFirstSync") {
+      return previewFirstSync(data);
+    }
+    if (code === "confirmFirstSync") {
+      return confirmFirstSync(data);
+    }
     if (code === "retrySyncPair") {
       return retrySyncPair(data);
     }
@@ -166,6 +173,22 @@ function runSerializedSyncTask (task) {
     // 串行队列吞掉单个任务失败，下一次尝试仍可继续。
   });
   return result;
+}
+
+async function persistActiveSync (session, pair) {
+  if (pair && pair.firstSyncPending) {
+    await setVal(pendingKey(session.userId, pair.pairId), pair);
+    return;
+  }
+  await setVal(pairKey(session.userId, pair.pairId), pair);
+}
+
+async function persistSyncState (session, value) {
+  if (value && value.firstSyncPending) {
+    await setVal(pendingKey(session.userId, value.pairId), value);
+    return;
+  }
+  await setVal(syncStateKey(session.userId, value), value);
 }
 
 async function getSyncState () {
@@ -232,6 +255,10 @@ async function startSyncPair (data) {
       || data.chromeRootId.trim() === "") {
     throw new Error("请选择完整的同步目录");
   }
+  let mode = typeof data.mode === "string" ? data.mode : "MERGE";
+  if (mode !== "MERGE") {
+    return previewFirstSync(data);
+  }
 
   let snapshot = await getCurrentSnapshot(session.token);
   if (!snapshot) {
@@ -273,6 +300,634 @@ async function startSyncPair (data) {
   return mergePair(session, pending);
 }
 
+async function previewFirstSync (data) {
+  let session = await requireSyncSession();
+  let mode = data && data.mode;
+  if (mode !== "KEEP_APP" && mode !== "KEEP_BROWSER") {
+    throw new Error("请选择保留应用侧或保留浏览器侧");
+  }
+  let selection = await resolveFirstSyncSelection(session, data);
+  let pairId = typeof data.pairId === "string" && UUID_PATTERN.test(data.pairId) ? data.pairId : crypto.randomUUID();
+  let operationId = typeof data.operationId === "string" && UUID_PATTERN.test(data.operationId)
+    ? data.operationId : crypto.randomUUID();
+  await assertFirstSyncScope(session, selection, pairId);
+  let payload = await requestOverwritePreview(session, selection, pairId, mode);
+  return {
+    ok: true,
+    preview: buildFirstSyncPreview(payload, selection, mode, pairId, operationId)
+  };
+}
+
+async function confirmFirstSync (data) {
+  let session = await requireSyncSession();
+  let requested = data && data.preview;
+  if (requested && !requested.mode) {
+    requested.mode = requested.direction;
+  }
+  if (!requested || (requested.mode !== "KEEP_APP" && requested.mode !== "KEEP_BROWSER")) {
+    throw new Error("覆盖预览已失效，请重新预览");
+  }
+  if (!UUID_PATTERN.test(String(requested.pairId || ""))
+      || !UUID_PATTERN.test(String(requested.operationId || ""))
+      || !/^[0-9a-f]{64}$/.test(String(requested.fingerprint || ""))) {
+    throw new Error("覆盖预览已失效，请重新预览");
+  }
+  let selection = await resolveFirstSyncSelection(session, requested);
+  await assertFirstSyncScope(session, selection, requested.pairId);
+  let pending = await persistFirstSyncConfirmation(session, selection, requested);
+  let approvedChrome = firstSyncChromeRoot(requested);
+  let liveChrome = await getChromeDirectory(approvedChrome.id);
+  if (!liveChrome) {
+    throw new Error("所选 Chrome 目录已不存在");
+  }
+  // 本地变更后只查原操作回执，不能用旧快照发起新的覆盖。
+  let receiptOnly = liveChrome.title !== approvedChrome.title
+    || String(liveChrome.parentId || "") !== approvedChrome.parentId
+    || !sameChromeSubtrees(liveChrome.children || [], approvedChrome.children);
+  let body = {
+    pairId: requested.pairId,
+    profileUuid: selection.profileUuid,
+    chromeRootId: requested.chromeRootId,
+    chromeRootTitle: requested.chromeRootTitle,
+    chromeRootParentId: requested.chromeRootParentId,
+    appRootBookmarkId: requested.appRootBookmarkId,
+    direction: requested.mode,
+    fingerprint: requested.fingerprint,
+    operationId: requested.operationId,
+    receiptOnly,
+    chromeTree: cloneJson(requested.chromeTree || [])
+  };
+  await assertActiveSession(session);
+  let response = await requestJson(bookmarkHost + "/bookmark/api/bookmark/sync/overwrite/confirm", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "jwt-token": session.token
+    },
+    body: JSON.stringify(body)
+  });
+  if (response.code === -1) {
+    await clearTokenIfCurrent(session.token);
+    throw new Error("登录已失效，请重新登录");
+  }
+  if (response.code !== 1 || !response.data) {
+    throw new Error(response.message || "首次同步覆盖失败，请重试");
+  }
+  if (response.data.stale) {
+    await clearFirstSyncConfirmationAttempt(session, requested);
+    let payload = response.data.preview;
+    if (!payload) {
+      selection = await resolveFirstSyncSelection(session, requested);
+      await assertFirstSyncScope(session, selection, requested.pairId);
+      payload = await requestOverwritePreview(session, selection, requested.pairId, requested.mode);
+    }
+    return {
+      ok: true,
+      stale: true,
+      preview: buildFirstSyncPreview(payload, selection, requested.mode, requested.pairId,
+        crypto.randomUUID())
+    };
+  }
+  let accepted = response.data;
+  if (accepted.pairId !== requested.pairId || accepted.operationId !== requested.operationId
+      || typeof accepted.revision !== "string" || !Array.isArray(accepted.tree)) {
+    throw new Error("服务端返回的首次同步结果无效，请重试");
+  }
+  if (requested.mode === "KEEP_BROWSER") {
+    return completeBrowserOverwrite(session, pending, requested, accepted);
+  }
+  return prepareApplicationOverwrite(session, pending, requested, accepted);
+}
+
+async function requireSyncSession () {
+  let session = await getSessionAccount();
+  if (!session) {
+    throw new Error("请先登录签签世界");
+  }
+  if (!await hasBookmarksPermission()) {
+    throw new Error("请先授权访问 Chrome 书签");
+  }
+  return session;
+}
+
+async function resolveFirstSyncSelection (session, data) {
+  if (!data || !Number.isInteger(data.appRootBookmarkId) || typeof data.chromeRootId !== "string"
+      || data.chromeRootId.trim() === "") {
+    throw new Error("请选择完整的同步目录");
+  }
+  let snapshot = await getCurrentSnapshot(session.token);
+  if (!snapshot) {
+    await clearTokenIfCurrent(session.token);
+    throw new Error("登录已失效，请重新登录");
+  }
+  let appDirectory = findAppDirectory(snapshot.treeData, data.appRootBookmarkId);
+  if (!appDirectory) {
+    throw new Error("所选应用目录不存在或不是目录");
+  }
+  let chromeDirectory = await getChromeDirectory(data.chromeRootId);
+  if (!chromeDirectory) {
+    throw new Error("所选 Chrome 目录不存在或不是目录");
+  }
+  let profileUuid = await getOrCreateProfileUuid();
+  return {
+    snapshot,
+    appDirectory,
+    chromeDirectory,
+    profileUuid,
+    appDirectories: buildAppDirectories(snapshot.treeData)
+  };
+}
+
+async function assertFirstSyncScope (session, selection, pairId) {
+  let pairs = await getSyncPairs(session.userId, selection.profileUuid);
+  let pendings = await getPendingSyncPairs(session.userId, selection.profileUuid);
+  let candidate = {
+    pairId,
+    profileUuid: selection.profileUuid,
+    chromeRootId: selection.chromeDirectory.id,
+    appRootBookmarkId: selection.appDirectory.id
+  };
+  let existing = pairs.concat(pendings).filter(function (item) {
+    return item.pairId !== pairId;
+  });
+  let conflict = findScopeConflict(pairId, existing.concat([candidate]),
+    await getChromeTree(), selection.appDirectories);
+  if (conflict) {
+    throw new Error(conflict);
+  }
+}
+
+async function requestOverwritePreview (session, selection, pairId, mode) {
+  let response = await requestJson(bookmarkHost + "/bookmark/api/bookmark/sync/overwrite/preview", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "jwt-token": session.token
+    },
+    body: JSON.stringify({
+      pairId,
+      profileUuid: selection.profileUuid,
+      chromeRootId: selection.chromeDirectory.id,
+      chromeRootTitle: typeof selection.chromeDirectory.title === "string" ? selection.chromeDirectory.title : "",
+      chromeRootParentId: String(selection.chromeDirectory.parentId || ""),
+      appRootBookmarkId: selection.appDirectory.id,
+      direction: mode,
+      chromeTree: toChromeSyncTree(selection.chromeDirectory.children || [])
+    })
+  });
+  if (response.code === -1) {
+    await clearTokenIfCurrent(session.token);
+    throw new Error("登录已失效，请重新登录");
+  }
+  if (response.code !== 1 || !response.data) {
+    throw new Error(response.message || "覆盖预览失败，请重试");
+  }
+  return response.data;
+}
+
+function buildFirstSyncPreview (payload, selection, mode, pairId, operationId) {
+  if (!payload || !/^[0-9a-f]{64}$/.test(String(payload.fingerprint || ""))
+      || !Array.isArray(payload.tree) || !Number.isInteger(payload.deletedCount)
+      || payload.deletedCount < 0) {
+    throw new Error("覆盖预览结果无效，请重试");
+  }
+  return {
+    pairId,
+    operationId,
+    mode,
+    direction: payload.direction || mode,
+    fingerprint: payload.fingerprint,
+    appRevision: payload.appRevision,
+    deletedCount: payload.deletedCount,
+    affectedProfiles: Array.isArray(payload.affectedProfiles) ? payload.affectedProfiles : [],
+    tree: payload.tree,
+    chromeTree: toChromeSyncTree(selection.chromeDirectory.children || []),
+    chromeRootId: selection.chromeDirectory.id,
+    chromeRootTitle: typeof selection.chromeDirectory.title === "string"
+      ? selection.chromeDirectory.title : "未命名目录",
+    chromeRootParentId: String(selection.chromeDirectory.parentId || ""),
+    appRootBookmarkId: selection.appDirectory.id,
+    appRootTitle: selection.appDirectory.name || "未命名目录",
+    profileUuid: selection.profileUuid
+  };
+}
+
+async function persistFirstSyncConfirmation (session, selection, preview) {
+  let pending = await getPendingSyncPair(session.userId, preview.pairId);
+  if (!pending) {
+    pending = Object.assign(firstSyncPairBase(selection, preview), {
+      firstSyncPending: true,
+      items: {},
+      appBaseline: [],
+      chromeBaseline: cloneJson(preview.chromeTree || []),
+      chromeBaselineCompatibility: false,
+      tree: [],
+      operation: null,
+      syncStatus: "running",
+      lastSyncError: null,
+      failedItems: [],
+      failedAppIds: [],
+      failedChromeIds: [],
+      protectedChromeIds: [],
+      retryCount: 0,
+      nextRetryAt: null,
+      autoRetry: false
+    });
+  } else {
+    pending = normalizePairSyncData(pending);
+  }
+  pending.firstSyncPending = true;
+  pending.firstSyncMode = preview.mode;
+  pending.confirmationAttempt = {
+    operationId: preview.operationId,
+    preview: cloneJson(preview)
+  };
+  pending.confirmationPreview = cloneJson(preview);
+  pending.confirmationChromeSnapshot = firstSyncChromeRoot(preview);
+  pending.lastError = null;
+  pending.lastSyncError = null;
+  pending.syncStatus = "running";
+  pending.lastSyncAttemptAt = Date.now();
+  pending.updatedAt = Date.now();
+  await setVal(pendingKey(session.userId, pending.pairId), pending);
+  return pending;
+}
+
+async function clearFirstSyncConfirmationAttempt (session, preview) {
+  let pending = await getPendingSyncPair(session.userId, preview.pairId);
+  if (!pending || !pending.confirmationAttempt
+      || pending.confirmationAttempt.operationId !== preview.operationId) {
+    return;
+  }
+  delete pending.confirmationAttempt;
+  pending.updatedAt = Date.now();
+  if (!pending.confirmationOperationId && !pending.operation) {
+    await clearVal(pendingKey(session.userId, pending.pairId));
+    return;
+  }
+  pending.syncStatus = pending.firstSyncMode === "KEEP_APP" && pending.needsFreshPreview
+    ? "retryable" : (pending.syncStatus === "running" ? "retryable" : pending.syncStatus);
+  await setVal(pendingKey(session.userId, pending.pairId), pending);
+}
+
+function firstSyncChromeRoot (preview) {
+  return {
+    id: String(preview.chromeRootId),
+    title: typeof preview.chromeRootTitle === "string" ? preview.chromeRootTitle : "",
+    parentId: String(preview.chromeRootParentId || ""),
+    children: cloneJson(preview.chromeTree || [])
+  };
+}
+
+function firstSyncPairBase (selection, preview) {
+  let now = Date.now();
+  return {
+    pairId: preview.pairId,
+    profileUuid: selection.profileUuid,
+    chromeRootId: selection.chromeDirectory.id,
+    chromeRootTitle: typeof preview.chromeRootTitle === "string" && preview.chromeRootTitle
+      ? preview.chromeRootTitle : (selection.chromeDirectory.title || "未命名目录"),
+    appRootBookmarkId: preview.appRootBookmarkId || selection.appDirectory.id,
+    appRootTitle: preview.appRootTitle || selection.appDirectory.name || "未命名目录",
+    createdAt: now,
+    updatedAt: now,
+    lastError: null,
+    copyAssociations: {},
+    inFlight: null
+  };
+}
+
+async function completeBrowserOverwrite (session, pending, preview, accepted) {
+  await assertActiveSession(session);
+  let approvedChrome = firstSyncChromeRoot(preview);
+  let pair = Object.assign({}, pending, {
+    firstSyncPending: false,
+    firstSyncMode: null,
+    confirmationOperationId: null,
+    confirmationFingerprint: null,
+    confirmationAttempt: null,
+    confirmationPreview: null,
+    confirmationChromeSnapshot: null,
+    needsFreshPreview: false,
+    appRevision: null,
+    items: itemsFromAppTree(accepted.tree),
+    appBaseline: cloneJson(accepted.tree),
+    // 必须保留批准时的浏览器来源快照；确认后新增的 Chrome 书签留待下一次普通同步传播。
+    chromeBaseline: cloneJson(approvedChrome.children),
+    chromeBaselineCompatibility: false,
+    tree: cloneJson(accepted.tree),
+    revision: accepted.revision,
+    lastSyncedAt: Date.now(),
+    lastSyncAttemptAt: Date.now(),
+    syncStatus: "ready",
+    lastSyncError: null,
+    failedItems: [],
+    failedAppIds: [],
+    failedChromeIds: [],
+    protectedChromeIds: [],
+    retryCount: 0,
+    nextRetryAt: null,
+    autoRetry: false,
+    operation: null,
+    updatedAt: Date.now()
+  });
+  delete pair.lastError;
+  await setVal(pairKey(session.userId, pair.pairId), pair);
+  await clearVal(pendingKey(session.userId, pair.pairId));
+  notifySyncStateChanged(pair.pairId);
+  await ensureSyncAlarm();
+  return { ok: true, pair: sanitizePair(pair) };
+}
+
+async function prepareApplicationOverwrite (session, pending, preview, accepted) {
+  let operationId = preview.operationId;
+  let approvedChrome = firstSyncChromeRoot(preview);
+  let operation = {
+    operationId,
+    phase: "chrome",
+    direction: "KEEP_APP",
+    inputRevision: preview.appRevision,
+    appRevision: preview.appRevision,
+    desiredTree: cloneJson(accepted.tree),
+    appBaseline: cloneJson(accepted.tree),
+    chromeBaseline: cloneJson(approvedChrome.children),
+    chromeBaselineCompatibility: false,
+    chromeInputSnapshot: cloneJson(approvedChrome),
+    chromeCheckpoint: cloneJson(approvedChrome),
+    chromeWriteIntent: null,
+    acceptedRevision: accepted.revision,
+    acceptedTree: cloneJson(accepted.tree),
+    chromeApplySnapshot: cloneJson(approvedChrome),
+    failedItems: [],
+    failedAppIds: [],
+    failedChromeIds: [],
+    protectedChromeIds: [],
+    finalizeOperationId: crypto.randomUUID(),
+    finalizeInputRevision: accepted.revision,
+    finalizeTree: cloneJson(accepted.tree),
+    finalizeCopyAssociations: null,
+    startedAt: Date.now()
+  };
+  pending = Object.assign({}, pending, {
+    firstSyncPending: true,
+    firstSyncMode: "KEEP_APP",
+    confirmationOperationId: operationId,
+    confirmationFingerprint: preview.fingerprint,
+    confirmationAttempt: null,
+    needsFreshPreview: false,
+    items: itemsFromAppTree(accepted.tree),
+    appBaseline: cloneJson(accepted.tree),
+    chromeBaseline: cloneJson(approvedChrome.children),
+    chromeBaselineCompatibility: false,
+    tree: cloneJson(accepted.tree),
+    revision: accepted.revision,
+    appRevision: preview.appRevision,
+    operation,
+    lastSyncedAt: null,
+    lastSyncAttemptAt: Date.now(),
+    syncStatus: "running",
+    lastSyncError: null,
+    failedItems: [],
+    failedAppIds: [],
+    failedChromeIds: [],
+    protectedChromeIds: [],
+    retryCount: 0,
+    nextRetryAt: null,
+    autoRetry: false,
+    updatedAt: Date.now()
+  });
+  delete pending.lastError;
+  await setVal(pendingKey(session.userId, pending.pairId), pending);
+  return applyFirstSyncChromePlan(session, pending);
+}
+
+async function resumeFirstSyncOverwrite (session, pending) {
+  pending = normalizePairSyncData(pending);
+  if (!pending.firstSyncPending || !pending.operation
+      || pending.operation.direction && pending.operation.direction !== "KEEP_APP") {
+    throw new Error("覆盖首次同步状态无效，请重新预览");
+  }
+  pending.lastError = null;
+  pending.syncStatus = "running";
+  pending.lastSyncAttemptAt = Date.now();
+  pending.updatedAt = Date.now();
+  await setVal(pendingKey(session.userId, pending.pairId), pending);
+  return applyFirstSyncChromePlan(session, pending);
+}
+
+async function applyFirstSyncChromePlan (session, pending) {
+  try {
+    let operation = pending.operation;
+    let chromeRoot = await getChromeDirectory(pending.chromeRootId);
+    if (!chromeRoot) {
+      throw new Error("Chrome 同步目录已不存在");
+    }
+    let checkpoint = requireChromeCheckpoint(operation);
+    if (operation.chromeWriteIntent) {
+      let recovered = await recoverChromeWriteIntent(session, pending, operation, chromeRoot, checkpoint);
+      if (!recovered) {
+        let error = new Error("Chrome 写入中断后状态不明确，已停止写入，请重新预览并确认");
+        error.requiresFreshOverwritePreview = true;
+        throw error;
+      }
+      chromeRoot = await getChromeDirectory(pending.chromeRootId);
+      if (!chromeRoot) {
+        throw new Error("Chrome 同步目录已不存在");
+      }
+      checkpoint = requireChromeCheckpoint(operation);
+    }
+    if (!sameChromeSubtrees(checkpoint.children || [], chromeRoot.children || [])) {
+      let error = new Error("Chrome 书签在确认后发生变化，已停止覆盖，请重新预览并确认");
+      error.requiresFreshOverwritePreview = true;
+      throw error;
+    }
+    operation.phase = "chrome";
+    operation.direction = "KEEP_APP";
+    operation.appRevision = operation.appRevision || pending.appRevision || operation.acceptedRevision;
+    pending.operation = operation;
+    await persistActiveSync(session, pending);
+    await assertFirstSyncApplicationUnchanged(session, pending, operation);
+
+    let desiredTree = cloneJson(operation.acceptedTree);
+    let responseMapping = buildMappingState(pending, desiredTree, chromeRoot);
+    seedCopyAssociations(pending, chromeRoot, responseMapping);
+    await assertActiveSession(session);
+    await assertPairScopeDisjoint(session, pending);
+    await reconcileChromeByServerResult(session, pending, desiredTree, pending.chromeRootId,
+      chromeRoot, responseMapping, operation);
+    await assertActiveSession(session);
+
+    let movedRoot = await waitForChromeTree(pending.chromeRootId, desiredTree, []);
+    if (!movedRoot) {
+      throw new Error("Chrome 同步目录已不存在");
+    }
+    await moveChromeByDesiredTree(session, pending, operation, desiredTree, pending.chromeRootId,
+      movedRoot, responseMapping);
+    await assertActiveSession(session);
+    // 删除是不可逆步骤：再次读取服务端权威应用内容和修订号，任何变化都重新预览确认。
+    await assertFirstSyncApplicationUnchanged(session, pending, operation);
+    await assertPairScopeDisjoint(session, pending);
+    await removeObsoleteChromeNodes(session, pending, operation, desiredTree, pending.chromeRootId);
+    await assertActiveSession(session);
+    await orderChromeByDesiredTree(session, pending, operation, desiredTree, pending.chromeRootId);
+    await assertActiveSession(session);
+
+    let finalChrome = await waitForChromeTree(pending.chromeRootId, desiredTree, []);
+    if (!finalChrome || !verifyChromeProjection(finalChrome, desiredTree, operation)) {
+      throw new Error("Chrome 书签未达到确认的覆盖结果，请重试");
+    }
+    assertFirstSyncTreeChromeIds(desiredTree);
+    operation.desiredTree = cloneJson(desiredTree);
+    operation.acceptedTree = cloneJson(desiredTree);
+    operation.finalizeTree = cloneJson(desiredTree);
+    pending.operation = operation;
+    pending.tree = cloneJson(desiredTree);
+    pending.lastSyncError = null;
+    pending.updatedAt = Date.now();
+    await persistActiveSync(session, pending);
+    return await finalizeFirstSyncOverwrite(session, pending, finalChrome, desiredTree);
+  } catch (err) {
+    pending.operation = pending.operation || null;
+    pending.syncStatus = "retryable";
+    pending.lastError = safeErrorText(err);
+    pending.lastSyncError = pending.lastError;
+    pending.lastSyncAttemptAt = Date.now();
+    pending.updatedAt = Date.now();
+    if (err && err.requiresFreshOverwritePreview) {
+      pending.needsFreshPreview = true;
+      await persistActiveSync(session, pending);
+      return {
+        ok: true,
+        stale: true,
+        preview: await refreshPendingApplicationPreview(session, pending)
+      };
+    }
+    await persistActiveSync(session, pending);
+    throw err;
+  }
+}
+
+async function assertFirstSyncApplicationUnchanged (session, pending, operation) {
+  // 首次覆盖的回执不是普通 apply 回执，只读取内容修订，避免按普通操作 id 解析。
+  let state = await readAppSyncState(session, pending, null);
+  if (typeof state.appRevision !== "string"
+      || state.appRevision !== (operation.appRevision || pending.appRevision || operation.acceptedRevision)) {
+    let error = new Error("应用书签在确认后发生变化，已停止覆盖，请重新预览并确认");
+    error.requiresFreshOverwritePreview = true;
+    throw error;
+  }
+}
+
+async function refreshPendingApplicationPreview (session, pending) {
+  let selection = await resolveFirstSyncSelection(session, {
+    chromeRootId: pending.chromeRootId,
+    appRootBookmarkId: pending.appRootBookmarkId,
+    mode: "KEEP_APP"
+  });
+  await assertFirstSyncScope(session, selection, pending.pairId);
+  let payload = await requestOverwritePreview(session, selection, pending.pairId, "KEEP_APP");
+  return buildFirstSyncPreview(payload, selection, "KEEP_APP", pending.pairId, crypto.randomUUID());
+}
+
+function assertFirstSyncTreeChromeIds (nodes) {
+  (Array.isArray(nodes) ? nodes : []).forEach(function (node) {
+    if (!node || typeof node.chromeId !== "string" || node.chromeId === "") {
+      throw new Error("Chrome 覆盖结果缺少稳定条目 id，请重试");
+    }
+    assertFirstSyncTreeChromeIds(node.children);
+  });
+}
+
+async function finalizeFirstSyncOverwrite (session, pending, finalChrome, desiredTree) {
+  let operation = pending.operation;
+  if (!UUID_PATTERN.test(String(operation.finalizeOperationId || ""))) {
+    operation.finalizeOperationId = crypto.randomUUID();
+    pending.operation = operation;
+    await persistActiveSync(session, pending);
+  }
+  let response = await requestJson(bookmarkHost + "/bookmark/api/bookmark/sync/overwrite/finalize", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "jwt-token": session.token
+    },
+    body: JSON.stringify({
+      pairId: pending.pairId,
+      profileUuid: pending.profileUuid,
+      confirmationId: pending.confirmationOperationId,
+      finalizeOperationId: operation.finalizeOperationId,
+      tree: toApplySyncTree(desiredTree)
+    })
+  });
+  if (response.code === -1) {
+    await clearTokenIfCurrent(session.token);
+    throw new Error("登录已失效，请重新登录");
+  }
+  if (response.code !== 1 || !response.data || typeof response.data.revision !== "string"
+      || !Array.isArray(response.data.tree)) {
+    let message = response.message || "首次同步完成登记失败，请重试";
+    let error = new Error(message);
+    if (message.indexOf("首次同步确认后发生变化") >= 0) {
+      error.requiresFreshOverwritePreview = true;
+    }
+    throw error;
+  }
+  await assertActiveSession(session);
+  let now = Date.now();
+  let completed = Object.assign({}, pending, {
+    firstSyncPending: false,
+    firstSyncMode: null,
+    confirmationOperationId: null,
+    confirmationFingerprint: null,
+    confirmationAttempt: null,
+    confirmationPreview: null,
+    confirmationChromeSnapshot: null,
+    needsFreshPreview: false,
+    appRevision: null,
+    operation: null,
+    items: itemsFromAppTree(response.data.tree),
+    appBaseline: cloneJson(response.data.tree),
+    chromeBaseline: cloneJson(finalChrome.children || []),
+    chromeBaselineCompatibility: false,
+    tree: cloneJson(response.data.tree),
+    revision: response.data.revision,
+    syncStatus: "ready",
+    lastSyncError: null,
+    failedItems: [],
+    failedAppIds: [],
+    failedChromeIds: [],
+    protectedChromeIds: [],
+    retryCount: 0,
+    nextRetryAt: null,
+    autoRetry: false,
+    lastSyncedAt: now,
+    lastSyncAttemptAt: now,
+    updatedAt: now
+  });
+  delete completed.lastError;
+  await setVal(pairKey(session.userId, completed.pairId), completed);
+  await clearVal(pendingKey(session.userId, completed.pairId));
+  notifySyncStateChanged(completed.pairId);
+  await ensureSyncAlarm();
+  return { ok: true, pair: sanitizePair(completed) };
+}
+
+function toApplySyncTree (nodes) {
+  return (Array.isArray(nodes) ? nodes : []).map(function (node) {
+    let result = {
+      appId: Number.isInteger(node.appId) ? node.appId : null,
+      chromeId: node.chromeId ? String(node.chromeId) : null,
+      title: typeof node.title === "string" ? node.title : "",
+    };
+    if (typeof node.url === "string") {
+      result.url = node.url;
+    } else {
+      result.children = toApplySyncTree(node.children);
+    }
+    return result;
+  });
+}
+
 async function retrySyncPair (data) {
   let session = await getSessionAccount();
   if (!session) {
@@ -287,13 +942,30 @@ async function retrySyncPair (data) {
   if (!pending || pending.profileUuid !== currentProfileUuid) {
     throw new Error("没有可重试的同步请求");
   }
+  pending.lastError = null;
+  pending.updatedAt = Date.now();
+  if (pending.firstSyncPending && pending.confirmationAttempt) {
+    let attempt = pending.confirmationAttempt;
+    return confirmFirstSync({ preview: cloneJson(attempt.preview) });
+  }
+  if (pending.firstSyncPending && pending.needsFreshPreview) {
+    await setVal(pendingKey(session.userId, pending.pairId), pending);
+    return {
+      ok: true,
+      stale: true,
+      preview: await refreshPendingApplicationPreview(session, pending)
+    };
+  }
+  if (pending.firstSyncPending && pending.operation) {
+    // 首次覆盖的注册表已经由确认事务锁定校验；继续重试不得把同一 pending 目录对判为自重叠。
+    await setVal(pendingKey(session.userId, pending.pairId), pending);
+    return resumeFirstSyncOverwrite(session, pending);
+  }
   pending = await refreshPairScope(session, pending, false);
   if (pending.overlapPaused) {
     throw new Error(pending.overlapReason || "同步目录范围重叠，请先移开重叠目录");
   }
-  pending.lastError = null;
-  pending.updatedAt = Date.now();
-  await setVal(syncStateKey(session.userId, pending), pending);
+  await persistSyncState(session, pending);
   return mergePair(session, pending);
 }
 
@@ -498,13 +1170,13 @@ async function acceptStableAppPlan (session, pair, chromeRoot) {
       pair.lastSyncError = null;
       pair.updatedAt = Date.now();
       // 操作 id 与原始输入必须在请求前落盘，响应丢失后不能重新生成。
-      await setVal(pairKey(session.userId, pair.pairId), pair);
+      await persistActiveSync(session, pair);
       await assertActiveSession(session);
       await assertPairScopeDisjoint(session, pair);
       let response = await applyAppSyncState(session, pair, operation, []);
       rememberAcceptedOperation(operation, response);
       pair.updatedAt = Date.now();
-      await setVal(pairKey(session.userId, pair.pairId), pair);
+      await persistActiveSync(session, pair);
     }
 
     let latestState = await readAppSyncState(session, pair, operation.operationId);
@@ -525,7 +1197,7 @@ async function acceptStableAppPlan (session, pair, chromeRoot) {
       operation.chromeWriteIntent = null;
       pair.operation = operation;
       pair.updatedAt = Date.now();
-      await setVal(pairKey(session.userId, pair.pairId), pair);
+      await persistActiveSync(session, pair);
       return operation;
     }
 
@@ -570,7 +1242,7 @@ async function resumeChromePlan (session, pair, chromeRoot) {
   }
   pair.operation = operation;
   pair.updatedAt = Date.now();
-  await setVal(pairKey(session.userId, pair.pairId), pair);
+  await persistActiveSync(session, pair);
   return { replanned: false, operation };
 }
 
@@ -590,7 +1262,7 @@ async function replanFromFreshChrome (session, pair, state, accepted, chromeRoot
   pair.operation = replacement;
   pair.lastSyncError = null;
   pair.updatedAt = Date.now();
-  await setVal(pairKey(session.userId, pair.pairId), pair);
+  await persistActiveSync(session, pair);
   return { replanned: true, pair };
 }
 
@@ -877,7 +1549,7 @@ async function beginChromeWrite (session, pair, operation, intent) {
   operation.chromeWriteIntent = cloneJson(intent);
   pair.operation = operation;
   pair.updatedAt = Date.now();
-  await setVal(pairKey(session.userId, pair.pairId), pair);
+  await persistActiveSync(session, pair);
 }
 
 async function finishChromeWrite (session, pair, operation, intent) {
@@ -896,7 +1568,7 @@ async function finishChromeWrite (session, pair, operation, intent) {
   operation.chromeWriteIntent = null;
   pair.operation = operation;
   pair.updatedAt = Date.now();
-  await setVal(pairKey(session.userId, pair.pairId), pair);
+  await persistActiveSync(session, pair);
   return liveRoot;
 }
 
@@ -914,7 +1586,7 @@ async function recoverChromeWriteIntent (session, pair, operation, liveRoot, che
   operation.chromeWriteIntent = null;
   pair.operation = operation;
   pair.updatedAt = Date.now();
-  await setVal(pairKey(session.userId, pair.pairId), pair);
+  await persistActiveSync(session, pair);
   return true;
 }
 
@@ -1195,7 +1867,7 @@ async function applyChromePlan (session, pair, operation) {
   operation.finalizeCopyAssociations = cloneJson(associations);
   pair.operation = operation;
   pair.updatedAt = Date.now();
-  await setVal(pairKey(session.userId, pair.pairId), pair);
+  await persistActiveSync(session, pair);
   return finalizeChromePlan(session, pair, finalChrome);
 }
 
@@ -1240,7 +1912,7 @@ async function finalizeChromePlan (session, pair, finalChrome) {
     pair.copyAssociations = {};
     pair.operation = null;
     pair.updatedAt = Date.now();
-    await setVal(pairKey(session.userId, pair.pairId), pair);
+    await persistActiveSync(session, pair);
     return { completed: false, pair };
   }
 
@@ -1284,7 +1956,7 @@ async function replanAfterFinalizeStale (session, pair, state, accepted) {
   pair.operation = null;
   pair.lastSyncError = null;
   pair.updatedAt = Date.now();
-  await setVal(pairKey(session.userId, pair.pairId), pair);
+  await persistActiveSync(session, pair);
   return { completed: false, pair };
 }
 
@@ -1923,7 +2595,7 @@ async function reconcileChromeByServerResult (session, pair, nodes, parentId, ch
               'Chrome 无法创建该书签：' + safeErrorText(err), "chrome_create_rejected");
             pair.operation = operation;
             pair.updatedAt = Date.now();
-            await setVal(pairKey(session.userId, pair.pairId), pair);
+            await persistActiveSync(session, pair);
             continue;
           }
           chromeId = recoveredId;
@@ -1990,7 +2662,7 @@ async function moveChromeByDesiredTree (session, pair, operation, nodes, rootId,
                   'Chrome 无法更新该书签：' + safeErrorText(err), "chrome_update_rejected");
                 pair.operation = operation;
                 pair.updatedAt = Date.now();
-                await setVal(pairKey(session.userId, pair.pairId), pair);
+                await persistActiveSync(session, pair);
                 failed = true;
               }
             }
@@ -2028,7 +2700,7 @@ async function settleFailedChromeIntent (session, pair, operation, intent) {
   operation.chromeWriteIntent = null;
   pair.operation = operation;
   pair.updatedAt = Date.now();
-  await setVal(pairKey(session.userId, pair.pairId), pair);
+  await persistActiveSync(session, pair);
   return applied;
 }
 
@@ -2380,7 +3052,7 @@ async function mergePair (session, pending) {
   } catch (err) {
     pending.lastError = err && err.message ? err.message : "同步失败，请重试";
     pending.updatedAt = Date.now();
-    await setVal(syncStateKey(session.userId, pending), pending);
+    await persistSyncState(session, pending);
     throw err;
   }
 }
@@ -2429,7 +3101,7 @@ async function createChromeCopyWithIntent (session, pending, parentId, node, ope
   if (operation) {
     await beginChromeWrite(session, pending, operation, intent);
   } else {
-    await setVal(syncStateKey(session.userId, pending), pending);
+    await persistSyncState(session, pending);
   }
   await assertChromeParentChain(parentId, pending.chromeRootId);
   await assertActiveSession(session);
@@ -2445,14 +3117,14 @@ async function createChromeCopyWithIntent (session, pending, parentId, node, ope
   };
   pending.updatedAt = Date.now();
   // 即使创建后立即退出或切换账号，也先保存已创建条目的对应关系。
-  await setVal(syncStateKey(session.userId, pending), pending);
+  await persistSyncState(session, pending);
   await assertChromeNodeAtPosition(String(created.id), parentId, pending.chromeRootId, node.url == null);
   if (operation) {
     await finishChromeWrite(session, pending, operation, intent);
   }
   pending.inFlight = null;
   pending.updatedAt = Date.now();
-  await setVal(syncStateKey(session.userId, pending), pending);
+  await persistSyncState(session, pending);
   return String(created.id);
 }
 
@@ -2467,7 +3139,7 @@ async function recoverPermanentChromeCreateFailure (session, pair, operation, no
     operation.chromeWriteIntent = null;
     pair.operation = operation;
     pair.updatedAt = Date.now();
-    await setVal(pairKey(session.userId, pair.pairId), pair);
+    await persistActiveSync(session, pair);
     return null;
   }
   let intent = cloneJson(operation.chromeWriteIntent || {});
@@ -2487,7 +3159,7 @@ async function reconcilePendingCopies (session, pending, chromeRoot) {
   }
   pruneCopyAssociations(pending, index);
   pending.updatedAt = Date.now();
-  await setVal(syncStateKey(session.userId, pending), pending);
+  await persistSyncState(session, pending);
 }
 
 function reconcileInFlightCopy (pending, index) {
@@ -2656,7 +3328,7 @@ async function assertPairScopeDisjoint (session, pair) {
   }
   let scopeState = await refreshScopeStates(session.userId, pair.profileUuid,
     buildAppDirectories(snapshot.treeData));
-  let current = scopeState.pairs.find(function (item) {
+  let current = scopeState.pairs.concat(scopeState.pendings).find(function (item) {
     return item.pairId === pair.pairId;
   });
   if (current && current.overlapPaused) {
@@ -2674,7 +3346,9 @@ async function refreshScopeStates (userId, profileUuid, appDirectories) {
   let appById = new Map(appDirectories.map(function (item) {
     return [String(item.id), item];
   }));
-  let conflicts = buildScopeConflicts(pairs.concat(pendings), chromeIndex, appById);
+  let pairIds = new Set(pairs.map(function (item) { return item.pairId; }));
+  let visiblePendings = pendings.filter(function (item) { return !pairIds.has(item.pairId); });
+  let conflicts = buildScopeConflicts(pairs.concat(visiblePendings), chromeIndex, appById);
   function updateScope (item, storageKey) {
     let chromeNode = chromeIndex.nodes.get(String(item.chromeRootId));
     let appNode = appById.get(String(item.appRootBookmarkId));
@@ -3018,6 +3692,7 @@ function sanitizePending (pending) {
     appRootBookmarkId: pending.appRootBookmarkId,
     appRootTitle: pending.appRootTitle,
     lastError: pending.lastError || null,
+    firstSyncMode: pending.firstSyncMode || null,
     updatedAt: pending.updatedAt,
     overlapPaused: Boolean(pending.overlapPaused),
     overlapReason: pending.overlapReason || null

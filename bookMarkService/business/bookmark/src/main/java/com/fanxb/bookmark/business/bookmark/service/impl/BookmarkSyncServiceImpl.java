@@ -4,17 +4,26 @@ import com.fanxb.bookmark.business.api.UserApi;
 import com.fanxb.bookmark.business.bookmark.dao.BookmarkDao;
 import com.fanxb.bookmark.business.bookmark.dao.BookmarkSyncItemDao;
 import com.fanxb.bookmark.business.bookmark.dao.BookmarkSyncPairDao;
+import com.fanxb.bookmark.business.bookmark.constant.BookmarkSyncOverwriteDirection;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncApplyBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncApplyNodeBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncCopyBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncMergeBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncNodeBody;
+import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwriteConfirmBody;
+import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwriteFinalizeBody;
+import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwritePreviewBody;
 import com.fanxb.bookmark.business.bookmark.entity.po.BookmarkSyncItemPo;
 import com.fanxb.bookmark.business.bookmark.entity.po.BookmarkSyncPairPo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncAcceptedOperationVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncAffectedProfileVo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncApplyVo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncMergeVo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncNodeVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncOverwriteConfirmVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncOverwriteFinalizeVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncOverwritePreviewVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncOverwriteReceiptVo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncStateVo;
 import com.fanxb.bookmark.business.bookmark.service.BookmarkSyncService;
 import com.fanxb.bookmark.business.bookmark.service.PinYinService;
@@ -25,11 +34,14 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -108,6 +120,179 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
     }
 
     @Override
+    public BookmarkSyncOverwritePreviewVo previewOverwrite(int userId, BookmarkSyncOverwritePreviewBody body) {
+        if (body == null) {
+            throw new CustomException("覆盖预览请求不能为空");
+        }
+        validatePairParameters(body.getPairId(), body.getProfileUuid());
+        validateChromeTree(body.getChromeRootId(), body.getChromeTree());
+        OverwriteInput input = new OverwriteInput(body.getPairId(), body.getProfileUuid(), body.getChromeRootId(),
+                body.getChromeRootTitle(), body.getChromeRootParentId(), body.getAppRootBookmarkId(),
+                body.getDirection(), body.getChromeTree());
+        List<BookmarkSyncPairPo> pairs = loadUserPairs(userId);
+        BookmarkSyncPairPo pair = findPair(pairs, body.getPairId());
+        if (pair != null) {
+            validatePairBinding(pair, userId, body.getProfileUuid(), body.getChromeRootId(),
+                    body.getAppRootBookmarkId());
+        }
+        Bookmark root = bookmarkDao.selectByUserAndId(userId, body.getAppRootBookmarkId());
+        requireOverwriteRoot(root);
+        Map<Integer, Bookmark> pairRoots = loadPairRoots(userId, pairs, root);
+        validateOverwriteRegistration(root, input, pairs, pairRoots);
+        ApplicationSnapshot snapshot = loadApplicationSnapshot(root);
+        SyncMappingContext mappings = pair == null || isPendingApplicationOverwrite(pair)
+                ? new SyncMappingContext() : loadSyncMappings(pair.getPairId());
+        return buildOverwritePreview(userId, input, root, snapshot, mappings, pairs, pairRoots);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public BookmarkSyncOverwriteConfirmVo confirmOverwrite(int userId, BookmarkSyncOverwriteConfirmBody body) {
+        if (body == null) {
+            throw new CustomException("覆盖确认请求不能为空");
+        }
+        validatePairParameters(body.getPairId(), body.getProfileUuid());
+        String operationId = normalizeRequiredOperationId(body.getOperationId());
+        OverwriteInput input = new OverwriteInput(body.getPairId(), body.getProfileUuid(), body.getChromeRootId(),
+                body.getChromeRootTitle(), body.getChromeRootParentId(), body.getAppRootBookmarkId(),
+                body.getDirection(), body.getChromeTree());
+        validateChromeTree(body.getChromeRootId(), body.getChromeTree());
+
+        List<BookmarkSyncPairPo> pairs = loadUserPairsForUpdate(userId);
+        BookmarkSyncPairPo pair = pairDao.selectByPairId(body.getPairId());
+        boolean reconfirmPendingApplication = false;
+        boolean replayMismatch = false;
+        if (pair != null) {
+            validatePairBinding(pair, userId, body.getProfileUuid(), body.getChromeRootId(),
+                    body.getAppRootBookmarkId());
+            BookmarkSyncOverwriteReceiptVo receipt = findOverwriteReceipt(pair, operationId);
+            if (receipt != null && matchesOverwriteReceipt(receipt, body)) {
+                return BookmarkSyncOverwriteConfirmVo.accepted(pair.getPairId(), operationId, receipt.getRevision(),
+                        receipt.getTree(), true);
+            }
+            if (body.isReceiptOnly()) {
+                return BookmarkSyncOverwriteConfirmVo.stale(null);
+            }
+            replayMismatch = receipt != null;
+            reconfirmPendingApplication = isPendingApplicationOverwrite(pair)
+                    && BookmarkSyncOverwriteDirection.KEEP_APP.equals(body.getDirection());
+            if (!reconfirmPendingApplication && (receipt == null || replayMismatch)) {
+                throw new CustomException("同步目录对已建立，请重新开始首次同步");
+            }
+        }
+        if (body.isReceiptOnly()) {
+            return BookmarkSyncOverwriteConfirmVo.stale(null);
+        }
+
+        // 账号注册表锁后按 id 升序锁定全部已注册应用根目录，影响计算不得读取旧快照。
+        Map<Integer, Bookmark> pairRoots = lockAllPairRoots(userId, pairs, body.getAppRootBookmarkId());
+        Bookmark root = pairRoots.get(body.getAppRootBookmarkId());
+        requireOverwriteRoot(root);
+        validateOverwriteRegistration(root, input, pairs, pairRoots);
+        String rootPath = root.getPath() + "." + root.getBookmarkId();
+        ApplicationSnapshot snapshot = new ApplicationSnapshot(root, rootPath,
+                bookmarkDao.getSubtreeByPathForUpdate(userId, rootPath));
+        SyncMappingContext mappings = new SyncMappingContext();
+        List<BookmarkSyncNodeVo> appTree = buildProjection(snapshot, mappings, snapshot.rootPath());
+        String appRevision = calculateApplicationRevision(appTree);
+        List<BookmarkSyncAffectedProfileVo> affected = affectedProfiles(input.pairId(), root, pairs, pairRoots);
+        String fingerprint = calculateOverwriteFingerprint(userId, input, root, appRevision, affected);
+        if (replayMismatch || !Objects.equals(fingerprint, body.getFingerprint())) {
+            BookmarkSyncOverwritePreviewVo fresh = buildOverwritePreview(userId, input, root, snapshot, mappings,
+                    pairs, pairRoots);
+            return BookmarkSyncOverwriteConfirmVo.stale(fresh);
+        }
+
+        OverwritePlan plan = buildOverwritePlan(body.getDirection(), appTree, body.getChromeTree());
+        if (reconfirmPendingApplication) {
+            clearOverwriteMappings(pair.getPairId());
+        } else {
+            pair = createOverwritePair(userId, input);
+        }
+        if (BookmarkSyncOverwriteDirection.KEEP_BROWSER.equals(body.getDirection())) {
+            BookmarkSyncApplyBody applyBody = overwriteApplyBody(body.getPairId(), body.getProfileUuid(),
+                    appRevision, operationId, plan.tree());
+            DesiredTree desired = validateDesiredTree(applyBody, snapshot, mappings, pair);
+            ApplyContext context = new ApplyContext(userId, pair.getPairId(), snapshot, mappings);
+            deleteStaleMappings(context);
+            applyChildren(context, snapshot.rootPath(), desired.nodes());
+            deleteObsoleteNodes(context, desired.existingAppIds());
+            List<BookmarkSyncNodeVo> applied = buildAppliedProjection(desired.nodes());
+            String revision = calculateRevision(applied);
+            recordOverwriteReceipt(pair, operationId, body.getDirection(), body.getFingerprint(), body.getChromeTree(),
+                    revision, plan.deletedCount(), affected, applied);
+            if (context.applicationWritten) {
+                userApi.versionPlus(userId);
+            }
+            return BookmarkSyncOverwriteConfirmVo.accepted(pair.getPairId(), operationId, revision, applied, false);
+        }
+
+        BookmarkSyncApplyBody applyBody = overwriteApplyBody(body.getPairId(), body.getProfileUuid(), appRevision,
+                operationId, plan.tree());
+        DesiredTree desired = validateDesiredTree(applyBody, snapshot, mappings, pair);
+        ApplyContext context = new ApplyContext(userId, pair.getPairId(), snapshot, mappings);
+        ensureOverwriteMappings(context, desired.nodes());
+        List<BookmarkSyncNodeVo> tree = buildAppliedProjection(desired.nodes());
+        recordOverwriteReceipt(pair, operationId, body.getDirection(), body.getFingerprint(), body.getChromeTree(),
+                appRevision, plan.deletedCount(), affected, tree);
+        return BookmarkSyncOverwriteConfirmVo.accepted(pair.getPairId(), operationId, appRevision, tree, false);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public BookmarkSyncOverwriteFinalizeVo finalizeOverwrite(int userId, BookmarkSyncOverwriteFinalizeBody body) {
+        if (body == null) {
+            throw new CustomException("覆盖完成请求不能为空");
+        }
+        validatePairParameters(body.getPairId(), body.getProfileUuid());
+        String confirmationId = normalizeRequiredOperationId(body.getConfirmationId());
+        String finalizeOperationId = normalizeRequiredOperationId(body.getFinalizeOperationId());
+        loadUserPairsForUpdate(userId);
+        BookmarkSyncPairPo pair = loadPair(userId, body.getPairId(), body.getProfileUuid());
+        BookmarkSyncOverwriteReceiptVo receipt = findOverwriteReceipt(pair, confirmationId);
+        if (receipt == null) {
+            throw new CustomException("首次同步确认记录不存在或已失效");
+        }
+        if (!BookmarkSyncOverwriteDirection.KEEP_APP.equals(receipt.getDirection())) {
+            throw new CustomException("当前首次同步不需要 Chrome 写入完成确认");
+        }
+        if (receipt.getFinalizeOperationId() != null) {
+            if (Objects.equals(receipt.getFinalizeOperationId(), finalizeOperationId)) {
+                return new BookmarkSyncOverwriteFinalizeVo(finalizeOperationId, receipt.getRevision(), receipt.getTree(),
+                        true);
+            }
+            throw new CustomException("首次同步完成操作已变化，请重试");
+        }
+
+        Bookmark root = bookmarkDao.selectForUpdate(userId, pair.getAppRootBookmarkId());
+        requireOverwriteRoot(root);
+        String rootPath = root.getPath() + "." + root.getBookmarkId();
+        ApplicationSnapshot current = new ApplicationSnapshot(root, rootPath,
+                bookmarkDao.getSubtreeByPathForUpdate(userId, rootPath));
+        String currentAppRevision = calculateApplicationRevision(
+                buildProjection(current, new SyncMappingContext(), current.rootPath()));
+        if (!Objects.equals(receipt.getRevision(), currentAppRevision)) {
+            throw new CustomException("应用书签在首次同步确认后发生变化，请重新预览并确认");
+        }
+        SyncMappingContext mappings = loadSyncMappingsForUpdate(pair.getPairId());
+        BookmarkSyncApplyBody applyBody = new BookmarkSyncApplyBody();
+        applyBody.setPairId(pair.getPairId());
+        applyBody.setProfileUuid(pair.getProfileUuid());
+        applyBody.setRevision(receipt.getRevision());
+        applyBody.setOperationId(finalizeOperationId);
+        applyBody.setTree(body.getTree());
+        DesiredTree desired = validateDesiredTree(applyBody, current, mappings, pair);
+        validateFinalizedTree(receipt.getTree(), desired.nodes());
+        ensureOverwriteMappings(new ApplyContext(userId, pair.getPairId(), current, mappings), desired.nodes());
+        List<BookmarkSyncNodeVo> tree = buildAppliedProjection(desired.nodes());
+        receipt.setFinalizeOperationId(finalizeOperationId);
+        receipt.setTree(tree);
+        receipt.setAcceptedAt(System.currentTimeMillis());
+        recordOverwriteReceipt(pair, finalizeOperationId, receipt);
+        return new BookmarkSyncOverwriteFinalizeVo(finalizeOperationId, receipt.getRevision(), tree, false);
+    }
+
+    @Override
     public BookmarkSyncStateVo getState(int userId, String pairId, String profileUuid) {
         return getState(userId, pairId, profileUuid, null);
     }
@@ -173,6 +358,446 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         return new BookmarkSyncApplyVo(operationId, revision, tree, false);
     }
 
+    private List<BookmarkSyncPairPo> loadUserPairs(int userId) {
+        List<BookmarkSyncPairPo> pairs = pairDao.selectByUser(userId);
+        return pairs == null ? new ArrayList<>() : new ArrayList<>(pairs);
+    }
+
+    private List<BookmarkSyncPairPo> loadUserPairsForUpdate(int userId) {
+        List<BookmarkSyncPairPo> pairs = pairDao.selectByUserForUpdate(userId);
+        return pairs == null ? new ArrayList<>() : new ArrayList<>(pairs);
+    }
+
+    private BookmarkSyncPairPo findPair(List<BookmarkSyncPairPo> pairs, String pairId) {
+        return pairs.stream().filter(item -> Objects.equals(item.getPairId(), pairId)).findFirst().orElse(null);
+    }
+
+    private List<BookmarkSyncPairPo> filterProfilePairs(List<BookmarkSyncPairPo> pairs, String profileUuid) {
+        List<BookmarkSyncPairPo> result = new ArrayList<>();
+        for (BookmarkSyncPairPo pair : pairs) {
+            if (Objects.equals(pair.getProfileUuid(), profileUuid)) {
+                result.add(pair);
+            }
+        }
+        return result;
+    }
+
+    private Map<Integer, Bookmark> loadPairRoots(int userId, List<BookmarkSyncPairPo> pairs, Bookmark selectedRoot) {
+        Map<Integer, Bookmark> result = new HashMap<>();
+        result.put(selectedRoot.getBookmarkId(), selectedRoot);
+        for (BookmarkSyncPairPo pair : pairs) {
+            if (pair.getAppRootBookmarkId() == null || result.containsKey(pair.getAppRootBookmarkId())) {
+                continue;
+            }
+            Bookmark root = bookmarkDao.selectByUserAndId(userId, pair.getAppRootBookmarkId());
+            if (root != null) {
+                result.put(root.getBookmarkId(), root);
+            }
+        }
+        return result;
+    }
+
+    private void requireOverwriteRoot(Bookmark root) {
+        if (root == null) {
+            throw new CustomException("应用同步目录不存在或无权访问");
+        }
+        if (!Objects.equals(Bookmark.FOLDER_TYPE, root.getType())) {
+            throw new CustomException("所选应用书签不是目录");
+        }
+    }
+
+    private void validateOverwriteRegistration(Bookmark selectedRoot, OverwriteInput input,
+            List<BookmarkSyncPairPo> pairs, Map<Integer, Bookmark> roots) {
+        String selectedPath = fullPath(selectedRoot);
+        for (BookmarkSyncPairPo pair : pairs) {
+            if (Objects.equals(pair.getPairId(), input.pairId())) {
+                continue;
+            }
+            if (!Objects.equals(pair.getProfileUuid(), input.profileUuid())) {
+                continue;
+            }
+            if (Objects.equals(pair.getChromeRootId(), input.chromeRootId())) {
+                throw new CustomException("该 Chrome 目录已建立同步配对");
+            }
+            Bookmark otherRoot = roots.get(pair.getAppRootBookmarkId());
+            if (otherRoot != null && pathsOverlap(selectedPath, fullPath(otherRoot))) {
+                throw new CustomException("同步目录范围重叠，请先移开重叠目录");
+            }
+        }
+    }
+
+    private List<BookmarkSyncAffectedProfileVo> affectedProfiles(String excludePairId, Bookmark selectedRoot,
+            List<BookmarkSyncPairPo> pairs, Map<Integer, Bookmark> roots) {
+        String selectedPath = fullPath(selectedRoot);
+        List<BookmarkSyncAffectedProfileVo> result = new ArrayList<>();
+        for (BookmarkSyncPairPo pair : pairs) {
+            if (Objects.equals(pair.getPairId(), excludePairId)) {
+                continue;
+            }
+            Bookmark otherRoot = roots.get(pair.getAppRootBookmarkId());
+            if (otherRoot != null && pathsOverlap(selectedPath, fullPath(otherRoot))) {
+                result.add(new BookmarkSyncAffectedProfileVo(pair.getProfileUuid(), pair.getPairId(),
+                        pair.getAppRootBookmarkId()));
+            }
+        }
+        result.sort(Comparator.comparing(BookmarkSyncAffectedProfileVo::getProfileUuid)
+                .thenComparing(BookmarkSyncAffectedProfileVo::getPairId));
+        return result;
+    }
+
+    private BookmarkSyncOverwritePreviewVo buildOverwritePreview(int userId, OverwriteInput input, Bookmark root,
+            ApplicationSnapshot snapshot, SyncMappingContext mappings, List<BookmarkSyncPairPo> pairs,
+            Map<Integer, Bookmark> pairRoots) {
+        List<BookmarkSyncNodeVo> appTree = buildProjection(snapshot, mappings, snapshot.rootPath());
+        String appRevision = calculateApplicationRevision(appTree);
+        List<BookmarkSyncAffectedProfileVo> affected = affectedProfiles(input.pairId(), root, pairs, pairRoots);
+        OverwritePlan plan = buildOverwritePlan(input.direction(), appTree, input.chromeTree());
+        String fingerprint = calculateOverwriteFingerprint(userId, input, root, appRevision, affected);
+        return new BookmarkSyncOverwritePreviewVo(input.pairId(), input.direction(), fingerprint, appRevision,
+                plan.deletedCount(), affected, plan.tree());
+    }
+
+    private OverwritePlan buildOverwritePlan(String direction, List<BookmarkSyncNodeVo> appTree,
+            List<BookmarkSyncNodeBody> chromeTree) {
+        List<BookmarkSyncNodeVo> chromeNodes = toBookmarkSyncNodes(chromeTree);
+        Set<Integer> matchedAppIds = new HashSet<>();
+        Set<String> matchedChromeIds = new HashSet<>();
+        List<BookmarkSyncNodeVo> tree;
+        if (BookmarkSyncOverwriteDirection.KEEP_APP.equals(direction)) {
+            tree = matchOverwriteNodes(appTree, chromeNodes, true, matchedAppIds, matchedChromeIds);
+        } else if (BookmarkSyncOverwriteDirection.KEEP_BROWSER.equals(direction)) {
+            tree = matchOverwriteNodes(chromeNodes, appTree, false, matchedAppIds, matchedChromeIds);
+        } else {
+            throw new CustomException("覆盖方向不正确");
+        }
+        int deletedCount = 0;
+        if (BookmarkSyncOverwriteDirection.KEEP_BROWSER.equals(direction)) {
+            for (BookmarkSyncNodeVo node : flattenSyncNodes(appTree)) {
+                if (node.getAppId() != null && !matchedAppIds.contains(node.getAppId())) {
+                    deletedCount++;
+                }
+            }
+        } else {
+            for (BookmarkSyncNodeVo node : flattenSyncNodes(chromeNodes)) {
+                if (node.getChromeId() != null && !matchedChromeIds.contains(node.getChromeId())) {
+                    deletedCount++;
+                }
+            }
+        }
+        return new OverwritePlan(tree, deletedCount);
+    }
+
+    private List<BookmarkSyncNodeVo> matchOverwriteNodes(List<BookmarkSyncNodeVo> source,
+            List<BookmarkSyncNodeVo> destination, boolean sourceIsApp, Set<Integer> matchedAppIds,
+            Set<String> matchedChromeIds) {
+        List<BookmarkSyncNodeVo> available = new ArrayList<>(destination);
+        List<BookmarkSyncNodeVo> result = new ArrayList<>(source.size());
+        for (BookmarkSyncNodeVo sourceNode : source) {
+            BookmarkSyncNodeVo matched = null;
+            String key = overwriteMatchKey(sourceNode);
+            for (int i = 0; i < available.size(); i++) {
+                if (Objects.equals(key, overwriteMatchKey(available.get(i)))) {
+                    matched = available.remove(i);
+                    break;
+                }
+            }
+            BookmarkSyncNodeVo output = new BookmarkSyncNodeVo();
+            output.setTitle(sourceNode.getTitle());
+            output.setUrl(sourceNode.getUrl());
+            if (sourceIsApp) {
+                output.setAppId(sourceNode.getAppId());
+                if (matched != null) {
+                    output.setChromeId(matched.getChromeId());
+                    if (matched.getChromeId() != null) {
+                        matchedChromeIds.add(matched.getChromeId());
+                    }
+                }
+            } else {
+                output.setChromeId(sourceNode.getChromeId());
+                if (matched != null) {
+                    output.setAppId(matched.getAppId());
+                    if (matched.getAppId() != null) {
+                        matchedAppIds.add(matched.getAppId());
+                    }
+                }
+            }
+            if (sourceNode.getUrl() == null) {
+                List<BookmarkSyncNodeVo> sourceChildren = sourceNode.getChildren() == null ? List.of()
+                        : sourceNode.getChildren();
+                List<BookmarkSyncNodeVo> destinationChildren = matched == null || matched.getChildren() == null
+                        ? List.of() : matched.getChildren();
+                output.setChildren(matchOverwriteNodes(sourceChildren, destinationChildren, sourceIsApp,
+                        matchedAppIds, matchedChromeIds));
+            }
+            result.add(output);
+        }
+        return result;
+    }
+
+    private String overwriteMatchKey(BookmarkSyncNodeVo node) {
+        if (node.getUrl() == null) {
+            return "folder:" + node.getTitle();
+        }
+        return "bookmark:" + node.getTitle() + "\u0000" + canonicalOverwriteUrl(node.getUrl());
+    }
+
+    private String canonicalOverwriteUrl(String value) {
+        try {
+            URI uri = new URI(value).normalize();
+            if (uri.getScheme() == null || uri.getHost() == null) {
+                return value;
+            }
+            String scheme = uri.getScheme().toLowerCase();
+            String host = uri.getHost().toLowerCase();
+            String path = uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
+            StringBuilder result = new StringBuilder(scheme).append("://");
+            if (uri.getRawUserInfo() != null) {
+                result.append(uri.getRawUserInfo()).append('@');
+            }
+            result.append(host);
+            if (uri.getPort() >= 0) {
+                result.append(':').append(uri.getPort());
+            }
+            result.append(path);
+            if (uri.getRawQuery() != null) {
+                result.append('?').append(uri.getRawQuery());
+            }
+            if (uri.getRawFragment() != null) {
+                result.append('#').append(uri.getRawFragment());
+            }
+            return result.toString();
+        } catch (URISyntaxException e) {
+            return value;
+        }
+    }
+
+    private List<BookmarkSyncNodeVo> toBookmarkSyncNodes(List<BookmarkSyncNodeBody> nodes) {
+        if (nodes == null) {
+            return List.of();
+        }
+        List<BookmarkSyncNodeVo> result = new ArrayList<>();
+        for (BookmarkSyncNodeBody node : nodes) {
+            BookmarkSyncNodeVo value = new BookmarkSyncNodeVo();
+            value.setChromeId(node.getId());
+            value.setTitle(node.getTitle());
+            value.setUrl(node.getUrl());
+            if (node.getUrl() == null) {
+                value.setChildren(toBookmarkSyncNodes(node.getChildren()));
+            }
+            result.add(value);
+        }
+        return result;
+    }
+
+    private List<BookmarkSyncNodeVo> flattenSyncNodes(List<BookmarkSyncNodeVo> nodes) {
+        List<BookmarkSyncNodeVo> result = new ArrayList<>();
+        if (nodes == null) {
+            return result;
+        }
+        for (BookmarkSyncNodeVo node : nodes) {
+            result.add(node);
+            result.addAll(flattenSyncNodes(node.getChildren()));
+        }
+        return result;
+    }
+
+    private String calculateOverwriteFingerprint(int userId, OverwriteInput input, Bookmark root,
+            String appRevision, List<BookmarkSyncAffectedProfileVo> affected) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            updateFingerprintString(digest, "bookmark-sync-overwrite-v1");
+            updateRevisionInt(digest, userId);
+            updateFingerprintString(digest, input.pairId());
+            updateFingerprintString(digest, input.profileUuid());
+            updateFingerprintString(digest, input.chromeRootId());
+            updateFingerprintString(digest, input.chromeRootTitle());
+            updateFingerprintString(digest, input.chromeRootParentId());
+            updateRevisionInt(digest, input.appRootBookmarkId());
+            updateFingerprintString(digest, fullPath(root));
+            updateFingerprintString(digest, root.getName());
+            updateFingerprintString(digest, input.direction());
+            updateFingerprintString(digest, appRevision);
+            updateFingerprintChromeNodes(digest, input.chromeTree());
+            updateRevisionInt(digest, affected.size());
+            for (BookmarkSyncAffectedProfileVo item : affected) {
+                updateFingerprintString(digest, item.getProfileUuid());
+                updateFingerprintString(digest, item.getPairId());
+                updateRevisionInt(digest, item.getAppRootBookmarkId());
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("当前 JVM 不支持 SHA-256", e);
+        }
+    }
+
+    private void updateFingerprintChromeNodes(MessageDigest digest, List<BookmarkSyncNodeBody> nodes) {
+        if (nodes == null) {
+            updateRevisionInt(digest, -1);
+            return;
+        }
+        updateRevisionInt(digest, nodes.size());
+        for (BookmarkSyncNodeBody node : nodes) {
+            updateFingerprintString(digest, node.getId());
+            updateFingerprintString(digest, node.getTitle());
+            updateFingerprintString(digest, node.getUrl());
+            updateFingerprintChromeNodes(digest, node.getChildren());
+        }
+    }
+
+    private void updateFingerprintString(MessageDigest digest, String value) {
+        if (value == null) {
+            updateRevisionInt(digest, -1);
+            return;
+        }
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        updateRevisionInt(digest, bytes.length);
+        digest.update(bytes);
+    }
+
+    private BookmarkSyncPairPo createOverwritePair(int userId, OverwriteInput input) {
+        long now = System.currentTimeMillis();
+        BookmarkSyncPairPo pair = new BookmarkSyncPairPo();
+        pair.setPairId(input.pairId());
+        pair.setUserId(userId);
+        pair.setProfileUuid(input.profileUuid());
+        pair.setChromeRootId(input.chromeRootId());
+        pair.setAppRootBookmarkId(input.appRootBookmarkId());
+        pair.setCreateTime(now);
+        pair.setUpdateTime(now);
+        pairDao.insert(pair);
+        return pair;
+    }
+
+    private BookmarkSyncApplyBody overwriteApplyBody(String pairId, String profileUuid, String revision,
+            String operationId, List<BookmarkSyncNodeVo> tree) {
+        BookmarkSyncApplyBody body = new BookmarkSyncApplyBody();
+        body.setPairId(pairId);
+        body.setProfileUuid(profileUuid);
+        body.setRevision(revision);
+        body.setOperationId(operationId);
+        body.setTree(toApplyNodes(tree));
+        return body;
+    }
+
+    private List<BookmarkSyncApplyNodeBody> toApplyNodes(List<BookmarkSyncNodeVo> nodes) {
+        List<BookmarkSyncApplyNodeBody> result = new ArrayList<>();
+        if (nodes == null) {
+            return result;
+        }
+        for (BookmarkSyncNodeVo node : nodes) {
+            BookmarkSyncApplyNodeBody value = new BookmarkSyncApplyNodeBody();
+            value.setAppId(node.getAppId());
+            value.setChromeId(node.getChromeId());
+            value.setTitle(node.getTitle());
+            value.setUrl(node.getUrl());
+            if (node.getUrl() == null) {
+                value.setChildren(toApplyNodes(node.getChildren()));
+            }
+            result.add(value);
+        }
+        return result;
+    }
+
+    private void ensureOverwriteMappings(ApplyContext context, List<ResolvedNode> nodes) {
+        for (ResolvedNode node : nodes) {
+            if (node.effectiveChromeId != null) {
+                ensureMapping(context, node);
+            }
+            ensureOverwriteMappings(context, node.children);
+        }
+    }
+
+    private void validateFinalizedTree(List<BookmarkSyncNodeVo> accepted, List<ResolvedNode> submitted) {
+        if (accepted == null || accepted.size() != submitted.size()) {
+            throw new CustomException("首次同步完成结果与确认预览不一致");
+        }
+        for (int i = 0; i < accepted.size(); i++) {
+            BookmarkSyncNodeVo expected = accepted.get(i);
+            ResolvedNode actual = submitted.get(i);
+            if (!Objects.equals(expected.getAppId(), actual.appId)
+                    || !Objects.equals(expected.getTitle(), actual.body.getTitle())
+                    || !Objects.equals(expected.getUrl(), actual.body.getUrl())
+                    || actual.effectiveChromeId == null
+                    || !Objects.equals(actual.body.getChromeId(), actual.effectiveChromeId)) {
+                throw new CustomException("首次同步完成结果与确认预览不一致");
+            }
+            validateFinalizedTree(expected.getChildren() == null ? List.of() : expected.getChildren(), actual.children);
+        }
+    }
+
+    private void recordOverwriteReceipt(BookmarkSyncPairPo pair, String operationId, String direction,
+            String fingerprint, List<BookmarkSyncNodeBody> chromeTree, String revision, int deletedCount,
+            List<BookmarkSyncAffectedProfileVo> affected, List<BookmarkSyncNodeVo> tree) {
+        BookmarkSyncOverwriteReceiptVo receipt = new BookmarkSyncOverwriteReceiptVo(operationId, null, pair.getPairId(),
+                direction, fingerprint, calculateChromeTreeHash(chromeTree), revision, deletedCount, affected, tree,
+                System.currentTimeMillis());
+        recordOverwriteReceipt(pair, operationId, receipt);
+    }
+
+    private boolean matchesOverwriteReceipt(BookmarkSyncOverwriteReceiptVo receipt,
+            BookmarkSyncOverwriteConfirmBody body) {
+        return Objects.equals(receipt.getPairId(), body.getPairId())
+                && Objects.equals(receipt.getDirection(), body.getDirection())
+                && Objects.equals(receipt.getFingerprint(), body.getFingerprint())
+                && Objects.equals(receipt.getChromeTreeHash(), calculateChromeTreeHash(body.getChromeTree()));
+    }
+
+    private void recordOverwriteReceipt(BookmarkSyncPairPo pair, String operationId,
+            BookmarkSyncOverwriteReceiptVo receipt) {
+        String result = JsonUtil.obj2String(receipt);
+        long now = System.currentTimeMillis();
+        if (result == null || pairDao.updateAcceptedOperation(pair.getPairId(), operationId, now, result, now) != 1) {
+            throw new CustomException("保存首次同步确认结果失败，请重试");
+        }
+        pair.setLastOperationId(operationId);
+        pair.setLastOperationAcceptedAt(now);
+        pair.setLastOperationResult(result);
+        pair.setUpdateTime(now);
+    }
+
+    private BookmarkSyncOverwriteReceiptVo findOverwriteReceipt(BookmarkSyncPairPo pair, String confirmationId) {
+        if (pair.getLastOperationResult() == null || pair.getLastOperationResult().isBlank()) {
+            return null;
+        }
+        BookmarkSyncOverwriteReceiptVo receipt = JsonUtil.string2Obj(pair.getLastOperationResult(),
+                BookmarkSyncOverwriteReceiptVo.class);
+        if (receipt == null || !Objects.equals(confirmationId, receipt.getConfirmationId())
+                || receipt.getTree() == null || receipt.getRevision() == null) {
+            return null;
+        }
+        return receipt;
+    }
+
+    private record OverwriteInput(String pairId, String profileUuid, String chromeRootId, String chromeRootTitle,
+            String chromeRootParentId, Integer appRootBookmarkId, String direction,
+            List<BookmarkSyncNodeBody> chromeTree) {
+    }
+
+    private record OverwritePlan(List<BookmarkSyncNodeVo> tree, int deletedCount) {
+    }
+
+    private boolean isPendingApplicationOverwrite(BookmarkSyncPairPo pair) {
+        if (pair.getLastOperationResult() == null || pair.getLastOperationResult().isBlank()) {
+            return false;
+        }
+        BookmarkSyncOverwriteReceiptVo receipt = JsonUtil.string2Obj(pair.getLastOperationResult(),
+                BookmarkSyncOverwriteReceiptVo.class);
+        return receipt != null && BookmarkSyncOverwriteDirection.KEEP_APP.equals(receipt.getDirection())
+                && receipt.getFinalizeOperationId() == null;
+    }
+
+    private void clearOverwriteMappings(String pairId) {
+        List<BookmarkSyncItemPo> items = itemDao.selectByPairIdForUpdate(pairId);
+        if (items == null) {
+            return;
+        }
+        for (BookmarkSyncItemPo item : items) {
+            if (item.getId() != null) {
+                itemDao.deleteById(item.getId());
+            }
+        }
+    }
+
     private BookmarkSyncPairPo requirePair(int userId, String pairId, String profileUuid) {
         validatePairParameters(pairId, profileUuid);
         return loadPair(userId, pairId, profileUuid);
@@ -206,6 +831,27 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         if (!exists) {
             pairs.add(pair);
         }
+    }
+
+    private Map<Integer, Bookmark> lockAllPairRoots(int userId, List<BookmarkSyncPairPo> pairs,
+            Integer selectedRootId) {
+        Set<Integer> rootIds = new TreeSet<>();
+        for (BookmarkSyncPairPo item : pairs) {
+            if (item.getAppRootBookmarkId() != null) {
+                rootIds.add(item.getAppRootBookmarkId());
+            }
+        }
+        if (selectedRootId != null) {
+            rootIds.add(selectedRootId);
+        }
+        Map<Integer, Bookmark> roots = new HashMap<>();
+        for (Integer rootId : rootIds) {
+            Bookmark root = bookmarkDao.selectForUpdate(userId, rootId);
+            if (root != null) {
+                roots.put(rootId, root);
+            }
+        }
+        return roots;
     }
 
     private Map<Integer, Bookmark> lockProfileRoots(int userId, List<BookmarkSyncPairPo> pairs,
@@ -284,8 +930,8 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
     private BookmarkSyncStateVo buildState(ApplicationSnapshot snapshot, SyncMappingContext mappings,
             BookmarkSyncPairPo pair, String requestedOperationId) {
         List<BookmarkSyncNodeVo> tree = buildProjection(snapshot, mappings, snapshot.rootPath());
-        return new BookmarkSyncStateVo(pair.getPairId(), calculateRevision(tree), tree,
-                findAcceptedOperation(pair, requestedOperationId));
+        return new BookmarkSyncStateVo(pair.getPairId(), calculateRevision(tree),
+                calculateApplicationRevision(tree), tree, findAcceptedOperation(pair, requestedOperationId));
     }
 
     private String normalizeOptionalOperationId(String operationId) {
@@ -360,6 +1006,43 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             digest.update("bookmark-sync-v1".getBytes(StandardCharsets.UTF_8));
             updateRevisionNodes(digest, tree);
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("当前 JVM 不支持 SHA-256", e);
+        }
+    }
+
+    private String calculateApplicationRevision(List<BookmarkSyncNodeVo> tree) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update("bookmark-sync-app-v1".getBytes(StandardCharsets.UTF_8));
+            updateApplicationRevisionNodes(digest, tree);
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("当前 JVM 不支持 SHA-256", e);
+        }
+    }
+
+    private void updateApplicationRevisionNodes(MessageDigest digest, List<BookmarkSyncNodeVo> nodes) {
+        if (nodes == null) {
+            updateRevisionInt(digest, -1);
+            return;
+        }
+        updateRevisionInt(digest, nodes.size());
+        for (BookmarkSyncNodeVo node : nodes) {
+            updateRevisionInt(digest, node.getAppId() == null ? 0 : node.getAppId());
+            updateRevisionInt(digest, node.getUrl() == null ? 1 : 0);
+            updateRevisionString(digest, node.getTitle());
+            updateRevisionString(digest, node.getUrl());
+            updateApplicationRevisionNodes(digest, node.getChildren());
+        }
+    }
+
+    private String calculateChromeTreeHash(List<BookmarkSyncNodeBody> nodes) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update("bookmark-sync-chrome-input-v1".getBytes(StandardCharsets.UTF_8));
+            updateFingerprintChromeNodes(digest, nodes);
             return HexFormat.of().formatHex(digest.digest());
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("当前 JVM 不支持 SHA-256", e);
@@ -874,14 +1557,18 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
     }
 
     private ChromeTreeIndex validateChromeTree(BookmarkSyncMergeBody body) {
-        if (body.getChromeRootId() == null || body.getChromeRootId().isBlank()) {
+        return validateChromeTree(body.getChromeRootId(), body.getChromeTree());
+    }
+
+    private ChromeTreeIndex validateChromeTree(String chromeRootId, List<BookmarkSyncNodeBody> chromeTree) {
+        if (chromeRootId == null || chromeRootId.isBlank()) {
             throw new CustomException("Chrome 根目录 id 不能为空");
         }
         Set<String> ids = new HashSet<>();
-        ids.add(body.getChromeRootId());
+        ids.add(chromeRootId);
         Map<String, BookmarkSyncNodeBody> nodes = new HashMap<>();
         Map<String, String> parents = new HashMap<>();
-        validateNodes(body.getChromeTree(), body.getChromeRootId(), ids, nodes, parents, 0);
+        validateNodes(chromeTree, chromeRootId, ids, nodes, parents, 0);
         return new ChromeTreeIndex(nodes, parents);
     }
 

@@ -2,6 +2,9 @@ package com.fanxb.bookmark.business.bookmark.controller;
 
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncApplyBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncMergeBody;
+import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwriteConfirmBody;
+import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwriteFinalizeBody;
+import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncOverwritePreviewBody;
 import com.fanxb.bookmark.business.bookmark.service.BookmarkSyncService;
 import com.fanxb.bookmark.common.entity.Result;
 import com.fanxb.bookmark.common.util.UserContextHolder;
@@ -27,6 +30,21 @@ public class BookmarkSyncController {
     @PostMapping("/merge")
     public Result merge(@Valid @RequestBody BookmarkSyncMergeBody body) {
         return Result.success(bookmarkSyncService.merge(UserContextHolder.get().getUserId(), body));
+    }
+
+    @PostMapping("/overwrite/preview")
+    public Result previewOverwrite(@Valid @RequestBody BookmarkSyncOverwritePreviewBody body) {
+        return Result.success(bookmarkSyncService.previewOverwrite(UserContextHolder.get().getUserId(), body));
+    }
+
+    @PostMapping("/overwrite/confirm")
+    public Result confirmOverwrite(@Valid @RequestBody BookmarkSyncOverwriteConfirmBody body) {
+        return Result.success(bookmarkSyncService.confirmOverwrite(UserContextHolder.get().getUserId(), body));
+    }
+
+    @PostMapping("/overwrite/finalize")
+    public Result finalizeOverwrite(@Valid @RequestBody BookmarkSyncOverwriteFinalizeBody body) {
+        return Result.success(bookmarkSyncService.finalizeOverwrite(UserContextHolder.get().getUserId(), body));
     }
 
     @GetMapping("/state")

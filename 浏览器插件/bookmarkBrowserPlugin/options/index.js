@@ -13,19 +13,35 @@ var startButton = document.getElementById("start");
 var pairsPanel = document.getElementById("pairsPanel");
 var pairList = document.getElementById("pairList");
 var pairCount = document.getElementById("pairCount");
+var setupMode = document.getElementById("setupMode");
+var previewPanel = document.getElementById("previewPanel");
+var previewTitle = document.getElementById("previewTitle");
+var previewDirection = document.getElementById("previewDirection");
+var previewSummary = document.getElementById("previewSummary");
+var previewDeletedCount = document.getElementById("previewDeletedCount");
+var previewSource = document.getElementById("previewSource");
+var previewDestination = document.getElementById("previewDestination");
+var previewImpact = document.getElementById("previewImpact");
+var previewFingerprint = document.getElementById("previewFingerprint");
+var cancelPreviewButton = document.getElementById("cancelPreview");
+var confirmPreviewButton = document.getElementById("confirmPreview");
 
 var busy = false;
 var loginWindowId = null;
 var setupAvailable = false;
 var hasSyncPairs = false;
 var pairRefreshTimer = null;
+var currentPreview = null;
 
 refreshButton.addEventListener("click", refreshState);
 syncAllButton.addEventListener("click", syncAllNow);
 loginButton.addEventListener("click", openLoginWindow);
 permissionButton.addEventListener("click", requestBookmarksPermission);
 setupForm.addEventListener("submit", startSyncPair);
+setupForm.addEventListener("change", handleSetupModeChange);
 pairList.addEventListener("click", handlePairAction);
+cancelPreviewButton.addEventListener("click", cancelPreview);
+confirmPreviewButton.addEventListener("click", confirmPreview);
 chrome.windows.onRemoved.addListener(handleWindowRemoved);
 chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 chrome.storage.onChanged.addListener(handleStorageChange);
@@ -41,6 +57,7 @@ if (chrome.permissions.onAdded) {
 init();
 
 async function init () {
+  handleSetupModeChange();
   await refreshState();
 }
 
@@ -92,6 +109,7 @@ function showLoginOnly (show) {
   permissionPanel.hidden = true;
   setupPanel.hidden = true;
   pairsPanel.hidden = true;
+  previewPanel.hidden = true;
 }
 
 function showPermissionOnly () {
@@ -100,6 +118,7 @@ function showPermissionOnly () {
   permissionPanel.hidden = false;
   setupPanel.hidden = true;
   pairsPanel.hidden = true;
+  previewPanel.hidden = true;
 }
 
 function showMainPanels (appDirectories, chromeDirectories, pairs, pendings) {
@@ -274,7 +293,9 @@ function renderPendingCard (pending) {
   title.textContent = (pending.chromeRootTitle || pending.chromeRootId) + " ↔ " + (pending.appRootTitle || pending.appRootBookmarkId);
   let badge = document.createElement("span");
   badge.className = "mode";
-  badge.textContent = pending.overlapPaused ? "范围重叠已暂停" : "待完成首次同步";
+  badge.textContent = pending.overlapPaused ? "范围重叠已暂停"
+    : pending.firstSyncMode === "KEEP_APP" || pending.firstSyncMode === "KEEP_BROWSER"
+      ? "待完成覆盖首次同步" : "待完成首次同步";
   titleRow.appendChild(title);
   titleRow.appendChild(badge);
   card.appendChild(titleRow);
@@ -363,12 +384,12 @@ async function syncAllNow () {
       showStatus(result.message || "同步完成。", "success");
     }
   } catch (err) {
-    showStatus(err.message || "同步失败，请重试", "error");
     try {
       await refreshStateWithoutBusy();
     } catch (refreshError) {
       showLoginOnly(false);
     }
+    showStatus(err.message || "同步失败，请重试", "error");
   } finally {
     setBusy(false);
   }
@@ -391,12 +412,12 @@ async function syncNow (pairId) {
       showStatus("同步完成，两端书签已更新。", "success");
     }
   } catch (err) {
-    showStatus(err.message || "同步失败，请重试", "error");
     try {
       await refreshStateWithoutBusy();
     } catch (refreshError) {
       showLoginOnly(false);
     }
+    showStatus(err.message || "同步失败，请重试", "error");
   } finally {
     setBusy(false);
   }
@@ -474,11 +495,125 @@ async function startSyncPair (event) {
   event.preventDefault();
   let chromeRootId = chromeDirectorySelect.value;
   let appRootBookmarkId = Number(appDirectorySelect.value);
+  let mode = getSelectedSetupMode();
   if (!chromeRootId || !Number.isInteger(appRootBookmarkId)) {
     showStatus("请选择完整的同步目录。", "error");
     return;
   }
-  await runMergeAction("startSyncPair", { chromeRootId, appRootBookmarkId }, "目录对已建立，首次同步已完成。");
+  if (mode === "MERGE") {
+    await runMergeAction("startSyncPair", { chromeRootId, appRootBookmarkId, mode }, "目录对已建立，首次同步已完成。");
+    return;
+  }
+  await requestOverwritePreview({ chromeRootId, appRootBookmarkId, mode });
+}
+
+function handleSetupModeChange () {
+  let mode = getSelectedSetupMode();
+  setupMode.textContent = mode === "KEEP_APP" ? "保留应用侧"
+    : mode === "KEEP_BROWSER" ? "保留浏览器侧" : "全部保留";
+  if (currentPreview && currentPreview.mode !== mode) {
+    cancelPreview();
+  }
+}
+
+function getSelectedSetupMode () {
+  let selected = setupForm.querySelector('input[name="firstSyncMode"]:checked');
+  return selected ? selected.value : "MERGE";
+}
+
+async function requestOverwritePreview (selection) {
+  if (busy) {
+    return;
+  }
+  setBusy(true);
+  showStatus("正在计算覆盖范围和删除项数，请勿关闭设置页...", "");
+  try {
+    let result = await sendToBackground("previewFirstSync", selection);
+    if (!result || !result.ok || !result.preview) {
+      throw new Error(result && result.message ? result.message : "覆盖预览失败，请重试");
+    }
+    showPreview(normalizePreview(result.preview, selection.mode));
+    showStatus("预览已生成。确认前不会修改任何书签。", "");
+  } catch (err) {
+    showStatus(err.message || "覆盖预览失败，请重试", "error");
+  } finally {
+    setBusy(false);
+  }
+}
+
+function normalizePreview (preview, mode) {
+  return Object.assign({}, preview, {
+    mode: preview.mode || mode || preview.direction,
+    operationId: preview.operationId || (currentPreview && currentPreview.operationId) || crypto.randomUUID()
+  });
+}
+
+function showPreview (preview) {
+  currentPreview = preview;
+  let keepApp = preview.mode === "KEEP_APP";
+  previewTitle.textContent = keepApp ? "确认覆盖 Chrome 目录" : "确认覆盖签签世界目录";
+  previewDirection.textContent = keepApp ? "保留应用侧" : "保留浏览器侧";
+  previewSummary.textContent = keepApp
+    ? "将保留签签世界侧内容，把所选 Chrome 目录内现有内容替换为应用侧内容。"
+    : "将保留 Chrome 侧内容，把所选签签世界目录内现有内容替换为浏览器侧内容。";
+  previewDeletedCount.textContent = String(preview.deletedCount || 0) + " 项（含目录及其子项）";
+  previewSource.textContent = keepApp ? preview.appRootTitle : preview.chromeRootTitle;
+  previewDestination.textContent = keepApp ? preview.chromeRootTitle : preview.appRootTitle;
+  let affected = Array.from(new Set((preview.affectedProfiles || []).map(function (item) {
+    return item.profileUuid;
+  })));
+  if (!keepApp && affected.length > 0) {
+    previewImpact.hidden = false;
+    previewImpact.textContent = "该覆盖会影响另外 " + affected.length
+      + " 个已配对同一应用目录的 Chrome 配置文件；它们下次同步时会收到这些变更。";
+  } else {
+    previewImpact.hidden = true;
+    previewImpact.textContent = "";
+  }
+  previewFingerprint.textContent = preview.fingerprint || "";
+  previewPanel.hidden = false;
+  confirmPreviewButton.disabled = busy;
+  cancelPreviewButton.disabled = busy;
+  previewPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function cancelPreview () {
+  currentPreview = null;
+  previewPanel.hidden = true;
+  showStatus("已取消覆盖，两端原有内容保持不变。", "");
+}
+
+async function confirmPreview () {
+  if (busy || !currentPreview) {
+    return;
+  }
+  let preview = currentPreview;
+  setBusy(true);
+  showStatus("正在重新核对两端内容并执行覆盖...", "");
+  try {
+    let result = await sendToBackground("confirmFirstSync", { preview });
+    if (!result || !result.ok) {
+      throw new Error(result && result.message ? result.message : "首次同步覆盖失败，请重试");
+    }
+    if (result.stale) {
+      showPreview(normalizePreview(result.preview, preview.mode));
+      showStatus("内容在预览后发生变化，删除数量和影响已刷新，请重新确认。", "error");
+      return;
+    }
+    currentPreview = null;
+    previewPanel.hidden = true;
+    await refreshStateWithoutBusy();
+    showStatus("覆盖完成，目录对已建立。", "success");
+  } catch (err) {
+    try {
+      await refreshStateWithoutBusy();
+    } catch (refreshError) {
+      showLoginOnly(false);
+    }
+    showStatus(err.message || "首次同步覆盖失败，请重试", "error");
+  } finally {
+    setBusy(false);
+  }
 }
 
 async function retrySyncPair (pairId) {
@@ -496,15 +631,20 @@ async function runMergeAction (code, data, successMessage) {
     if (!result || !result.ok) {
       throw new Error(result && result.message ? result.message : "同步失败，请重试");
     }
+    if (result.stale && result.preview) {
+      showPreview(normalizePreview(result.preview, "KEEP_APP"));
+      showStatus("Chrome 内容在确认后发生变化，已刷新预览，请重新确认。", "error");
+      return;
+    }
     await refreshStateWithoutBusy();
     showStatus(successMessage, "success");
   } catch (err) {
-    showStatus(err.message || "同步失败，请重试", "error");
     try {
       await refreshStateWithoutBusy();
     } catch (refreshError) {
       showLoginOnly(false);
     }
+    showStatus(err.message || "同步失败，请重试", "error");
   } finally {
     setBusy(false);
   }
@@ -671,6 +811,8 @@ function setBusy (value) {
   loginButton.disabled = value;
   permissionButton.disabled = value;
   startButton.disabled = value || !setupAvailable;
+  cancelPreviewButton.disabled = value;
+  confirmPreviewButton.disabled = value || !currentPreview;
   pairList.querySelectorAll("button").forEach(function (button) {
     button.disabled = value || button.dataset.paused === "true";
   });

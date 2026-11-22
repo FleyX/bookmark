@@ -17,10 +17,11 @@ import java.util.List;
 public class BookmarkSyncStateVo {
     private String pairId;
     private String revision;
+    private String appRevision;
     private List<BookmarkSyncNodeVo> tree;
     private BookmarkSyncAcceptedOperationVo acceptedOperation;
 
     public BookmarkSyncStateVo(String pairId, String revision, List<BookmarkSyncNodeVo> tree) {
-        this(pairId, revision, tree, null);
+        this(pairId, revision, null, tree, null);
     }
 }

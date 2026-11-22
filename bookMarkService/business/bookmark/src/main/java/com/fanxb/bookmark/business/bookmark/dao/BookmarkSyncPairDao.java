@@ -42,6 +42,25 @@ public interface BookmarkSyncPairDao extends BaseMapper<BookmarkSyncPairPo> {
             @Param("profileUuid") String profileUuid);
 
     /**
+     * 读取账号的全部目录对，供首次覆盖计算跨配置影响
+     *
+     * @param userId 账号 id
+     * @return 全部目录对
+     */
+    @Select("select * from bookmark_sync_pair where userId = #{userId} order by profileUuid, appRootBookmarkId")
+    List<BookmarkSyncPairPo> selectByUser(@Param("userId") int userId);
+
+    /**
+     * 锁定账号的全部目录对，供首次覆盖确认稳定注册表和影响范围
+     *
+     * @param userId 账号 id
+     * @return 全部目录对
+     */
+    @Select("select * from bookmark_sync_pair where userId = #{userId} "
+            + "order by profileUuid, appRootBookmarkId for update")
+    List<BookmarkSyncPairPo> selectByUserForUpdate(@Param("userId") int userId);
+
+    /**
      * 记录最近一次已提交的应用侧操作及其响应投影，供丢失响应后的幂等重放
      *
      * @param pairId 配对 id
