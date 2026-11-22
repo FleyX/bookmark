@@ -214,6 +214,50 @@ button:disabled {
   color: #cf222e;
 }
 
+.pairList {
+  display: grid;
+  gap: 14px;
+}
+
+.pairCard {
+  padding: 18px;
+  border: 1px solid #d8dee4;
+  border-radius: 12px;
+  background: #fbfcfd;
+}
+
+.pairCard.pendingCard {
+  border-color: #f0b429;
+  background: #fffdf4;
+}
+
+.cardTitle {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.cardTitle h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pendingError {
+  color: #cf222e;
+  line-height: 1.5;
+}
+
+.pairCard details {
+  margin-top: 14px;
+}
+
+.pairCard summary {
+  cursor: pointer;
+  color: #57606a;
+  font-weight: 600;
+}
+
 .pairMeta {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -68,7 +68,8 @@ class BookmarkSyncServiceImplTest {
         CustomException error = assertThrows(CustomException.class, () -> service.merge(7, mergeBody(List.of())));
 
         assertEquals("应用同步目录不存在或无权访问", error.getMessage());
-        verifyNoInteractions(pairDao, itemDao, pinYinService, userApi);
+        verifyNoInteractions(itemDao, pinYinService, userApi);
+        verify(pairDao, never()).insert(any(BookmarkSyncPairPo.class));
     }
 
     @Test
@@ -271,16 +272,49 @@ class BookmarkSyncServiceImplTest {
 
     @Test
     void rejectsPairIdReusedForDifferentBinding() {
-        Bookmark root = folder(10, "", "应用根目录", 1);
         BookmarkSyncPairPo pair = pair();
         pair.setChromeRootId("another-root");
-        when(bookmarkDao.selectForUpdate(7, 10)).thenReturn(root);
         when(pairDao.selectByPairId(PAIR_ID)).thenReturn(pair);
 
         CustomException error = assertThrows(CustomException.class, () -> service.merge(7, mergeBody(List.of())));
 
         assertEquals("配对标识已绑定到其他目录或账号", error.getMessage());
+        verifyNoInteractions(bookmarkDao);
+    }
+
+    @Test
+    void rejectsNestedApplicationRootsBeforeWrites() {
+        Bookmark ancestor = folder(5, "", "已配对目录", 1);
+        Bookmark nestedCandidate = folder(10, ".5", "子目录", 1);
+        BookmarkSyncPairPo existing = pair();
+        existing.setPairId("33333333-3333-4333-8333-333333333333");
+        existing.setChromeRootId("chrome-other-root");
+        existing.setAppRootBookmarkId(5);
+        when(pairDao.selectByProfileForUpdate(7, PROFILE_ID)).thenReturn(List.of(existing));
+        when(pairDao.selectByPairId(PAIR_ID)).thenReturn(null);
+        when(bookmarkDao.selectForUpdate(7, 5)).thenReturn(ancestor);
+        when(bookmarkDao.selectForUpdate(7, 10)).thenReturn(nestedCandidate);
+
+        CustomException error = assertThrows(CustomException.class, () -> service.merge(7, mergeBody(List.of())));
+
+        assertEquals("同步目录范围重叠，请先移开重叠目录", error.getMessage());
         verify(bookmarkDao, never()).getSubtreeByPath(7, ".10");
+        verify(bookmarkDao, never()).insertOne(any());
+        verify(pairDao, never()).insert(any(BookmarkSyncPairPo.class));
+    }
+
+    @Test
+    void registrationScopeLookupIsBoundToUserAndProfile() {
+        Bookmark root = folder(10, "", "应用根目录", 1);
+        when(bookmarkDao.selectForUpdate(7, 10)).thenReturn(root);
+        when(pairDao.selectByPairId(PAIR_ID)).thenReturn(null);
+        when(bookmarkDao.getSubtreeByPath(7, ".10")).thenReturn(List.of());
+        when(itemDao.selectByPairId(PAIR_ID)).thenReturn(List.of());
+
+        service.merge(7, mergeBody(List.of()));
+
+        verify(pairDao).selectByProfileForUpdate(7, PROFILE_ID);
+        verify(pairDao).insert(any(BookmarkSyncPairPo.class));
     }
 
     @Test

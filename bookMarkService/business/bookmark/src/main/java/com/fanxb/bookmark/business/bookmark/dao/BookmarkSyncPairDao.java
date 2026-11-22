@@ -6,6 +6,8 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
+
 /**
  * 同步目录对数据访问
  *
@@ -25,4 +27,16 @@ public interface BookmarkSyncPairDao extends BaseMapper<BookmarkSyncPairPo> {
             + "and appRootBookmarkId = #{appRootBookmarkId}")
     BookmarkSyncPairPo selectByAppRoot(@Param("userId") int userId, @Param("profileUuid") String profileUuid,
             @Param("appRootBookmarkId") int appRootBookmarkId);
+
+    /**
+     * 锁定同一 Chrome 配置文件内的目录对，串行化配对注册和范围校验
+     *
+     * @param userId 账号 id
+     * @param profileUuid Chrome 配置文件 id
+     * @return 当前配置文件内的目录对
+     */
+    @Select("select * from bookmark_sync_pair where userId = #{userId} and profileUuid = #{profileUuid} "
+            + "order by appRootBookmarkId for update")
+    List<BookmarkSyncPairPo> selectByProfileForUpdate(@Param("userId") int userId,
+            @Param("profileUuid") String profileUuid);
 }

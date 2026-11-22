@@ -111,6 +111,11 @@ class BookmarkSyncApplyServiceImplTest {
             }
             return null;
         }).when(bookmarkDao).insertOne(any());
+        doAnswer(invocation -> {
+            BookmarkSyncItemPo mapping = invocation.getArgument(0);
+            mapping.setId(4L);
+            return 1;
+        }).when(itemDao).insert(any(BookmarkSyncItemPo.class));
 
         BookmarkSyncStateVo result = service.apply(7, body);
 
@@ -122,6 +127,7 @@ class BookmarkSyncApplyServiceImplTest {
         verify(bookmarkDao).insertOne(any(Bookmark.class));
         verify(bookmarkDao).deleteUserBookmark(7, List.of(13));
         verify(itemDao).insert(any(BookmarkSyncItemPo.class));
+        verify(itemDao, never()).deleteById(4L);
         verify(userApi).versionPlus(7);
     }
 
@@ -193,6 +199,50 @@ class BookmarkSyncApplyServiceImplTest {
 
         assertEquals("应用书签不在当前同步目录内：99", error.getMessage());
         verify(bookmarkDao, never()).insertOne(any());
+        verify(userApi, never()).versionPlus(7);
+    }
+
+    @Test
+    void rejectsCurrentPathOverlapBeforeReadingOrWritingSubtree() {
+        Bookmark selectedRoot = folder(10, ".20", "已移入其他目录对", 1);
+        Bookmark ancestorRoot = folder(20, "", "祖先目录对", 1);
+        BookmarkSyncPairPo selected = pair();
+        BookmarkSyncPairPo ancestor = pair();
+        ancestor.setPairId("33333333-3333-4333-8333-333333333333");
+        ancestor.setChromeRootId("chrome-ancestor-root");
+        ancestor.setAppRootBookmarkId(20);
+        when(pairDao.selectByProfileForUpdate(7, PROFILE_ID)).thenReturn(List.of(selected, ancestor));
+        when(pairDao.selectByPairId(PAIR_ID)).thenReturn(selected);
+        when(bookmarkDao.selectForUpdate(7, 10)).thenReturn(selectedRoot);
+        when(bookmarkDao.selectForUpdate(7, 20)).thenReturn(ancestorRoot);
+
+        CustomException error = assertThrows(CustomException.class,
+                () -> service.apply(7, applyBody("unused", List.of())));
+
+        assertEquals("同步目录范围重叠，请先移开重叠目录", error.getMessage());
+        verify(bookmarkDao, never()).getSubtreeByPathForUpdate(7, ".20.10");
+        verify(bookmarkDao, never()).deleteUserBookmark(any(Integer.class), any());
+        verify(itemDao, never()).deleteById(any(java.io.Serializable.class));
+        verify(userApi, never()).versionPlus(7);
+    }
+
+    @Test
+    void removesMappingWhenApplicationNodeMovedOutsideSelectedRoot() {
+        Bookmark root = folder(10, "", "根目录", 1);
+        when(pairDao.selectByPairId(PAIR_ID)).thenReturn(pair());
+        when(bookmarkDao.selectByUserAndId(7, 10)).thenReturn(root);
+        when(bookmarkDao.getSubtreeByPath(7, ".10")).thenReturn(List.of());
+        when(itemDao.selectByPairId(PAIR_ID)).thenReturn(List.of(mapping(9, 99, "chrome-outside")));
+        String revision = service.getState(7, PAIR_ID, PROFILE_ID).getRevision();
+        when(bookmarkDao.selectForUpdate(7, 10)).thenReturn(root);
+        when(bookmarkDao.getSubtreeByPathForUpdate(7, ".10")).thenReturn(List.of());
+        when(itemDao.selectByPairIdForUpdate(PAIR_ID))
+                .thenReturn(List.of(mapping(9, 99, "chrome-outside")));
+
+        service.apply(7, applyBody(revision, List.of()));
+
+        verify(itemDao).deleteById(9L);
+        verify(bookmarkDao, never()).deleteUserBookmark(any(Integer.class), any());
         verify(userApi, never()).versionPlus(7);
     }
 

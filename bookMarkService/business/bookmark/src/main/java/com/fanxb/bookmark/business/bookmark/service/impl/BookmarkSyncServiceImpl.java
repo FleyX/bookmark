@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 /**
@@ -64,16 +65,28 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
     public BookmarkSyncMergeVo merge(int userId, BookmarkSyncMergeBody body) {
         ChromeTreeIndex chromeTree = validateChromeTree(body);
 
-        // 同一应用目录上的并发提交必须先串行化，再读取和修改子树。
-        Bookmark appRoot = bookmarkDao.selectForUpdate(userId, body.getAppRootBookmarkId());
+        // 同一配置文件的配对准入必须先加锁，避免并发请求同时通过应用目录范围校验。
+        List<BookmarkSyncPairPo> profilePairs = loadProfilePairsForUpdate(userId, body.getProfileUuid());
+        BookmarkSyncPairPo pair = pairDao.selectByPairId(body.getPairId());
+        if (pair != null) {
+            validatePairBinding(pair, userId, body.getProfileUuid(), body.getChromeRootId(),
+                    body.getAppRootBookmarkId());
+            appendPair(profilePairs, pair);
+        } else {
+            validateNewPairBinding(profilePairs, body);
+        }
+
+        Map<Integer, Bookmark> profileRoots = lockProfileRoots(userId, profilePairs, body.getAppRootBookmarkId());
+        Bookmark appRoot = profileRoots.get(body.getAppRootBookmarkId());
         if (appRoot == null) {
             throw new CustomException("应用同步目录不存在或无权访问");
         }
         if (!Objects.equals(Bookmark.FOLDER_TYPE, appRoot.getType())) {
             throw new CustomException("所选应用书签不是目录");
         }
+        validateApplicationScope(pair, appRoot, profilePairs, profileRoots);
 
-        BookmarkSyncPairPo pair = loadOrCreatePair(userId, body);
+        pair = loadOrCreatePair(userId, body, profilePairs);
         String rootPath = appRoot.getPath() + "." + appRoot.getBookmarkId();
         List<Bookmark> descendants = bookmarkDao.getSubtreeByPath(userId, rootPath);
         Map<String, List<Bookmark>> appChildren = groupByPath(descendants);
@@ -109,11 +122,17 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         if (body == null) {
             throw new CustomException("同步请求不能为空");
         }
-        BookmarkSyncPairPo pair = requirePair(userId, body.getPairId(), body.getProfileUuid());
-        Bookmark root = bookmarkDao.selectForUpdate(userId, pair.getAppRootBookmarkId());
+        validatePairParameters(body.getPairId(), body.getProfileUuid());
+        List<BookmarkSyncPairPo> profilePairs = loadProfilePairsForUpdate(userId, body.getProfileUuid());
+        BookmarkSyncPairPo pair = loadPair(userId, body.getPairId(), body.getProfileUuid());
+        appendPair(profilePairs, pair);
+
+        Map<Integer, Bookmark> profileRoots = lockProfileRoots(userId, profilePairs, pair.getAppRootBookmarkId());
+        Bookmark root = profileRoots.get(pair.getAppRootBookmarkId());
         if (root == null || !isFolder(root)) {
             throw new CustomException("应用同步目录不存在或无权访问");
         }
+        validateApplicationScope(pair, root, profilePairs, profileRoots);
         // 锁后必须使用当前读，避免事务开始时的快照让已提交的应用编辑绕过修订号检查。
         String rootPath = root.getPath() + "." + root.getBookmarkId();
         ApplicationSnapshot current = new ApplicationSnapshot(root, rootPath,
@@ -126,6 +145,7 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
 
         DesiredTree desired = validateDesiredTree(body, current, mappings, pair);
         ApplyContext context = new ApplyContext(userId, pair.getPairId(), current, mappings);
+        deleteStaleMappings(context);
         applyChildren(context, current.rootPath(), desired.nodes());
         deleteObsoleteNodes(context, desired.existingAppIds());
 
@@ -137,10 +157,18 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
     }
 
     private BookmarkSyncPairPo requirePair(int userId, String pairId, String profileUuid) {
+        validatePairParameters(pairId, profileUuid);
+        return loadPair(userId, pairId, profileUuid);
+    }
+
+    private void validatePairParameters(String pairId, String profileUuid) {
         if (pairId == null || !UUID_PATTERN.matcher(pairId).matches()
                 || profileUuid == null || !UUID_PATTERN.matcher(profileUuid).matches()) {
             throw new CustomException("同步目录对参数格式不正确");
         }
+    }
+
+    private BookmarkSyncPairPo loadPair(int userId, String pairId, String profileUuid) {
         BookmarkSyncPairPo pair = pairDao.selectByPairId(pairId);
         if (pair == null) {
             throw new CustomException("同步目录对不存在");
@@ -149,6 +177,63 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
             throw new CustomException("同步目录对与当前账号或 Chrome 配置文件不匹配");
         }
         return pair;
+    }
+
+    private List<BookmarkSyncPairPo> loadProfilePairsForUpdate(int userId, String profileUuid) {
+        List<BookmarkSyncPairPo> pairs = pairDao.selectByProfileForUpdate(userId, profileUuid);
+        return pairs == null ? new ArrayList<>() : new ArrayList<>(pairs);
+    }
+
+    private void appendPair(List<BookmarkSyncPairPo> pairs, BookmarkSyncPairPo pair) {
+        boolean exists = pairs.stream().anyMatch(item -> Objects.equals(item.getPairId(), pair.getPairId()));
+        if (!exists) {
+            pairs.add(pair);
+        }
+    }
+
+    private Map<Integer, Bookmark> lockProfileRoots(int userId, List<BookmarkSyncPairPo> pairs,
+            Integer selectedRootId) {
+        Set<Integer> rootIds = new TreeSet<>();
+        for (BookmarkSyncPairPo item : pairs) {
+            if (item.getAppRootBookmarkId() != null) {
+                rootIds.add(item.getAppRootBookmarkId());
+            }
+        }
+        if (selectedRootId != null) {
+            rootIds.add(selectedRootId);
+        }
+        Map<Integer, Bookmark> roots = new HashMap<>();
+        for (Integer rootId : rootIds) {
+            Bookmark root = bookmarkDao.selectForUpdate(userId, rootId);
+            if (root != null) {
+                roots.put(rootId, root);
+            }
+        }
+        return roots;
+    }
+
+    private void validateApplicationScope(BookmarkSyncPairPo selectedPair, Bookmark selectedRoot,
+            List<BookmarkSyncPairPo> pairs, Map<Integer, Bookmark> roots) {
+        String selectedPath = fullPath(selectedRoot);
+        for (BookmarkSyncPairPo other : pairs) {
+            if (selectedPair != null && Objects.equals(selectedPair.getPairId(), other.getPairId())) {
+                continue;
+            }
+            Bookmark otherRoot = roots.get(other.getAppRootBookmarkId());
+            if (otherRoot != null && pathsOverlap(selectedPath, fullPath(otherRoot))) {
+                throw new CustomException("同步目录范围重叠，请先移开重叠目录");
+            }
+        }
+    }
+
+    private String fullPath(Bookmark bookmark) {
+        return bookmark.getPath() + "." + bookmark.getBookmarkId();
+    }
+
+    private boolean pathsOverlap(String first, String second) {
+        return Objects.equals(first, second)
+                || first.startsWith(second + ".")
+                || second.startsWith(first + ".");
     }
 
     private ApplicationSnapshot loadApplicationSnapshot(Bookmark root) {
@@ -523,14 +608,33 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         bookmarkDao.deleteUserBookmark(context.userId, obsoleteIds);
         context.applicationWritten = true;
         for (Integer appId : obsoleteIds) {
-            BookmarkSyncItemPo item = context.mappings.appItems.remove(appId);
-            String chromeId = context.mappings.appToChrome.remove(appId);
-            if (chromeId != null && Objects.equals(context.mappings.chromeToApp.get(chromeId), appId)) {
-                context.mappings.chromeToApp.remove(chromeId);
+            removeMapping(context.mappings, appId);
+        }
+    }
+
+    /**
+     * 应用侧节点移出当前配对根后，删除原配对中残留的对应关系，但保留节点本身。
+     */
+    private void deleteStaleMappings(ApplyContext context) {
+        List<Integer> staleAppIds = new ArrayList<>();
+        for (Integer appId : context.mappings.appItems.keySet()) {
+            if (!context.current.byId().containsKey(appId)) {
+                staleAppIds.add(appId);
             }
-            if (item != null && item.getId() != null) {
-                itemDao.deleteById(item.getId());
-            }
+        }
+        for (Integer appId : staleAppIds) {
+            removeMapping(context.mappings, appId);
+        }
+    }
+
+    private void removeMapping(SyncMappingContext mappings, Integer appId) {
+        BookmarkSyncItemPo item = mappings.appItems.remove(appId);
+        String chromeId = mappings.appToChrome.remove(appId);
+        if (chromeId != null && Objects.equals(mappings.chromeToApp.get(chromeId), appId)) {
+            mappings.chromeToApp.remove(chromeId);
+        }
+        if (item != null && item.getId() != null) {
+            itemDao.deleteById(item.getId());
         }
     }
 
@@ -754,27 +858,38 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         }
     }
 
-    private BookmarkSyncPairPo loadOrCreatePair(int userId, BookmarkSyncMergeBody body) {
+    private void validatePairBinding(BookmarkSyncPairPo pair, int userId, String profileUuid, String chromeRootId,
+            int appRootBookmarkId) {
+        boolean sameBinding = Objects.equals(pair.getUserId(), userId)
+                && Objects.equals(pair.getProfileUuid(), profileUuid)
+                && Objects.equals(pair.getChromeRootId(), chromeRootId)
+                && Objects.equals(pair.getAppRootBookmarkId(), appRootBookmarkId);
+        if (!sameBinding) {
+            throw new CustomException("配对标识已绑定到其他目录或账号");
+        }
+    }
+
+    private void validateNewPairBinding(List<BookmarkSyncPairPo> profilePairs, BookmarkSyncMergeBody body) {
+        for (BookmarkSyncPairPo item : profilePairs) {
+            if (Objects.equals(item.getChromeRootId(), body.getChromeRootId())) {
+                throw new CustomException("该 Chrome 目录已建立同步配对");
+            }
+            if (Objects.equals(item.getAppRootBookmarkId(), body.getAppRootBookmarkId())) {
+                throw new CustomException("该应用目录已在该 Chrome 配置文件建立同步配对");
+            }
+        }
+    }
+
+    private BookmarkSyncPairPo loadOrCreatePair(int userId, BookmarkSyncMergeBody body,
+            List<BookmarkSyncPairPo> profilePairs) {
         BookmarkSyncPairPo pair = pairDao.selectByPairId(body.getPairId());
         if (pair != null) {
-            boolean sameBinding = Objects.equals(pair.getUserId(), userId)
-                    && Objects.equals(pair.getProfileUuid(), body.getProfileUuid())
-                    && Objects.equals(pair.getChromeRootId(), body.getChromeRootId())
-                    && Objects.equals(pair.getAppRootBookmarkId(), body.getAppRootBookmarkId());
-            if (!sameBinding) {
-                throw new CustomException("配对标识已绑定到其他目录或账号");
-            }
+            validatePairBinding(pair, userId, body.getProfileUuid(), body.getChromeRootId(),
+                    body.getAppRootBookmarkId());
             return pair;
         }
 
-        BookmarkSyncPairPo chromePair = pairDao.selectByChromeRoot(userId, body.getProfileUuid(), body.getChromeRootId());
-        if (chromePair != null) {
-            throw new CustomException("该 Chrome 目录已建立同步配对");
-        }
-        BookmarkSyncPairPo appPair = pairDao.selectByAppRoot(userId, body.getProfileUuid(), body.getAppRootBookmarkId());
-        if (appPair != null) {
-            throw new CustomException("该应用目录已在该 Chrome 配置文件建立同步配对");
-        }
+        validateNewPairBinding(profilePairs, body);
 
         long now = System.currentTimeMillis();
         pair = new BookmarkSyncPairPo();

@@ -12,7 +12,7 @@
         <div>
           <p class="eyebrow">签签世界</p>
           <h1>Chrome 书签同步</h1>
-          <p class="lead">选择一个 Chrome 目录和一个签签世界目录，建立目录对并首次合并已有书签。</p>
+          <p class="lead">在同一 Chrome 配置文件内建立多对互不重叠的目录，并分别同步日常编辑。</p>
         </div>
         <button id="refresh" class="secondary" type="button">刷新状态</button>
       </header>
@@ -39,7 +39,7 @@
           </div>
           <span class="mode">全部保留</span>
         </div>
-        <p class="hint">两端目录名称和位置保持不变；同层同名目录按顺序合并。只处理所选目录内部的条目。</p>
+        <p class="hint">可继续添加目录对。两端目录名称和位置保持不变；同层同名目录按顺序合并。只处理所选目录内部的条目。</p>
 
         <form id="setupForm">
           <label class="field">
@@ -53,38 +53,17 @@
           <button id="start" class="primary" type="submit">开始首次同步</button>
         </form>
 
-        <div id="pendingPanel" class="pending" hidden>
-          <h3>同步尚未完成</h3>
-          <p id="pendingMessage"></p>
-          <button id="retry" class="primary" type="button">重试同步</button>
-        </div>
       </section>
 
-      <section id="pairPanel" class="panel" hidden>
+      <section id="pairsPanel" class="panel" hidden>
         <div class="panelTitle">
           <div>
-            <p class="eyebrow">已建立目录对</p>
-            <h2>首次同步已完成</h2>
+            <p class="eyebrow">目录对管理</p>
+            <h2>已保存目录对</h2>
           </div>
-          <span class="successBadge">已同步</span>
+          <span id="pairCount" class="mode">0 对</span>
         </div>
-        <dl class="pairMeta">
-          <div>
-            <dt>Chrome 目录</dt>
-            <dd id="chromePairName"></dd>
-          </div>
-          <div>
-            <dt>签签世界目录</dt>
-            <dd id="appPairName"></dd>
-          </div>
-        </dl>
-        <p id="pairSummary" class="hint"></p>
-        <div class="syncActions">
-          <button id="syncNow" class="primary" type="button">立即同步</button>
-          <p id="pairSyncStatus" class="syncStatus" role="status" aria-live="polite"></p>
-        </div>
-        <h3>应用侧同步结果</h3>
-        <div id="pairTree" class="tree"></div>
+        <div id="pairList" class="pairList"></div>
       </section>
     </main>
 

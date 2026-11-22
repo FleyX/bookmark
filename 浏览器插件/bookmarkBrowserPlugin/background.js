@@ -140,10 +140,10 @@ function handleSyncMessage (code, data) {
       return startSyncPair(data);
     }
     if (code === "retrySyncPair") {
-      return retrySyncPair();
+      return retrySyncPair(data);
     }
     if (code === "syncNow") {
-      return syncNow();
+      return syncNow(data);
     }
     throw new Error("不支持的同步操作");
   });
@@ -165,6 +165,8 @@ async function getSyncState () {
       authenticated: false,
       bookmarksPermission: false,
       appDirectories: [],
+      pairs: [],
+      pendings: [],
       pair: null,
       pending: null
     };
@@ -179,20 +181,30 @@ async function getSyncState () {
       authenticated: false,
       bookmarksPermission: false,
       appDirectories: [],
+      pairs: [],
+      pendings: [],
       pair: null,
       pending: null
     };
   }
 
-  let pair = await getLatestSyncPair(session.userId);
-  let pending = await getLatestPending(session.userId);
+  let profileUuid = await getOrCreateProfileUuid();
+  let appDirectories = buildAppDirectories(snapshot.treeData);
+  let scopeState = { pairs: await getSyncPairs(session.userId, profileUuid), pendings: await getPendingSyncPairs(session.userId, profileUuid) };
+  if (bookmarksPermission) {
+    scopeState = await refreshScopeStates(session.userId, profileUuid, appDirectories);
+  }
+  let pairs = scopeState.pairs.map(sanitizePair);
+  let pendings = scopeState.pendings.map(sanitizePending);
   return {
     ok: true,
     authenticated: true,
     bookmarksPermission,
-    appDirectories: buildAppDirectories(snapshot.treeData),
-    pair: pair ? sanitizePair(pair) : null,
-    pending: pending ? sanitizePending(pending) : null
+    appDirectories,
+    pairs,
+    pendings,
+    pair: pairs[0] || null,
+    pending: pendings[0] || null
   };
 }
 
@@ -224,6 +236,9 @@ async function startSyncPair (data) {
   }
 
   let profileUuid = await getOrCreateProfileUuid();
+  let appDirectories = buildAppDirectories(snapshot.treeData);
+  let pairs = await getSyncPairs(session.userId, profileUuid);
+  let pendings = await getPendingSyncPairs(session.userId, profileUuid);
   let pairId = typeof data.pairId === "string" && UUID_PATTERN.test(data.pairId) ? data.pairId : crypto.randomUUID();
   let pending = {
     pairId,
@@ -238,11 +253,15 @@ async function startSyncPair (data) {
     copyAssociations: {},
     inFlight: null
   };
+  let conflict = findScopeConflict(pairId, pairs.concat(pendings, [pending]), await getChromeTree(), appDirectories);
+  if (conflict) {
+    throw new Error(conflict);
+  }
   await setVal(pendingKey(session.userId, pairId), pending);
   return mergePair(session, pending);
 }
 
-async function retrySyncPair () {
+async function retrySyncPair (data) {
   let session = await getSessionAccount();
   if (!session) {
     throw new Error("请先登录签签世界");
@@ -250,9 +269,15 @@ async function retrySyncPair () {
   if (!await hasBookmarksPermission()) {
     throw new Error("请先授权访问 Chrome 书签");
   }
-  let pending = await getLatestPending(session.userId);
-  if (!pending) {
+  let pairId = data && typeof data.pairId === "string" ? data.pairId : "";
+  let pending = await getPendingSyncPair(session.userId, pairId);
+  let currentProfileUuid = await getOrCreateProfileUuid();
+  if (!pending || pending.profileUuid !== currentProfileUuid) {
     throw new Error("没有可重试的同步请求");
+  }
+  pending = await refreshPairScope(session, pending, false);
+  if (pending.overlapPaused) {
+    throw new Error(pending.overlapReason || "同步目录范围重叠，请先移开重叠目录");
   }
   pending.lastError = null;
   pending.updatedAt = Date.now();
@@ -260,7 +285,7 @@ async function retrySyncPair () {
   return mergePair(session, pending);
 }
 
-async function syncNow () {
+async function syncNow (data) {
   let session = await getSessionAccount();
   if (!session) {
     throw new Error("请先登录签签世界");
@@ -268,9 +293,15 @@ async function syncNow () {
   if (!await hasBookmarksPermission()) {
     throw new Error("请先授权访问 Chrome 书签");
   }
-  let pair = await getLatestSyncPair(session.userId);
-  if (!pair) {
+  let pairId = data && typeof data.pairId === "string" ? data.pairId : "";
+  let pair = await getSyncPair(session.userId, pairId);
+  let currentProfileUuid = await getOrCreateProfileUuid();
+  if (!pair || pair.profileUuid !== currentProfileUuid) {
     throw new Error("尚未建立可同步的目录对");
+  }
+  pair = await refreshPairScope(session, pair, true);
+  if (pair.overlapPaused) {
+    throw new Error(pair.overlapReason || "同步目录范围重叠，请先移开重叠目录");
   }
   try {
     pair = normalizePairSyncData(pair);
@@ -307,6 +338,7 @@ async function syncNow () {
     await setVal(pairKey(session.userId, pair.pairId), pair);
 
     await assertActiveSession(session);
+    await assertPairScopeDisjoint(session, pair);
     let applyResponse = await applyAppSyncState(session, pair, appState.revision, desiredTree);
     let liveRoot = await getChromeDirectory(pair.chromeRootId);
     if (!liveRoot || !sameChromeSubtrees(chromeRoot.children || [], liveRoot.children || [])) {
@@ -314,6 +346,7 @@ async function syncNow () {
     }
 
     let responseMapping = buildMappingState(pair, applyResponse.tree, liveRoot);
+    await assertPairScopeDisjoint(session, pair);
     await reconcileChromeByServerResult(session, pair, applyResponse.tree, pair.chromeRootId,
       liveRoot, responseMapping);
     await assertActiveSession(session);
@@ -1374,6 +1407,25 @@ function indexChromeSubtree (root) {
   return { nodes, parents };
 }
 
+function indexChromeTree (tree) {
+  let nodes = new Map();
+  let parents = new Map();
+  let root = Array.isArray(tree) ? tree[0] : null;
+  if (!root || root.id == null) {
+    return { nodes, parents };
+  }
+  function visit (node) {
+    let id = String(node.id);
+    nodes.set(id, node);
+    (Array.isArray(node.children) ? node.children : []).forEach(function (child) {
+      parents.set(String(child.id), id);
+      visit(child);
+    });
+  }
+  visit(root);
+  return { nodes, parents };
+}
+
 function normalizePendingSync (pending) {
   if (!pending.copyAssociations || typeof pending.copyAssociations !== "object") {
     pending.copyAssociations = {};
@@ -1399,6 +1451,168 @@ function toChromeSyncTree (nodes) {
   });
 }
 
+async function refreshPairScope (session, state, isPair) {
+  let snapshot = await getCurrentSnapshot(session.token);
+  if (!snapshot) {
+    await clearTokenIfCurrent(session.token);
+    throw new Error("登录已失效，请重新登录");
+  }
+  let scopeState = await refreshScopeStates(session.userId, state.profileUuid,
+    buildAppDirectories(snapshot.treeData));
+  let values = isPair ? scopeState.pairs : scopeState.pendings;
+  return values.find(function (item) {
+    return item.pairId === state.pairId;
+  }) || state;
+}
+
+async function assertPairScopeDisjoint (session, pair) {
+  let snapshot = await getCurrentSnapshot(session.token);
+  if (!snapshot) {
+    await clearTokenIfCurrent(session.token);
+    throw new Error("登录已失效，请重新登录");
+  }
+  let scopeState = await refreshScopeStates(session.userId, pair.profileUuid,
+    buildAppDirectories(snapshot.treeData));
+  let current = scopeState.pairs.find(function (item) {
+    return item.pairId === pair.pairId;
+  });
+  if (current && current.overlapPaused) {
+    pair.overlapPaused = true;
+    pair.overlapReason = current.overlapReason;
+    throw new Error(current.overlapReason || "同步目录范围重叠，请先移开重叠目录");
+  }
+}
+
+async function refreshScopeStates (userId, profileUuid, appDirectories) {
+  let pairs = await getSyncPairs(userId, profileUuid);
+  let pendings = await getPendingSyncPairs(userId, profileUuid);
+  let chromeTree = await getChromeTree();
+  let chromeIndex = indexChromeTree(chromeTree);
+  let appById = new Map(appDirectories.map(function (item) {
+    return [String(item.id), item];
+  }));
+  let conflicts = buildScopeConflicts(pairs.concat(pendings), chromeIndex, appById);
+  function updateScope (item, storageKey) {
+    let chromeNode = chromeIndex.nodes.get(String(item.chromeRootId));
+    let appNode = appById.get(String(item.appRootBookmarkId));
+    let chromeTitle = chromeNode ? chromeNode.title || "未命名目录" : item.chromeRootTitle;
+    let appTitle = appNode ? appNode.name || "未命名目录" : item.appRootTitle;
+    let reason = conflicts.get(item.pairId);
+    if (item.chromeRootTitle === chromeTitle && item.appRootTitle === appTitle
+        && item.overlapReason === reason && Boolean(item.overlapPaused) === Boolean(reason)) {
+      return;
+    }
+    item.chromeRootTitle = chromeTitle;
+    item.appRootTitle = appTitle;
+    applyScopeStatus(item, reason);
+    return setVal(storageKey, item);
+  }
+  await Promise.all(pairs.map(function (item) {
+    return updateScope(item, pairKey(userId, item.pairId));
+  }).concat(pendings.map(function (item) {
+    return updateScope(item, pendingKey(userId, item.pairId));
+  })));
+  return { pairs, pendings };
+}
+
+function findScopeConflict (pairId, entries, chromeTree, appDirectories) {
+  let chromeIndex = indexChromeTree(chromeTree);
+  let appById = new Map((Array.isArray(appDirectories) ? appDirectories : []).map(function (item) {
+    return [String(item.id), item];
+  }));
+  return buildScopeConflicts(entries, chromeIndex, appById).get(pairId) || null;
+}
+
+function buildScopeConflicts (entries, chromeIndex, appById) {
+  let result = new Map();
+  for (let i = 0; i < entries.length; i++) {
+    for (let j = i + 1; j < entries.length; j++) {
+      let first = entries[i];
+      let second = entries[j];
+      let chromeOverlap = chromeRootsOverlap(first.chromeRootId, second.chromeRootId, chromeIndex);
+      let firstApp = appById.get(String(first.appRootBookmarkId));
+      let secondApp = appById.get(String(second.appRootBookmarkId));
+      let appOverlap = firstApp && secondApp && appPathsOverlap(firstApp.path, secondApp.path);
+      if (!chromeOverlap && !appOverlap) {
+        continue;
+      }
+      if (chromeOverlap) {
+        let firstName = scopeDisplayName(first, chromeIndex);
+        let secondName = scopeDisplayName(second, chromeIndex);
+        addScopeConflict(result, first.pairId, second.pairId,
+          "Chrome 目录“" + firstName + "”与“" + secondName + "”范围重叠");
+      }
+      if (appOverlap) {
+        addScopeConflict(result, first.pairId, second.pairId,
+          "签签世界目录“" + (firstApp.name || "未命名目录") + "”与“"
+          + (secondApp.name || "未命名目录") + "”范围重叠");
+      }
+    }
+  }
+  let reasons = new Map();
+  result.forEach(function (messages, pairId) {
+    reasons.set(pairId, "同步目录范围重叠：" + Array.from(messages).join("；"));
+  });
+  return reasons;
+}
+
+function addScopeConflict (result, firstPairId, secondPairId, message) {
+  [firstPairId, secondPairId].forEach(function (pairId) {
+    if (!result.has(pairId)) {
+      result.set(pairId, new Set());
+    }
+    result.get(pairId).add(message);
+  });
+}
+
+function scopeDisplayName (item, chromeIndex) {
+  let node = chromeIndex.nodes.get(String(item.chromeRootId));
+  return node ? node.title || "未命名目录" : item.chromeRootTitle || item.chromeRootId;
+}
+
+function applyScopeStatus (item, reason) {
+  if (reason) {
+    item.overlapPaused = true;
+    item.overlapReason = reason;
+  } else {
+    delete item.overlapPaused;
+    delete item.overlapReason;
+  }
+}
+
+function chromeRootsOverlap (firstId, secondId, index) {
+  if (firstId == null || secondId == null) {
+    return false;
+  }
+  let first = String(firstId);
+  let second = String(secondId);
+  return first === second || chromeIsAncestor(first, second, index) || chromeIsAncestor(second, first, index);
+}
+
+function chromeIsAncestor (ancestorId, descendantId, index) {
+  let currentId = String(descendantId);
+  let visited = new Set();
+  while (index.parents.has(currentId)) {
+    if (visited.has(currentId)) {
+      return false;
+    }
+    visited.add(currentId);
+    currentId = String(index.parents.get(currentId));
+    if (currentId === String(ancestorId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function appPathsOverlap (firstPath, secondPath) {
+  if (typeof firstPath !== "string" || typeof secondPath !== "string") {
+    return false;
+  }
+  return firstPath === secondPath || firstPath.startsWith(secondPath + ".")
+    || secondPath.startsWith(firstPath + ".");
+}
+
 function buildAppDirectories (treeData) {
   let directories = [];
   let visited = new Set();
@@ -1417,7 +1631,8 @@ function buildAppDirectories (treeData) {
       directories.push({
         id: item.bookmarkId,
         name: typeof item.name === "string" ? item.name : "",
-        depth
+        depth,
+        path
       });
       visit(path, depth + 1);
     });
@@ -1501,30 +1716,42 @@ function pendingKey (userId, pairId) {
   return SYNC_PENDING_PREFIX + userId + ":" + pairId;
 }
 
-async function getLatestSyncPair (userId) {
-  let all = await getAllLocalStorage();
-  let prefix = SYNC_PAIR_PREFIX + userId + ":";
-  return latestValue(all, prefix);
+async function getSyncPairs (userId, profileUuid) {
+  return valuesForProfile(await getAllLocalStorage(), SYNC_PAIR_PREFIX + userId + ":", profileUuid);
 }
 
-async function getLatestPending (userId) {
-  let all = await getAllLocalStorage();
-  let prefix = SYNC_PENDING_PREFIX + userId + ":";
-  return latestValue(all, prefix);
+async function getPendingSyncPairs (userId, profileUuid) {
+  return valuesForProfile(await getAllLocalStorage(), SYNC_PENDING_PREFIX + userId + ":", profileUuid);
 }
 
-function latestValue (all, prefix) {
+async function getSyncPair (userId, pairId) {
+  if (!UUID_PATTERN.test(String(pairId || ""))) {
+    return null;
+  }
+  let pair = await getVal(pairKey(userId, pairId));
+  return pair && typeof pair === "object" ? pair : null;
+}
+
+async function getPendingSyncPair (userId, pairId) {
+  if (!UUID_PATTERN.test(String(pairId || ""))) {
+    return null;
+  }
+  let pending = await getVal(pendingKey(userId, pairId));
+  return pending && typeof pending === "object" ? pending : null;
+}
+
+function valuesForProfile (all, prefix, profileUuid) {
   let values = Object.keys(all).filter(function (key) {
     return key.startsWith(prefix);
   }).map(function (key) {
     return all[key];
   }).filter(function (value) {
-    return value && typeof value === "object";
+    return value && typeof value === "object" && value.profileUuid === profileUuid;
   });
   values.sort(function (left, right) {
-    return (right.updatedAt || 0) - (left.updatedAt || 0);
+    return (left.createdAt || 0) - (right.createdAt || 0);
   });
-  return values[0] || null;
+  return values;
 }
 
 function sanitizePair (pair) {
@@ -1540,7 +1767,9 @@ function sanitizePair (pair) {
     itemCount: pair.items && typeof pair.items === "object" ? Object.keys(pair.items).length : 0,
     lastSyncedAt: pair.lastSyncedAt || pair.updatedAt || null,
     lastSyncError: pair.lastSyncError || null,
-    canRetry: Boolean(pair.operation)
+    canRetry: Boolean(pair.operation),
+    overlapPaused: Boolean(pair.overlapPaused),
+    overlapReason: pair.overlapReason || null
   };
 }
 
@@ -1552,7 +1781,9 @@ function sanitizePending (pending) {
     appRootBookmarkId: pending.appRootBookmarkId,
     appRootTitle: pending.appRootTitle,
     lastError: pending.lastError || null,
-    updatedAt: pending.updatedAt
+    updatedAt: pending.updatedAt,
+    overlapPaused: Boolean(pending.overlapPaused),
+    overlapReason: pending.overlapReason || null
   };
 }
 
@@ -1578,6 +1809,18 @@ function getChromeDirectory (id) {
         return;
       }
       resolve(node);
+    });
+  });
+}
+
+function getChromeTree () {
+  return new Promise(function (resolve, reject) {
+    chrome.bookmarks.getTree(function (tree) {
+      if (chrome.runtime.lastError || !Array.isArray(tree) || tree.length === 0) {
+        reject(new Error("读取 Chrome 书签树失败"));
+        return;
+      }
+      resolve(tree);
     });
   });
 }
