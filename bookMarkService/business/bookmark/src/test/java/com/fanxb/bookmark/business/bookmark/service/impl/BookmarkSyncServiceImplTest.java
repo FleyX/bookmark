@@ -16,6 +16,7 @@ import com.fanxb.bookmark.common.exception.CustomException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -29,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -42,6 +44,8 @@ import static org.mockito.Mockito.when;
 class BookmarkSyncServiceImplTest {
     private static final String PAIR_ID = "11111111-1111-4111-8111-111111111111";
     private static final String PROFILE_ID = "22222222-2222-4222-8222-222222222222";
+    private static final String PAIR_B_ID = "33333333-3333-4333-8333-333333333333";
+    private static final String PROFILE_B_ID = "44444444-4444-4444-8444-444444444444";
 
     @Mock
     private BookmarkDao bookmarkDao;
@@ -318,6 +322,50 @@ class BookmarkSyncServiceImplTest {
     }
 
     @Test
+    void profilesCanShareApplicationRootWithIndependentMappingsAndIdenticalChromeIds() {
+        Bookmark root = folder(10, "", "共享应用根目录", 1);
+        Bookmark appBookmark = bookmark(11, ".10", "共享书签", "https://shared.example", 1);
+        BookmarkSyncPairPo pairA = pair();
+        BookmarkSyncPairPo pairB = pairB();
+        when(pairDao.selectByProfileForUpdate(7, PROFILE_ID)).thenReturn(List.of());
+        when(pairDao.selectByProfileForUpdate(7, PROFILE_B_ID)).thenReturn(List.of());
+        when(pairDao.selectByPairId(PAIR_ID)).thenReturn(null);
+        when(pairDao.selectByPairId(PAIR_B_ID)).thenReturn(null);
+        when(bookmarkDao.selectForUpdate(7, 10)).thenReturn(root);
+        when(bookmarkDao.getSubtreeByPath(7, ".10")).thenReturn(List.of(appBookmark));
+        when(itemDao.selectByPairId(PAIR_ID)).thenReturn(List.of());
+        when(itemDao.selectByPairId(PAIR_B_ID)).thenReturn(List.of());
+
+        BookmarkSyncNodeBody chromeBookmark = chromeBookmark("same-chrome-node", "共享书签",
+                "https://shared.example");
+        BookmarkSyncMergeVo resultA = service.merge(7,
+                mergeBody(pairA.getPairId(), pairA.getProfileUuid(), pairA.getChromeRootId(), List.of(chromeBookmark)));
+        BookmarkSyncMergeVo resultB = service.merge(7,
+                mergeBody(pairB.getPairId(), pairB.getProfileUuid(), pairB.getChromeRootId(), List.of(chromeBookmark)));
+
+        assertEquals("same-chrome-node", resultA.getTree().get(0).getChromeId());
+        assertEquals("same-chrome-node", resultB.getTree().get(0).getChromeId());
+        ArgumentCaptor<BookmarkSyncItemPo> itemCaptor = ArgumentCaptor.forClass(BookmarkSyncItemPo.class);
+        verify(itemDao, times(2)).insert(itemCaptor.capture());
+        assertEquals(2, itemCaptor.getAllValues().size());
+        assertEquals(PAIR_ID, itemCaptor.getAllValues().get(0).getPairId());
+        assertEquals(PAIR_B_ID, itemCaptor.getAllValues().get(1).getPairId());
+        assertEquals(11, itemCaptor.getAllValues().get(0).getAppBookmarkId());
+        assertEquals(11, itemCaptor.getAllValues().get(1).getAppBookmarkId());
+        assertEquals("same-chrome-node", itemCaptor.getAllValues().get(0).getChromeId());
+        assertEquals("same-chrome-node", itemCaptor.getAllValues().get(1).getChromeId());
+
+        ArgumentCaptor<BookmarkSyncPairPo> pairCaptor = ArgumentCaptor.forClass(BookmarkSyncPairPo.class);
+        verify(pairDao, times(2)).insert(pairCaptor.capture());
+        assertEquals(PAIR_ID, pairCaptor.getAllValues().get(0).getPairId());
+        assertEquals(PROFILE_ID, pairCaptor.getAllValues().get(0).getProfileUuid());
+        assertEquals(PAIR_B_ID, pairCaptor.getAllValues().get(1).getPairId());
+        assertEquals(PROFILE_B_ID, pairCaptor.getAllValues().get(1).getProfileUuid());
+        assertEquals(10, pairCaptor.getAllValues().get(0).getAppRootBookmarkId());
+        assertEquals(10, pairCaptor.getAllValues().get(1).getAppRootBookmarkId());
+    }
+
+    @Test
     void rejectsDuplicateChromeIdsBeforeReads() {
         BookmarkSyncNodeBody first = chromeBookmark("duplicate", "一", "https://one.example");
         BookmarkSyncNodeBody second = chromeBookmark("duplicate", "二", "https://two.example");
@@ -341,10 +389,15 @@ class BookmarkSyncServiceImplTest {
     }
 
     private static BookmarkSyncMergeBody mergeBody(List<BookmarkSyncNodeBody> tree) {
+        return mergeBody(PAIR_ID, PROFILE_ID, "chrome-root", tree);
+    }
+
+    private static BookmarkSyncMergeBody mergeBody(String pairId, String profileUuid, String chromeRootId,
+            List<BookmarkSyncNodeBody> tree) {
         BookmarkSyncMergeBody body = new BookmarkSyncMergeBody();
-        body.setPairId(PAIR_ID);
-        body.setProfileUuid(PROFILE_ID);
-        body.setChromeRootId("chrome-root");
+        body.setPairId(pairId);
+        body.setProfileUuid(profileUuid);
+        body.setChromeRootId(chromeRootId);
         body.setAppRootBookmarkId(10);
         body.setChromeTree(tree);
         return body;
@@ -356,6 +409,16 @@ class BookmarkSyncServiceImplTest {
         pair.setUserId(7);
         pair.setProfileUuid(PROFILE_ID);
         pair.setChromeRootId("chrome-root");
+        pair.setAppRootBookmarkId(10);
+        return pair;
+    }
+
+    private static BookmarkSyncPairPo pairB() {
+        BookmarkSyncPairPo pair = new BookmarkSyncPairPo();
+        pair.setPairId(PAIR_B_ID);
+        pair.setUserId(7);
+        pair.setProfileUuid(PROFILE_B_ID);
+        pair.setChromeRootId("chrome-root-b");
         pair.setAppRootBookmarkId(10);
         return pair;
     }
