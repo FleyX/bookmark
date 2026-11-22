@@ -1517,19 +1517,27 @@ async function syncEligiblePairs (manual, reason, boundSession) {
   }
 
   let profileUuid = await getOrCreateProfileUuid();
-  let snapshot = await getCurrentSnapshot(session.token);
-  if (!snapshot) {
-    await clearTokenIfCurrent(session);
-    return {
-      ok: false,
-      authenticated: false,
-      message: "登录已失效，请重新登录",
-      results: []
-    };
+  let pairs;
+  let scopeError;
+  try {
+    let snapshot = await getCurrentSnapshot(session.token);
+    if (!snapshot) {
+      await clearTokenIfCurrent(session);
+      return {
+        ok: false,
+        authenticated: false,
+        message: "登录已失效，请重新登录",
+        results: []
+      };
+    }
+    let scopeState = await refreshScopeStates(session.userId, profileUuid,
+      buildAppDirectories(snapshot.treeData));
+    pairs = scopeState.pairs;
+  } catch (err) {
+    await assertSessionUnchanged(session);
+    scopeError = err;
+    pairs = await getSyncPairs(session.userId, profileUuid);
   }
-  let scopeState = await refreshScopeStates(session.userId, profileUuid,
-    buildAppDirectories(snapshot.treeData));
-  let pairs = scopeState.pairs;
   let results = [];
   let now = Date.now();
   for (let pair of pairs) {
@@ -1542,7 +1550,12 @@ async function syncEligiblePairs (manual, reason, boundSession) {
       results.push({ ok: true, skipped: true, status: pair.syncStatus, pair: sanitizePair(pair) });
       continue;
     }
-    results.push(await syncOnePair(session, pair, manual));
+    if (scopeError) {
+      await markPairFailure(session, pair, scopeError);
+      results.push({ ok: false, message: safeErrorText(scopeError), pair: sanitizePair(pair) });
+    } else {
+      results.push(await syncOnePair(session, pair, manual));
+    }
   }
 
   await ensureSyncAlarm(session);
@@ -1556,7 +1569,9 @@ async function syncEligiblePairs (manual, reason, boundSession) {
     return result && result.ok && !result.skipped;
   });
   let message;
-  if (failed.length > 0) {
+  if (scopeError && results.length === 0) {
+    message = safeErrorText(scopeError);
+  } else if (failed.length > 0) {
     message = "已尝试 " + results.length + " 对目录，其中 " + failed.length + " 对同步失败";
   } else if (partial.length > 0) {
     message = "已处理 " + completed.length + " 对目录，其中 " + partial.length + " 对存在未同步条目";
@@ -1564,7 +1579,7 @@ async function syncEligiblePairs (manual, reason, boundSession) {
     message = "已完成 " + completed.length + " 对目录同步";
   }
   return {
-    ok: failed.length === 0,
+    ok: !scopeError && failed.length === 0,
     reason: reason,
     results: results,
     failedCount: failed.length,
