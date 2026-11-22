@@ -39,6 +39,14 @@ chrome.contextMenus.onClicked.addListener(async function (info, tab) {
   await openBookmarkForTab(tab);
 });
 
+chrome.commands.onCommand.addListener(function (command, tab) {
+  if (command !== "open-bookmark-side-panel" || !tab || !Number.isInteger(tab.windowId)
+      || !chrome.sidePanel || typeof chrome.sidePanel.open !== "function") {
+    return;
+  }
+  chrome.sidePanel.open({ windowId: tab.windowId }).catch(function () {});
+});
+
 async function openBookmarkForTab (tab) {
   let draftId = crypto.randomUUID();
   let draftKey = BOOKMARK_DRAFT_PREFIX + draftId;
@@ -110,6 +118,8 @@ chrome.runtime.onMessage.addListener(function (data, sender, sendResponse) {
     trusted = isTrustedLoginContentSender(sender);
   } else if (data.code == 'getToken' || data.code == "clearToken") {
     trusted = isTrustedPopupSender(sender);
+  } else if (data.code == "getSidePanelBookmarks") {
+    trusted = isTrustedSidePanelSender(sender);
   } else if (syncMessage) {
     trusted = isTrustedOptionsSender(sender);
   }
@@ -157,6 +167,16 @@ async function handleSessionMessage (code, data, sender) {
       await clearSyncAlarm();
       return { ok: true, authenticated: false };
     });
+  } else if (code == "getSidePanelBookmarks") {
+    let token = await getVal("token");
+    if (!token) {
+      return { ok: true, authenticated: false };
+    }
+    let snapshot = await getCurrentSnapshot(token);
+    if (!snapshot || token !== await getVal("token")) {
+      return { ok: true, authenticated: false };
+    }
+    return { ok: true, authenticated: true, treeData: snapshot.treeData };
   }
   return { ok: false };
 }
@@ -4547,6 +4567,13 @@ function isTrustedOptionsSender (sender) {
     return false;
   }
   return sender.url.split("#")[0].split("?")[0] === chrome.runtime.getURL("options/index.html");
+}
+
+function isTrustedSidePanelSender (sender) {
+  if (!sender || sender.id !== chrome.runtime.id || sender.tab || typeof sender.url !== "string") {
+    return false;
+  }
+  return sender.url.split("#")[0].split("?")[0] === chrome.runtime.getURL("side-panel/index.html");
 }
 
 function isTrustedLoginContentSender (sender) {
