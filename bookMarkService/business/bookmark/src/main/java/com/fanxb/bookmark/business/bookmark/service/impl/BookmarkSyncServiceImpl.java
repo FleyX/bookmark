@@ -4,6 +4,8 @@ import com.fanxb.bookmark.business.api.UserApi;
 import com.fanxb.bookmark.business.bookmark.dao.BookmarkDao;
 import com.fanxb.bookmark.business.bookmark.dao.BookmarkSyncItemDao;
 import com.fanxb.bookmark.business.bookmark.dao.BookmarkSyncPairDao;
+import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncApplyBody;
+import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncApplyNodeBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncCopyBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncMergeBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncNodeBody;
@@ -11,6 +13,7 @@ import com.fanxb.bookmark.business.bookmark.entity.po.BookmarkSyncItemPo;
 import com.fanxb.bookmark.business.bookmark.entity.po.BookmarkSyncPairPo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncMergeVo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncNodeVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncStateVo;
 import com.fanxb.bookmark.business.bookmark.service.BookmarkSyncService;
 import com.fanxb.bookmark.business.bookmark.service.PinYinService;
 import com.fanxb.bookmark.common.entity.po.Bookmark;
@@ -20,16 +23,20 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Chrome 首次同步合并服务
@@ -42,6 +49,9 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
     private static final int MAX_NAME_LENGTH = 2000;
     private static final int MAX_PATH_LENGTH = 500;
     private static final int MAX_TEXT_BYTES = 65535;
+    private static final int MAX_TREE_NODES = 10000;
+    private static final Pattern UUID_PATTERN = Pattern.compile(
+            "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$");
 
     private final BookmarkDao bookmarkDao;
     private final BookmarkSyncPairDao pairDao;
@@ -79,6 +89,617 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
             userApi.versionPlus(userId);
         }
         return new BookmarkSyncMergeVo(pair.getPairId(), buildProjection(context, rootPath));
+    }
+
+    @Override
+    public BookmarkSyncStateVo getState(int userId, String pairId, String profileUuid) {
+        BookmarkSyncPairPo pair = requirePair(userId, pairId, profileUuid);
+        Bookmark root = bookmarkDao.selectByUserAndId(userId, pair.getAppRootBookmarkId());
+        if (root == null || !isFolder(root)) {
+            throw new CustomException("应用同步目录不存在或无权访问");
+        }
+        ApplicationSnapshot snapshot = loadApplicationSnapshot(root);
+        SyncMappingContext mappings = loadSyncMappings(pair.getPairId());
+        return buildState(snapshot, mappings, pair.getPairId());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public BookmarkSyncStateVo apply(int userId, BookmarkSyncApplyBody body) {
+        if (body == null) {
+            throw new CustomException("同步请求不能为空");
+        }
+        BookmarkSyncPairPo pair = requirePair(userId, body.getPairId(), body.getProfileUuid());
+        Bookmark root = bookmarkDao.selectForUpdate(userId, pair.getAppRootBookmarkId());
+        if (root == null || !isFolder(root)) {
+            throw new CustomException("应用同步目录不存在或无权访问");
+        }
+        // 锁后必须使用当前读，避免事务开始时的快照让已提交的应用编辑绕过修订号检查。
+        String rootPath = root.getPath() + "." + root.getBookmarkId();
+        ApplicationSnapshot current = new ApplicationSnapshot(root, rootPath,
+                bookmarkDao.getSubtreeByPathForUpdate(userId, rootPath));
+        SyncMappingContext mappings = loadSyncMappingsForUpdate(pair.getPairId());
+        String currentRevision = calculateRevision(buildProjection(current, mappings, current.rootPath()));
+        if (!Objects.equals(currentRevision, body.getRevision())) {
+            throw new CustomException("应用书签已在其他位置更新，请重新同步");
+        }
+
+        DesiredTree desired = validateDesiredTree(body, current, mappings, pair);
+        ApplyContext context = new ApplyContext(userId, pair.getPairId(), current, mappings);
+        applyChildren(context, current.rootPath(), desired.nodes());
+        deleteObsoleteNodes(context, desired.existingAppIds());
+
+        if (context.applicationWritten) {
+            userApi.versionPlus(userId);
+        }
+        List<BookmarkSyncNodeVo> tree = buildAppliedProjection(desired.nodes());
+        return new BookmarkSyncStateVo(pair.getPairId(), calculateRevision(tree), tree);
+    }
+
+    private BookmarkSyncPairPo requirePair(int userId, String pairId, String profileUuid) {
+        if (pairId == null || !UUID_PATTERN.matcher(pairId).matches()
+                || profileUuid == null || !UUID_PATTERN.matcher(profileUuid).matches()) {
+            throw new CustomException("同步目录对参数格式不正确");
+        }
+        BookmarkSyncPairPo pair = pairDao.selectByPairId(pairId);
+        if (pair == null) {
+            throw new CustomException("同步目录对不存在");
+        }
+        if (!Objects.equals(pair.getUserId(), userId) || !Objects.equals(pair.getProfileUuid(), profileUuid)) {
+            throw new CustomException("同步目录对与当前账号或 Chrome 配置文件不匹配");
+        }
+        return pair;
+    }
+
+    private ApplicationSnapshot loadApplicationSnapshot(Bookmark root) {
+        String rootPath = root.getPath() + "." + root.getBookmarkId();
+        return new ApplicationSnapshot(root, rootPath, bookmarkDao.getSubtreeByPath(root.getUserId(), rootPath));
+    }
+
+    private SyncMappingContext loadSyncMappings(String pairId) {
+        return loadSyncMappings(itemDao.selectByPairId(pairId));
+    }
+
+    private SyncMappingContext loadSyncMappingsForUpdate(String pairId) {
+        return loadSyncMappings(itemDao.selectByPairIdForUpdate(pairId));
+    }
+
+    private SyncMappingContext loadSyncMappings(List<BookmarkSyncItemPo> items) {
+        SyncMappingContext context = new SyncMappingContext();
+        if (items == null) {
+            return context;
+        }
+        for (BookmarkSyncItemPo item : items) {
+            if (context.appItems.putIfAbsent(item.getAppBookmarkId(), item) != null
+                    || context.appToChrome.putIfAbsent(item.getAppBookmarkId(), item.getChromeId()) != null
+                    || context.chromeToApp.putIfAbsent(item.getChromeId(), item.getAppBookmarkId()) != null) {
+                throw new CustomException("同步条目对应关系异常，请联系管理员");
+            }
+        }
+        return context;
+    }
+
+    private BookmarkSyncStateVo buildState(ApplicationSnapshot snapshot, SyncMappingContext mappings, String pairId) {
+        List<BookmarkSyncNodeVo> tree = buildProjection(snapshot, mappings, snapshot.rootPath());
+        return new BookmarkSyncStateVo(pairId, calculateRevision(tree), tree);
+    }
+
+    private List<BookmarkSyncNodeVo> buildProjection(ApplicationSnapshot snapshot, SyncMappingContext mappings,
+            String parentPath) {
+        List<Bookmark> children = snapshot.childrenByPath().getOrDefault(parentPath, List.of());
+        List<BookmarkSyncNodeVo> result = new ArrayList<>(children.size());
+        for (Bookmark bookmark : children) {
+            BookmarkSyncNodeVo node = new BookmarkSyncNodeVo();
+            node.setAppId(bookmark.getBookmarkId());
+            node.setChromeId(mappings.appToChrome.get(bookmark.getBookmarkId()));
+            node.setTitle(bookmark.getName());
+            if (isFolder(bookmark)) {
+                node.setChildren(buildProjection(snapshot, mappings, childPath(parentPath, bookmark)));
+            } else {
+                node.setUrl(bookmark.getUrl());
+            }
+            result.add(node);
+        }
+        return result;
+    }
+
+    private String calculateRevision(List<BookmarkSyncNodeVo> tree) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update("bookmark-sync-v1".getBytes(StandardCharsets.UTF_8));
+            updateRevisionNodes(digest, tree);
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("当前 JVM 不支持 SHA-256", e);
+        }
+    }
+
+    private void updateRevisionNodes(MessageDigest digest, List<BookmarkSyncNodeVo> nodes) {
+        if (nodes == null) {
+            updateRevisionInt(digest, -1);
+            return;
+        }
+        updateRevisionInt(digest, nodes.size());
+        for (BookmarkSyncNodeVo node : nodes) {
+            updateRevisionInt(digest, node.getAppId() == null ? 0 : node.getAppId());
+            updateRevisionString(digest, node.getChromeId());
+            updateRevisionInt(digest, node.getUrl() == null ? 1 : 0);
+            updateRevisionString(digest, node.getTitle());
+            updateRevisionString(digest, node.getUrl());
+            updateRevisionNodes(digest, node.getChildren());
+        }
+    }
+
+    private void updateRevisionString(MessageDigest digest, String value) {
+        if (value == null) {
+            updateRevisionInt(digest, -1);
+            return;
+        }
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        updateRevisionInt(digest, bytes.length);
+        digest.update(bytes);
+    }
+
+    private void updateRevisionInt(MessageDigest digest, int value) {
+        digest.update((byte) (value >>> 24));
+        digest.update((byte) (value >>> 16));
+        digest.update((byte) (value >>> 8));
+        digest.update((byte) value);
+    }
+
+    private DesiredTree validateDesiredTree(BookmarkSyncApplyBody body, ApplicationSnapshot current,
+            SyncMappingContext mappings, BookmarkSyncPairPo pair) {
+        DesiredValidationContext context = new DesiredValidationContext(current, mappings, pair);
+        List<ResolvedNode> nodes = validateApplyNodes(body.getTree(), null, 0, context);
+        validateCopyAssociations(body.getCopyAssociations(), context);
+        validateMappings(context);
+        return new DesiredTree(nodes, context.existingAppIds);
+    }
+
+    private List<ResolvedNode> validateApplyNodes(List<BookmarkSyncApplyNodeBody> nodes, ResolvedNode parent, int depth,
+            DesiredValidationContext context) {
+        if (nodes == null) {
+            throw new CustomException("同步子树不能为空");
+        }
+        if (depth > 100) {
+            throw new CustomException("书签目录层级过深，无法保存");
+        }
+        List<ResolvedNode> result = new ArrayList<>(nodes.size());
+        for (BookmarkSyncApplyNodeBody node : nodes) {
+            if (node == null) {
+                throw new CustomException("同步书签节点不能为空");
+            }
+            if (++context.nodeCount > MAX_TREE_NODES) {
+                throw new CustomException("同步书签数量超过限制");
+            }
+            if (node.getTitle() == null) {
+                throw new CustomException("书签标题不能为空");
+            }
+            if (node.getTitle().codePointCount(0, node.getTitle().length()) > MAX_NAME_LENGTH) {
+                throw new CustomException("书签标题超过数据库长度限制：" + node.getTitle());
+            }
+            boolean folder = node.getUrl() == null;
+            if (!folder && utf8Length(node.getUrl()) > MAX_TEXT_BYTES) {
+                throw new CustomException("书签网址超过数据库长度限制：" + node.getTitle());
+            }
+            if (!folder && node.getChildren() != null && !node.getChildren().isEmpty()) {
+                throw new CustomException("书签节点不能包含子节点：" + node.getTitle());
+            }
+            if (node.getAppId() != null && node.getAppId() <= 0) {
+                throw new CustomException("应用书签 id 必须为正数");
+            }
+            if (node.getAppId() != null && !context.appIds.add(node.getAppId())) {
+                throw new CustomException("同步子树存在重复应用书签 id：" + node.getAppId());
+            }
+            String requestedChromeId = normalizeOptionalId(node.getChromeId(), "Chrome 节点 id");
+            if (requestedChromeId != null && !context.requestedChromeIds.add(requestedChromeId)) {
+                throw new CustomException("同步子树存在重复 Chrome 节点 id：" + requestedChromeId);
+            }
+
+            Bookmark existing = null;
+            Integer resolvedAppId = node.getAppId();
+            if (resolvedAppId == null && requestedChromeId != null) {
+                resolvedAppId = context.mappings.chromeToApp.get(requestedChromeId);
+                if (resolvedAppId == null) {
+                    BookmarkSyncCopyBody association = context.copyByChromeId.get(requestedChromeId);
+                    resolvedAppId = association == null ? null : association.getAppBookmarkId();
+                }
+            }
+            if (resolvedAppId != null) {
+                if (!context.resolvedAppIds.add(resolvedAppId)) {
+                    throw new CustomException("同步子树存在重复应用书签 id：" + resolvedAppId);
+                }
+                existing = context.current.byId().get(resolvedAppId);
+                if (existing == null) {
+                    throw new CustomException("应用书签不在当前同步目录内：" + resolvedAppId);
+                }
+                if (isFolder(existing) != folder) {
+                    throw new CustomException("书签类型与现有应用记录不一致：" + node.getTitle());
+                }
+                context.existingAppIds.add(resolvedAppId);
+            }
+
+            ResolvedNode resolved = new ResolvedNode(node, resolvedAppId, existing, requestedChromeId, parent);
+            context.allResolved.add(resolved);
+            if (resolvedAppId != null) {
+                context.resolvedByAppId.put(resolvedAppId, resolved);
+            }
+            if (requestedChromeId != null) {
+                context.resolvedByChromeId.put(requestedChromeId, resolved);
+            }
+            if (folder) {
+                resolved.children = validateApplyNodes(node.getChildren() == null ? List.of() : node.getChildren(),
+                        resolved, depth + 1, context);
+            } else if (node.getChildren() != null && !node.getChildren().isEmpty()) {
+                throw new CustomException("书签节点不能包含子节点：" + node.getTitle());
+            }
+            result.add(resolved);
+        }
+        return result;
+    }
+
+    private void validateCopyAssociations(List<BookmarkSyncCopyBody> associations, DesiredValidationContext context) {
+        if (associations == null || associations.isEmpty()) {
+            return;
+        }
+        Set<String> chromeIds = new HashSet<>();
+        for (BookmarkSyncCopyBody association : associations) {
+            if (association == null || association.getAppBookmarkId() == null || association.getChromeId() == null
+                    || association.getChromeParentId() == null) {
+                throw new CustomException("复制条目对应关系不完整");
+            }
+            String chromeId = normalizeOptionalId(association.getChromeId(), "Chrome 节点 id");
+            String chromeParentId = normalizeOptionalId(association.getChromeParentId(), "Chrome 父目录 id");
+            if (chromeId == null || chromeParentId == null || !chromeIds.add(chromeId)
+                    || context.copyByAppId.putIfAbsent(association.getAppBookmarkId(), association) != null) {
+                throw new CustomException("复制条目对应关系存在重复项");
+            }
+            if (!context.current.byId().containsKey(association.getAppBookmarkId())) {
+                throw new CustomException("复制条目不在当前应用同步目录内");
+            }
+            ResolvedNode appNode = context.resolvedByAppId.get(association.getAppBookmarkId());
+            if (appNode == null) {
+                throw new CustomException("复制条目不在本次同步子树内");
+            }
+            if (appNode.requestedChromeId == null) {
+                if (context.requestedChromeIds.contains(chromeId)) {
+                    throw new CustomException("复制条目对应关系存在重复项");
+                }
+                appNode.requestedChromeId = chromeId;
+                context.requestedChromeIds.add(chromeId);
+                context.resolvedByChromeId.put(chromeId, appNode);
+            } else if (!Objects.equals(appNode.requestedChromeId, chromeId)) {
+                throw new CustomException("复制条目对应关系与当前书签位置不一致，请重试");
+            }
+            context.copyByChromeId.put(chromeId, association);
+            ResolvedNode chromeNode = context.resolvedByChromeId.get(chromeId);
+            if (chromeNode == null) {
+                throw new CustomException("复制条目不在当前 Chrome 同步目录内");
+            }
+            if (isFolder(chromeNode.existing) != (chromeNode.body.getUrl() == null)) {
+                throw new CustomException("复制条目类型不一致");
+            }
+            String expectedParent = chromeNode.parent == null ? context.pair.getChromeRootId()
+                    : effectiveChromeId(chromeNode.parent, context.mappings);
+            if (expectedParent == null || !Objects.equals(expectedParent, chromeParentId)) {
+                throw new CustomException("复制条目不在当前 Chrome 同步目录位置");
+            }
+        }
+    }
+
+    private String effectiveChromeId(ResolvedNode node, SyncMappingContext mappings) {
+        if (node == null) {
+            return null;
+        }
+        if (node.requestedChromeId != null) {
+            return node.requestedChromeId;
+        }
+        return node.appId == null ? null : mappings.appToChrome.get(node.appId);
+    }
+
+    private void validateMappings(DesiredValidationContext context) {
+        Set<String> claimedChromeIds = new HashSet<>();
+        for (ResolvedNode node : context.allResolved) {
+            if (node == null) {
+                continue;
+            }
+            String existingChromeId = node.appId == null ? null : context.mappings.appToChrome.get(node.appId);
+            String effectiveChromeId = existingChromeId != null ? existingChromeId : node.requestedChromeId;
+            if (effectiveChromeId != null) {
+                Integer mappedAppId = context.mappings.chromeToApp.get(effectiveChromeId);
+                if (mappedAppId != null && !Objects.equals(mappedAppId, node.appId)) {
+                    throw new CustomException("Chrome 节点已绑定到其他应用书签：" + effectiveChromeId);
+                }
+                if (!claimedChromeIds.add(effectiveChromeId)) {
+                    throw new CustomException("Chrome 节点重复绑定：" + effectiveChromeId);
+                }
+            }
+            node.effectiveChromeId = effectiveChromeId;
+        }
+    }
+
+    private void applyChildren(ApplyContext context, String parentPath, List<ResolvedNode> nodes) {
+        int sort = 1;
+        for (ResolvedNode node : nodes) {
+            Bookmark bookmark;
+            if (node.existing == null) {
+                bookmark = insertSyncNode(context, parentPath, sort, node);
+            } else {
+                bookmark = updateSyncNode(context, node.existing, parentPath, sort, node);
+            }
+            node.appId = bookmark.getBookmarkId();
+            node.effectiveChromeId = ensureMapping(context, node);
+            if (!node.children.isEmpty()) {
+                applyChildren(context, childPath(parentPath, bookmark), node.children);
+            }
+            sort++;
+        }
+    }
+
+    private Bookmark insertSyncNode(ApplyContext context, String parentPath, int sort, ResolvedNode node) {
+        long now = System.currentTimeMillis();
+        boolean folder = node.body.getUrl() == null;
+        Bookmark bookmark = new Bookmark();
+        bookmark.setUserId(context.userId);
+        bookmark.setPath(parentPath);
+        bookmark.setType(folder ? Bookmark.FOLDER_TYPE : Bookmark.BOOKMARK_TYPE);
+        bookmark.setName(node.body.getTitle());
+        bookmark.setUrl(folder ? "" : node.body.getUrl());
+        bookmark.setIcon("");
+        bookmark.setSort(sort);
+        bookmark.setAddTime(now);
+        bookmark.setCreateTime(now);
+        bookmark.setSearchKey("");
+        pinYinService.changeBookmark(bookmark);
+        validateStoredNode(bookmark, parentPath);
+        bookmarkDao.insertOne(bookmark);
+        if (bookmark.getBookmarkId() == null) {
+            throw new CustomException("保存同步节点失败：" + bookmark.getName());
+        }
+        context.applicationWritten = true;
+        return bookmark;
+    }
+
+    private Bookmark updateSyncNode(ApplyContext context, Bookmark bookmark, String parentPath, int sort,
+            ResolvedNode node) {
+        String desiredUrl = node.body.getUrl() == null ? "" : node.body.getUrl();
+        boolean fieldsChanged = !Objects.equals(bookmark.getName(), node.body.getTitle())
+                || !Objects.equals(bookmark.getUrl(), desiredUrl);
+        if (fieldsChanged) {
+            bookmark.setName(node.body.getTitle());
+            bookmark.setUrl(desiredUrl);
+            pinYinService.changeBookmark(bookmark);
+            validateStoredNode(bookmark, parentPath);
+            bookmarkDao.editBookmark(bookmark);
+            context.applicationWritten = true;
+        }
+        if (!Objects.equals(bookmark.getPath(), parentPath) || !Objects.equals(bookmark.getSort(), sort)) {
+            bookmark.setPath(parentPath);
+            bookmark.setSort(sort);
+            bookmarkDao.updatePathAndSort(context.userId, bookmark.getBookmarkId(), parentPath, sort);
+            context.applicationWritten = true;
+        }
+        return bookmark;
+    }
+
+    private String ensureMapping(ApplyContext context, ResolvedNode node) {
+        if (node.appId == null || node.effectiveChromeId == null) {
+            return node.effectiveChromeId;
+        }
+        String existing = context.mappings.appToChrome.get(node.appId);
+        if (existing != null) {
+            node.effectiveChromeId = existing;
+            return existing;
+        }
+        Integer mappedAppId = context.mappings.chromeToApp.get(node.effectiveChromeId);
+        if (mappedAppId != null) {
+            if (!Objects.equals(mappedAppId, node.appId)) {
+                throw new CustomException("Chrome 节点已绑定到其他应用书签：" + node.effectiveChromeId);
+            }
+            return node.effectiveChromeId;
+        }
+        BookmarkSyncItemPo item = new BookmarkSyncItemPo();
+        item.setPairId(context.pairId);
+        item.setAppBookmarkId(node.appId);
+        item.setChromeId(node.effectiveChromeId);
+        item.setCreateTime(System.currentTimeMillis());
+        itemDao.insert(item);
+        context.mappings.appItems.put(node.appId, item);
+        context.mappings.appToChrome.put(node.appId, node.effectiveChromeId);
+        context.mappings.chromeToApp.put(node.effectiveChromeId, node.appId);
+        return node.effectiveChromeId;
+    }
+
+    private void deleteObsoleteNodes(ApplyContext context, Set<Integer> desiredAppIds) {
+        List<Integer> obsoleteIds = new ArrayList<>();
+        for (Integer appId : context.current.byId().keySet()) {
+            if (!desiredAppIds.contains(appId)) {
+                obsoleteIds.add(appId);
+            }
+        }
+        if (obsoleteIds.isEmpty()) {
+            return;
+        }
+        bookmarkDao.deleteUserBookmark(context.userId, obsoleteIds);
+        context.applicationWritten = true;
+        for (Integer appId : obsoleteIds) {
+            BookmarkSyncItemPo item = context.mappings.appItems.remove(appId);
+            String chromeId = context.mappings.appToChrome.remove(appId);
+            if (chromeId != null && Objects.equals(context.mappings.chromeToApp.get(chromeId), appId)) {
+                context.mappings.chromeToApp.remove(chromeId);
+            }
+            if (item != null && item.getId() != null) {
+                itemDao.deleteById(item.getId());
+            }
+        }
+    }
+
+    private List<BookmarkSyncNodeVo> buildAppliedProjection(List<ResolvedNode> nodes) {
+        List<BookmarkSyncNodeVo> result = new ArrayList<>(nodes.size());
+        for (ResolvedNode node : nodes) {
+            BookmarkSyncNodeVo vo = new BookmarkSyncNodeVo();
+            vo.setAppId(node.appId);
+            vo.setChromeId(node.effectiveChromeId);
+            vo.setTitle(node.body.getTitle());
+            if (node.body.getUrl() == null) {
+                vo.setChildren(buildAppliedProjection(node.children));
+            } else {
+                vo.setUrl(node.body.getUrl());
+            }
+            result.add(vo);
+        }
+        return result;
+    }
+
+    private String normalizeOptionalId(String value, String fieldName) {
+        if (value == null) {
+            return null;
+        }
+        if (value.isBlank() || value.length() > 255) {
+            throw new CustomException(fieldName + "格式不正确");
+        }
+        return value;
+    }
+
+    private static final class ApplicationSnapshot {
+        private final String rootPath;
+        private final Map<Integer, Bookmark> byId = new HashMap<>();
+        private final Map<String, List<Bookmark>> childrenByPath = new HashMap<>();
+
+        private ApplicationSnapshot(Bookmark root, String rootPath, List<Bookmark> descendants) {
+            this.rootPath = rootPath;
+            if (descendants == null) {
+                descendants = List.of();
+            }
+            Set<Integer> visited = new HashSet<>();
+            for (Bookmark bookmark : descendants) {
+                if (bookmark == null || bookmark.getBookmarkId() == null) {
+                    throw new CustomException("应用书签树数据异常");
+                }
+                if (!Objects.equals(bookmark.getUserId(), root.getUserId())
+                        || bookmark.getPath() == null
+                        || !(Objects.equals(bookmark.getPath(), rootPath)
+                        || bookmark.getPath().startsWith(rootPath + "."))) {
+                    throw new CustomException("应用书签树数据异常");
+                }
+                if (!visited.add(bookmark.getBookmarkId()) || byId.putIfAbsent(bookmark.getBookmarkId(), bookmark) != null) {
+                    throw new CustomException("应用书签树存在重复节点");
+                }
+                childrenByPath.computeIfAbsent(bookmark.getPath(), key -> new ArrayList<>()).add(bookmark);
+            }
+            childrenByPath.values().forEach(children -> children.sort(BookmarkSyncServiceImpl::compareBookmark));
+            Set<Integer> reachable = new HashSet<>();
+            visitSnapshotChildren(rootPath, reachable);
+            if (reachable.size() != descendants.size()) {
+                throw new CustomException("应用书签树数据异常");
+            }
+        }
+
+        private void visitSnapshotChildren(String parentPath, Set<Integer> reachable) {
+            for (Bookmark bookmark : childrenByPath.getOrDefault(parentPath, List.of())) {
+                if (!reachable.add(bookmark.getBookmarkId())) {
+                    throw new CustomException("应用书签树存在循环引用");
+                }
+                if (isFolder(bookmark)) {
+                    visitSnapshotChildren(childPath(parentPath, bookmark), reachable);
+                } else if (!childrenByPath.getOrDefault(childPath(parentPath, bookmark), List.of()).isEmpty()) {
+                    throw new CustomException("应用书签树数据异常");
+                }
+            }
+        }
+
+        private String rootPath() {
+            return rootPath;
+        }
+
+        private Map<Integer, Bookmark> byId() {
+            return byId;
+        }
+
+        private Map<String, List<Bookmark>> childrenByPath() {
+            return childrenByPath;
+        }
+    }
+
+    private static final class SyncMappingContext {
+        private final Map<Integer, BookmarkSyncItemPo> appItems = new HashMap<>();
+        private final Map<Integer, String> appToChrome = new HashMap<>();
+        private final Map<String, Integer> chromeToApp = new HashMap<>();
+    }
+
+    private static final class DesiredValidationContext {
+        private final ApplicationSnapshot current;
+        private final SyncMappingContext mappings;
+        private final BookmarkSyncPairPo pair;
+        private final Set<Integer> appIds = new HashSet<>();
+        private final Set<String> requestedChromeIds = new HashSet<>();
+        private final Set<Integer> resolvedAppIds = new HashSet<>();
+        private final Set<Integer> existingAppIds = new HashSet<>();
+        private final Map<Integer, ResolvedNode> resolvedByAppId = new HashMap<>();
+        private final Map<String, ResolvedNode> resolvedByChromeId = new HashMap<>();
+        private final List<ResolvedNode> allResolved = new ArrayList<>();
+        private final Map<String, BookmarkSyncCopyBody> copyByChromeId = new HashMap<>();
+        private final Map<Integer, BookmarkSyncCopyBody> copyByAppId = new HashMap<>();
+        private int nodeCount;
+
+        private DesiredValidationContext(ApplicationSnapshot current, SyncMappingContext mappings,
+                BookmarkSyncPairPo pair) {
+            this.current = current;
+            this.mappings = mappings;
+            this.pair = pair;
+        }
+    }
+
+    private static final class ResolvedNode {
+        private final BookmarkSyncApplyNodeBody body;
+        private Integer appId;
+        private final Bookmark existing;
+        private String requestedChromeId;
+        private String effectiveChromeId;
+        private final ResolvedNode parent;
+        private List<ResolvedNode> children = List.of();
+
+        private ResolvedNode(BookmarkSyncApplyNodeBody body, Integer appId, Bookmark existing,
+                String requestedChromeId, ResolvedNode parent) {
+            this.body = body;
+            this.appId = appId;
+            this.existing = existing;
+            this.requestedChromeId = requestedChromeId;
+            this.parent = parent;
+        }
+    }
+
+    private static final class DesiredTree {
+        private final List<ResolvedNode> nodes;
+        private final Set<Integer> existingAppIds;
+
+        private DesiredTree(List<ResolvedNode> nodes, Set<Integer> existingAppIds) {
+            this.nodes = nodes;
+            this.existingAppIds = existingAppIds;
+        }
+
+        private List<ResolvedNode> nodes() {
+            return nodes;
+        }
+
+        private Set<Integer> existingAppIds() {
+            return existingAppIds;
+        }
+    }
+
+    private static final class ApplyContext {
+        private final int userId;
+        private final String pairId;
+        private final ApplicationSnapshot current;
+        private final SyncMappingContext mappings;
+        private boolean applicationWritten;
+
+        private ApplyContext(int userId, String pairId, ApplicationSnapshot current, SyncMappingContext mappings) {
+            this.userId = userId;
+            this.pairId = pairId;
+            this.current = current;
+            this.mappings = mappings;
+        }
     }
 
     private ChromeTreeIndex validateChromeTree(BookmarkSyncMergeBody body) {

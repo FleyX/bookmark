@@ -17,6 +17,8 @@ var chromePairName = document.getElementById("chromePairName");
 var appPairName = document.getElementById("appPairName");
 var pairSummary = document.getElementById("pairSummary");
 var pairTree = document.getElementById("pairTree");
+var syncNowButton = document.getElementById("syncNow");
+var pairSyncStatus = document.getElementById("pairSyncStatus");
 
 var busy = false;
 var loginWindowId = null;
@@ -26,6 +28,7 @@ loginButton.addEventListener("click", openLoginWindow);
 permissionButton.addEventListener("click", requestBookmarksPermission);
 setupForm.addEventListener("submit", startSyncPair);
 retryButton.addEventListener("click", retrySyncPair);
+syncNowButton.addEventListener("click", syncNow);
 chrome.windows.onRemoved.addListener(handleWindowRemoved);
 chrome.runtime.onMessage.addListener(handleRuntimeMessage);
 chrome.storage.onChanged.addListener(handleStorageChange);
@@ -137,7 +140,74 @@ function renderPair (pair) {
   let nodeCount = countNodes(pair.tree);
   pairSummary.textContent = "已保存稳定对应关系 " + pair.itemCount + " 条，应用侧投影共 " + nodeCount + " 个节点。";
   renderPairTree(pair.tree || []);
-  showStatus("目录对已建立，首次同步已完成。", "success");
+  if (pair.lastSyncError) {
+    pairSyncStatus.textContent = pair.lastSyncError;
+    pairSyncStatus.className = "syncStatus error";
+    syncNowButton.textContent = "重试同步";
+  } else {
+    pairSyncStatus.textContent = pair.lastSyncedAt
+      ? "上次同步成功：" + formatTime(pair.lastSyncedAt)
+      : "建立目录对后尚未执行日常同步。";
+    pairSyncStatus.className = "syncStatus";
+    syncNowButton.textContent = "立即同步";
+  }
+  syncNowButton.disabled = busy;
+  showStatus("", "");
+}
+
+function formatTime (value) {
+  let date = new Date(value);
+  if (!Number.isFinite(date.getTime())) {
+    return "未知时间";
+  }
+  return date.toLocaleString("zh-CN", { hour12: false });
+}
+
+async function syncNow () {
+  if (busy) {
+    return;
+  }
+  setBusy(true);
+  syncNowButton.textContent = "正在同步...";
+  showStatus("正在同步两端书签，请勿关闭设置页...", "");
+  let lastError = null;
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        let result = await sendToBackground("syncNow", null);
+        if (!result || !result.ok) {
+          throw new Error(result && result.message ? result.message : "同步失败，请重试");
+        }
+        if (result.pair) {
+          renderPair(result.pair);
+        }
+        showStatus("同步完成，两端书签已更新。", "success");
+        return;
+      } catch (err) {
+        lastError = err;
+        if (attempt < 2) {
+          showStatus("同步尚未完成，正在继续处理...", "");
+          await delay(250);
+        }
+      }
+    }
+    showStatus(lastError && lastError.message ? lastError.message : "同步失败，请重试", "error");
+    let state = await sendToBackground("getSyncState", null);
+    if (state && state.ok && state.pair) {
+      renderPair(state.pair);
+    }
+  } finally {
+    setBusy(false);
+    if (pairPanel.hidden === false) {
+      syncNowButton.disabled = false;
+    }
+  }
+}
+
+function delay (milliseconds) {
+  return new Promise(function (resolve) {
+    window.setTimeout(resolve, milliseconds);
+  });
 }
 
 function countNodes (nodes) {
@@ -379,6 +449,7 @@ function setBusy (value) {
   permissionButton.disabled = value;
   startButton.disabled = value;
   retryButton.disabled = value;
+  syncNowButton.disabled = value;
 }
 
 function showStatus (message, kind) {

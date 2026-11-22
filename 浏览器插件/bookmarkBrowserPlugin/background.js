@@ -91,7 +91,8 @@ chrome.runtime.onMessage.addListener(function (data, sender, sendResponse) {
   }
 
   let trusted = false;
-  let syncMessage = data.code === "getSyncState" || data.code === "startSyncPair" || data.code === "retrySyncPair";
+  let syncMessage = data.code === "getSyncState" || data.code === "startSyncPair"
+    || data.code === "retrySyncPair" || data.code === "syncNow";
   if (data.code == 'setToken') {
     trusted = isTrustedLoginContentSender(sender);
   } else if (data.code == 'getToken' || data.code == "clearToken") {
@@ -140,6 +141,9 @@ function handleSyncMessage (code, data) {
     }
     if (code === "retrySyncPair") {
       return retrySyncPair();
+    }
+    if (code === "syncNow") {
+      return syncNow();
     }
     throw new Error("不支持的同步操作");
   });
@@ -252,8 +256,905 @@ async function retrySyncPair () {
   }
   pending.lastError = null;
   pending.updatedAt = Date.now();
-  await setVal(pendingKey(session.userId, pending.pairId), pending);
+  await setVal(syncStateKey(session.userId, pending), pending);
   return mergePair(session, pending);
+}
+
+async function syncNow () {
+  let session = await getSessionAccount();
+  if (!session) {
+    throw new Error("请先登录签签世界");
+  }
+  if (!await hasBookmarksPermission()) {
+    throw new Error("请先授权访问 Chrome 书签");
+  }
+  let pair = await getLatestSyncPair(session.userId);
+  if (!pair) {
+    throw new Error("尚未建立可同步的目录对");
+  }
+  try {
+    pair = normalizePairSyncData(pair);
+    let chromeRoot = await getChromeDirectory(pair.chromeRootId);
+    if (!chromeRoot) {
+      throw new Error("Chrome 同步目录已不存在");
+    }
+    await reconcilePendingCopies(session, pair, chromeRoot);
+    chromeRoot = await getChromeDirectory(pair.chromeRootId);
+    if (!chromeRoot) {
+      throw new Error("Chrome 同步目录已不存在");
+    }
+    let appState = await readAppSyncState(session, pair);
+    let operation = pair.operation;
+    let appBaseline = cloneJson(operation ? operation.appBaseline : pair.appBaseline);
+    let chromeBaseline = cloneJson(operation ? operation.chromeBaseline : pair.chromeBaseline);
+    let chromeBaselineCompatibility = Boolean(operation
+      ? operation.chromeBaselineCompatibility
+      : pair.chromeBaselineCompatibility);
+    let mapping = buildMappingState(pair, appState.tree, chromeRoot);
+    seedCopyAssociations(pair, chromeRoot, mapping);
+    let desiredTree = reconcileSyncTrees(pair, appBaseline, chromeBaseline, chromeBaselineCompatibility,
+      appState.tree, chromeRoot, mapping);
+    if (!pair.operation) {
+      pair.operation = {
+        appBaseline,
+        chromeBaseline,
+        chromeBaselineCompatibility,
+        startedAt: Date.now()
+      };
+    }
+    pair.lastSyncError = null;
+    pair.updatedAt = Date.now();
+    await setVal(pairKey(session.userId, pair.pairId), pair);
+
+    await assertActiveSession(session);
+    let applyResponse = await applyAppSyncState(session, pair, appState.revision, desiredTree);
+    let liveRoot = await getChromeDirectory(pair.chromeRootId);
+    if (!liveRoot || !sameChromeSubtrees(chromeRoot.children || [], liveRoot.children || [])) {
+      throw new Error("Chrome 书签在同步过程中发生变化，请停止编辑后重试");
+    }
+
+    let responseMapping = buildMappingState(pair, applyResponse.tree, liveRoot);
+    await reconcileChromeByServerResult(session, pair, applyResponse.tree, pair.chromeRootId,
+      liveRoot, responseMapping);
+    await assertActiveSession(session);
+
+    let movedRoot = await waitForChromeTree(pair.chromeRootId, applyResponse.tree);
+    if (!movedRoot) {
+      throw new Error("Chrome 同步目录已不存在");
+    }
+    await moveChromeByDesiredTree(applyResponse.tree, pair.chromeRootId, movedRoot, responseMapping);
+    await assertActiveSession(session);
+
+    await removeObsoleteChromeNodes(session, applyResponse.tree, pair.chromeRootId, chromeRoot);
+    await assertActiveSession(session);
+    await orderChromeByDesiredTree(applyResponse.tree, pair.chromeRootId);
+    await assertActiveSession(session);
+
+    let finalChrome = await waitForChromeTree(pair.chromeRootId, applyResponse.tree);
+    if (!finalChrome || !sameChromeTreeWithAppTree(finalChrome.children || [], applyResponse.tree)) {
+      throw new Error("Chrome 书签未达到同步结果，请重试");
+    }
+    seedCopyAssociations(pair, finalChrome, responseMapping);
+    let associations = buildCopyAssociationBodies(pair, finalChrome);
+    let finalResponse = await applyAppSyncState(session, pair, applyResponse.revision, applyResponse.tree,
+      associations);
+    let finalRoot = await waitForChromeTree(pair.chromeRootId, finalResponse.tree);
+    if (!finalRoot || !sameChromeTreeWithAppTree(finalRoot.children || [], finalResponse.tree)) {
+      throw new Error("同步完成后的两端内容不一致，请重试");
+    }
+
+    let completed = Object.assign({}, pair, {
+      appBaseline: cloneJson(finalResponse.tree),
+      chromeBaseline: cloneJson(finalRoot.children || []),
+      chromeBaselineCompatibility: false,
+      tree: cloneJson(finalResponse.tree),
+      revision: finalResponse.revision,
+      items: itemsFromAppTree(finalResponse.tree),
+      copyAssociations: {},
+      operation: null,
+      lastSyncError: null,
+      lastSyncedAt: Date.now(),
+      updatedAt: Date.now()
+    });
+    await setVal(pairKey(session.userId, pair.pairId), completed);
+    return {
+      ok: true,
+      pair: sanitizePair(completed)
+    };
+  } catch (err) {
+    pair.lastSyncError = err && err.message ? err.message : "同步失败，请重试";
+    pair.updatedAt = Date.now();
+    await setVal(pairKey(session.userId, pair.pairId), pair);
+    throw err;
+  }
+}
+
+async function readAppSyncState (session, pair) {
+  let query = "?pairId=" + encodeURIComponent(pair.pairId)
+    + "&profileUuid=" + encodeURIComponent(pair.profileUuid);
+  let response = await requestJson(bookmarkHost + "/bookmark/api/bookmark/sync/state" + query, {
+    method: "GET",
+    headers: {
+      "jwt-token": session.token
+    }
+  });
+  if (response.code === -1) {
+    await clearTokenIfCurrent(session.token);
+    throw new Error("登录已失效，请重新登录");
+  }
+  if (response.code !== 1 || !response.data || typeof response.data.revision !== "string"
+      || !Array.isArray(response.data.tree)) {
+    throw new Error(response.message || "读取应用同步状态失败，请重试");
+  }
+  return response.data;
+}
+
+async function applyAppSyncState (session, pair, revision, tree, copyAssociations) {
+  let body = {
+    pairId: pair.pairId,
+    profileUuid: pair.profileUuid,
+    revision,
+    tree
+  };
+  if (Array.isArray(copyAssociations) && copyAssociations.length > 0) {
+    body.copyAssociations = copyAssociations;
+  }
+  let response = await requestJson(bookmarkHost + "/bookmark/api/bookmark/sync/apply", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "jwt-token": session.token
+    },
+    body: JSON.stringify(body)
+  });
+  if (response.code === -1) {
+    await clearTokenIfCurrent(session.token);
+    throw new Error("登录已失效，请重新登录");
+  }
+  if (response.code !== 1 || !response.data || typeof response.data.revision !== "string"
+      || !Array.isArray(response.data.tree)) {
+    throw new Error(response.message || "应用同步写入失败，请重试");
+  }
+  return response.data;
+}
+
+function normalizePairSyncData (pair) {
+  if (!pair.items || typeof pair.items !== "object") {
+    pair.items = {};
+  }
+  if (!pair.copyAssociations || typeof pair.copyAssociations !== "object") {
+    pair.copyAssociations = {};
+  }
+  if (!Array.isArray(pair.tree)) {
+    pair.tree = [];
+  }
+  if (!Object.prototype.hasOwnProperty.call(pair, "inFlight")) {
+    pair.inFlight = null;
+  }
+  if (!Array.isArray(pair.appBaseline)) {
+    pair.appBaseline = hydrateAppTreeWithItems(pair.tree, pair.items);
+    pair.chromeBaselineCompatibility = true;
+  }
+  if (!Array.isArray(pair.chromeBaseline)) {
+    let mapping = buildMappingState(pair, pair.appBaseline, null);
+    pair.chromeBaseline = buildChromeBaselineFromApp(pair.appBaseline, mapping);
+    pair.chromeBaselineCompatibility = true;
+  }
+  if (pair.operation) {
+    if (!Array.isArray(pair.operation.appBaseline)) {
+      pair.operation.appBaseline = cloneJson(pair.appBaseline);
+    }
+    if (!Array.isArray(pair.operation.chromeBaseline)) {
+      pair.operation.chromeBaseline = cloneJson(pair.chromeBaseline);
+      pair.operation.chromeBaselineCompatibility = Boolean(pair.chromeBaselineCompatibility);
+    }
+  }
+  return pair;
+}
+
+function hydrateAppTreeWithItems (nodes, items) {
+  return (Array.isArray(nodes) ? nodes : []).map(function (node) {
+    let result = {
+      appId: node.appId,
+      chromeId: node.chromeId || (node.appId && items[String(node.appId)]) || null,
+      title: typeof node.title === "string" ? node.title : ""
+    };
+    if (typeof node.url === "string") {
+      result.url = node.url;
+    } else {
+      result.children = hydrateAppTreeWithItems(node.children, items);
+    }
+    return result;
+  });
+}
+
+function buildChromeBaselineFromApp (nodes, mapping) {
+  let result = [];
+  (Array.isArray(nodes) ? nodes : []).forEach(function (node) {
+    let chromeId = (node.appId && mapping.appToChrome[String(node.appId)]) || node.chromeId;
+    if (!chromeId) {
+      return;
+    }
+    let chromeNode = {
+      id: String(chromeId),
+      title: typeof node.title === "string" ? node.title : ""
+    };
+    if (typeof node.url === "string") {
+      chromeNode.url = node.url;
+    } else {
+      chromeNode.children = buildChromeBaselineFromApp(node.children, mapping);
+    }
+    result.push(chromeNode);
+  });
+  return result;
+}
+
+function buildMappingState (pair, appTree, chromeRoot) {
+  let mapping = {
+    appToChrome: {},
+    chromeToApp: {}
+  };
+  let items = pair.items && typeof pair.items === "object" ? pair.items : {};
+  Object.keys(items).forEach(function (appId) {
+    addMapping(mapping, appId, items[appId]);
+  });
+  let associations = pair.copyAssociations && typeof pair.copyAssociations === "object"
+    ? pair.copyAssociations : {};
+  Object.keys(associations).forEach(function (appId) {
+    let association = associations[appId];
+    if (association && association.chromeId) {
+      addMapping(mapping, appId, association.chromeId);
+    }
+  });
+  visitAppTreeMappings(appTree, mapping);
+  if (chromeRoot) {
+    visitChromeMappings(chromeRoot, mapping);
+  }
+  return mapping;
+}
+
+function visitAppTreeMappings (nodes, mapping) {
+  (Array.isArray(nodes) ? nodes : []).forEach(function (node) {
+    if (node && node.appId && node.chromeId) {
+      addMapping(mapping, node.appId, node.chromeId);
+    }
+    visitAppTreeMappings(node && node.children, mapping);
+  });
+}
+
+function visitChromeMappings (node, mapping) {
+  let chromeId = String(node.id);
+  if (mapping.chromeToApp[chromeId]) {
+    mapping.appToChrome[String(mapping.chromeToApp[chromeId])] = chromeId;
+  }
+  (Array.isArray(node.children) ? node.children : []).forEach(function (child) {
+    visitChromeMappings(child, mapping);
+  });
+}
+
+function addMapping (mapping, appId, chromeId) {
+  if (appId == null || chromeId == null) {
+    return;
+  }
+  let appKey = String(appId);
+  let chromeKey = String(chromeId);
+  let existingChrome = mapping.appToChrome[appKey];
+  let existingApp = mapping.chromeToApp[chromeKey];
+  if (existingChrome && existingChrome !== chromeKey) {
+    throw new Error("应用书签映射冲突，请重试");
+  }
+  if (existingApp && existingApp !== appKey) {
+    throw new Error("Chrome 书签映射冲突，请重试");
+  }
+  mapping.appToChrome[appKey] = chromeKey;
+  mapping.chromeToApp[chromeKey] = appKey;
+}
+
+function itemsFromAppTree (nodes) {
+  let items = {};
+  function visit (children) {
+    (Array.isArray(children) ? children : []).forEach(function (node) {
+      if (node && node.appId != null && node.chromeId) {
+        items[String(node.appId)] = String(node.chromeId);
+      }
+      visit(node && node.children);
+    });
+  }
+  visit(nodes);
+  return items;
+}
+
+function flattenAppTree (nodes, mapping) {
+  let result = {};
+  function visit (children, parentKey) {
+    (Array.isArray(children) ? children : []).forEach(function (node, index) {
+      if (!node || !Number.isInteger(node.appId)) {
+        throw new Error("应用侧同步树数据无效");
+      }
+      let chromeId = mapping.appToChrome[String(node.appId)] || node.chromeId || null;
+      let key = chromeId ? "m:" + chromeId : "a:" + node.appId;
+      if (result[key]) {
+        throw new Error("应用侧同步树存在重复映射");
+      }
+      let item = {
+        key,
+        appId: node.appId,
+        chromeId,
+        title: typeof node.title === "string" ? node.title : "",
+        url: typeof node.url === "string" ? node.url : null,
+        folder: typeof node.url !== "string",
+        parentKey,
+        order: index
+      };
+      result[key] = item;
+      visit(node.children, key);
+    });
+  }
+  visit(nodes, null);
+  return result;
+}
+
+function flattenChromeTree (nodes, mapping) {
+  let result = {};
+  function visit (children, parentKey) {
+    (Array.isArray(children) ? children : []).forEach(function (node, index) {
+      if (!node || node.id == null) {
+        throw new Error("Chrome 同步树数据无效");
+      }
+      let chromeId = String(node.id);
+      let appId = mapping.chromeToApp[chromeId] || null;
+      let key = appId ? "m:" + chromeId : "c:" + chromeId;
+      if (result[key]) {
+        throw new Error("Chrome 同步树存在重复映射");
+      }
+      let item = {
+        key,
+        appId,
+        chromeId,
+        title: typeof node.title === "string" ? node.title : "",
+        url: typeof node.url === "string" ? node.url : null,
+        folder: typeof node.url !== "string",
+        parentKey,
+        order: index
+      };
+      result[key] = item;
+      visit(node.children, key);
+    });
+  }
+  visit(nodes, null);
+  return result;
+}
+
+function childrenByParent (nodes) {
+  let result = new Map();
+  Object.keys(nodes).forEach(function (key) {
+    let node = nodes[key];
+    let parentKey = node.parentKey == null ? "__root__" : node.parentKey;
+    if (!result.has(parentKey)) {
+      result.set(parentKey, []);
+    }
+    result.get(parentKey).push(node);
+  });
+  result.forEach(function (children) {
+    children.sort(function (left, right) {
+      return left.order - right.order;
+    });
+  });
+  return result;
+}
+
+function orderChanged (currentList, baselineList) {
+  let currentKeys = currentList.map(function (node) { return node.key; });
+  let baselineKeys = baselineList.map(function (node) { return node.key; });
+  let common = new Set(baselineKeys.filter(function (key) {
+    return currentKeys.indexOf(key) >= 0;
+  }));
+  if (common.size < 2) {
+    return false;
+  }
+  let filteredCurrent = currentKeys.filter(function (key) { return common.has(key); });
+  let filteredBaseline = baselineKeys.filter(function (key) { return common.has(key); });
+  return filteredCurrent.join("\u0000") !== filteredBaseline.join("\u0000");
+}
+
+function sameField (field, value, baseline, chromeCompatibility) {
+  if (value === baseline) {
+    return true;
+  }
+  if (field === "url" && chromeCompatibility && typeof value === "string" && typeof baseline === "string") {
+    return sameBrowserUrl(value, baseline);
+  }
+  return false;
+}
+
+function mergedField (field, appNode, chromeNode, appBase, chromeBase, chromeCompatibility) {
+  if (!appNode) {
+    return chromeNode[field];
+  }
+  if (!chromeNode) {
+    return appNode[field];
+  }
+  let appChanged = !sameField(field, appNode[field], appBase ? appBase[field] : undefined, false);
+  let chromeChanged = !sameField(field, chromeNode[field], chromeBase ? chromeBase[field] : undefined,
+    chromeCompatibility);
+  return chromeChanged && !appChanged ? chromeNode[field] : appNode[field];
+}
+
+function chooseParent (appNode, chromeNode, appBase, chromeBase) {
+  if (!appNode) {
+    return chromeNode.parentKey;
+  }
+  if (!chromeNode) {
+    return appNode.parentKey;
+  }
+  let appChanged = appNode.parentKey !== (appBase ? appBase.parentKey : null);
+  let chromeChanged = chromeNode.parentKey !== (chromeBase ? chromeBase.parentKey : null);
+  return chromeChanged && !appChanged ? chromeNode.parentKey : appNode.parentKey;
+}
+
+function reconcileSyncTrees (pair, appBaselineTree, chromeBaselineTree, chromeCompatibility,
+    appCurrentTree, chromeRoot, mapping) {
+  let appCurrent = flattenAppTree(appCurrentTree, mapping);
+  let chromeCurrent = flattenChromeTree(chromeRoot.children || [], mapping);
+  let appBaseline = flattenAppTree(appBaselineTree, mapping);
+  let chromeBaseline = flattenChromeTree(chromeBaselineTree, mapping);
+  let appCurrentChildren = childrenByParent(appCurrent);
+  let chromeCurrentChildren = childrenByParent(chromeCurrent);
+  let appBaselineChildren = childrenByParent(appBaseline);
+  let chromeBaselineChildren = childrenByParent(chromeBaseline);
+  let baselineKeys = new Set(Object.keys(appBaseline).concat(Object.keys(chromeBaseline)));
+  let deletedKeys = new Set();
+  baselineKeys.forEach(function (key) {
+    if (!appCurrent[key] || !chromeCurrent[key]) {
+      deletedKeys.add(key);
+    }
+  });
+
+  let currentKeys = new Set(Object.keys(appCurrent).concat(Object.keys(chromeCurrent)));
+  let merged = {};
+  currentKeys.forEach(function (key) {
+    if (deletedKeys.has(key)) {
+      return;
+    }
+    let appNode = appCurrent[key] || null;
+    let chromeNode = chromeCurrent[key] || null;
+    if (appNode && chromeNode && appNode.folder !== chromeNode.folder) {
+      throw new Error("同一书签在两端类型不同，请先修正后重试");
+    }
+    let appBase = appBaseline[key] || null;
+    let chromeBase = chromeBaseline[key] || null;
+    let folder = appNode ? appNode.folder : chromeNode.folder;
+    let node = {
+      key,
+      appId: appNode ? appNode.appId : chromeNode.appId,
+      chromeId: appNode && appNode.chromeId ? appNode.chromeId : (chromeNode ? chromeNode.chromeId : null),
+      title: mergedField("title", appNode, chromeNode, appBase, chromeBase, chromeCompatibility),
+      url: folder ? null : mergedField("url", appNode, chromeNode, appBase, chromeBase, chromeCompatibility),
+      folder,
+      parentKey: chooseParent(appNode, chromeNode, appBase, chromeBase),
+      appParentKey: appNode ? appNode.parentKey : null,
+      chromeParentKey: chromeNode ? chromeNode.parentKey : null,
+      order: appNode ? appNode.order : chromeNode.order
+    };
+    merged[key] = node;
+  });
+
+  fixMergedParents(merged);
+  let childKeys = chooseMergedOrders(merged, appCurrentChildren, chromeCurrentChildren,
+    appBaselineChildren, chromeBaselineChildren);
+  return buildDesiredAppTree(merged, childKeys);
+}
+
+function fixMergedParents (merged) {
+  let changed = true;
+  while (changed) {
+    changed = false;
+    Object.keys(merged).forEach(function (key) {
+      let node = merged[key];
+      if (node.parentKey == null || merged[node.parentKey]) {
+        return;
+      }
+      let alternatives = [node.appParentKey, node.chromeParentKey];
+      let replacement = alternatives.find(function (parentKey) {
+        return parentKey == null || Boolean(merged[parentKey]);
+      });
+      if (replacement !== undefined) {
+        node.parentKey = replacement;
+      } else {
+        delete merged[key];
+        changed = true;
+      }
+    });
+  }
+}
+
+function chooseMergedOrders (merged, appCurrentChildren, chromeCurrentChildren,
+    appBaselineChildren, chromeBaselineChildren) {
+  let byParent = {};
+  Object.keys(merged).forEach(function (key) {
+    let parentKey = merged[key].parentKey == null ? "__root__" : merged[key].parentKey;
+    if (!byParent[parentKey]) {
+      byParent[parentKey] = [];
+    }
+    byParent[parentKey].push(key);
+  });
+  let result = {};
+  Object.keys(byParent).forEach(function (parentKey) {
+    let desiredKeys = byParent[parentKey];
+    let appList = (appCurrentChildren.get(parentKey) || []).filter(function (node) {
+      return desiredKeys.indexOf(node.key) >= 0;
+    });
+    let chromeList = (chromeCurrentChildren.get(parentKey) || []).filter(function (node) {
+      return desiredKeys.indexOf(node.key) >= 0;
+    });
+    let appBaselineList = (appBaselineChildren.get(parentKey) || []).filter(function (node) {
+      return desiredKeys.indexOf(node.key) >= 0;
+    });
+    let chromeBaselineList = (chromeBaselineChildren.get(parentKey) || []).filter(function (node) {
+      return desiredKeys.indexOf(node.key) >= 0;
+    });
+    let baselineList = appBaselineList.length >= chromeBaselineList.length ? appBaselineList : chromeBaselineList;
+    let appReordered = orderChanged(appList, baselineList);
+    let chromeReordered = orderChanged(chromeList, baselineList);
+    let preferred;
+    if (chromeReordered && !appReordered) {
+      preferred = chromeList;
+    } else if (appReordered) {
+      preferred = appList;
+    } else {
+      preferred = appList.length >= chromeList.length ? appList : chromeList;
+    }
+    let ordered = [];
+    preferred.concat(appList, chromeList).forEach(function (node) {
+      if (ordered.indexOf(node.key) < 0) {
+        ordered.push(node.key);
+      }
+    });
+    desiredKeys.filter(function (key) {
+      return ordered.indexOf(key) < 0;
+    }).sort().forEach(function (key) {
+      ordered.push(key);
+    });
+    result[parentKey] = ordered;
+  });
+  return result;
+}
+
+function buildDesiredAppTree (merged, childKeys) {
+  let visiting = new Set();
+  let visited = new Set();
+  function build (key) {
+    if (visiting.has(key)) {
+      throw new Error("两端移动产生了循环目录，请调整后重试");
+    }
+    if (visited.has(key)) {
+      throw new Error("同步目录树存在重复节点，请重试");
+    }
+    visiting.add(key);
+    visited.add(key);
+    let node = merged[key];
+    let result = {
+      title: node.title
+    };
+    if (node.appId != null) {
+      result.appId = node.appId;
+    }
+    if (node.chromeId) {
+      result.chromeId = node.chromeId;
+    }
+    if (node.folder) {
+      result.children = (childKeys[key] || []).map(build);
+    } else {
+      result.url = node.url;
+    }
+    visiting.delete(key);
+    return result;
+  }
+  let roots = (childKeys.__root__ || []).map(build);
+  if (visited.size !== Object.keys(merged).length) {
+    throw new Error("同步目录树存在无法挂载的节点，请重试");
+  }
+  return roots;
+}
+
+function seedCopyAssociations (pair, chromeRoot, mapping) {
+  let index = indexChromeSubtree(chromeRoot);
+  Object.keys(mapping.appToChrome).forEach(function (appId) {
+    let chromeId = mapping.appToChrome[appId];
+    let parentId = index.parents.get(String(chromeId));
+    if (parentId) {
+      pair.copyAssociations[appId] = {
+        chromeId: String(chromeId),
+        chromeParentId: String(parentId)
+      };
+    }
+  });
+}
+
+function sameChromeSubtrees (left, right) {
+  return JSON.stringify(chromeTreeSignature(left || [])) === JSON.stringify(chromeTreeSignature(right || []));
+}
+
+function chromeTreeSignature (nodes) {
+  return (Array.isArray(nodes) ? nodes : []).map(function (node) {
+    return {
+      id: String(node.id),
+      title: typeof node.title === "string" ? node.title : "",
+      url: typeof node.url === "string" ? node.url : null,
+      children: chromeTreeSignature(node.children)
+    };
+  });
+}
+
+async function reconcileChromeByServerResult (session, pair, nodes, parentId, chromeRoot, mapping) {
+  // 保留输入快照不变，后续删除阶段只允许删除快照内明确存在且已不在计划中的条目。
+  let index = indexChromeSubtree(cloneJson(chromeRoot));
+
+  async function visit (desiredNodes, currentParentId) {
+    for (let node of desiredNodes) {
+      await assertActiveSession(session);
+      let chromeId = node.chromeId ? String(node.chromeId) : null;
+      if (!chromeId && node.appId != null) {
+        chromeId = mapping.appToChrome[String(node.appId)] || null;
+      }
+      let isFolder = node.url == null;
+      if (chromeId) {
+        // 映射条目可能仍在旧父目录，必须从整个同步根内解析，后续再统一移动。
+        let chromeNode = index.nodes.get(chromeId);
+        if (!chromeNode || isFolder === (typeof chromeNode.url === "string")) {
+          throw new Error("应用返回的 Chrome 条目已移动、删除或类型变化，请重试");
+        }
+        node.chromeId = chromeId;
+      } else {
+        await assertChromeParentChain(currentParentId, pair.chromeRootId);
+        let parentNode = index.nodes.get(String(currentParentId));
+        if (!parentNode || typeof parentNode.url === "string") {
+          throw new Error("Chrome 目标目录已移动或不存在，请重试");
+        }
+        chromeId = String(await createChromeCopyWithIntent(session, pair, currentParentId, node));
+        node.chromeId = chromeId;
+        addMapping(mapping, node.appId, chromeId);
+        let createdNode = { id: chromeId, parentId: String(currentParentId), title: node.title };
+        if (typeof node.url === "string") {
+          createdNode.url = node.url;
+        } else {
+          createdNode.children = [];
+        }
+        parentNode.children = Array.isArray(parentNode.children) ? parentNode.children : [];
+        parentNode.children.push(createdNode);
+        index.nodes.set(chromeId, createdNode);
+        index.parents.set(chromeId, String(currentParentId));
+      }
+      if (Array.isArray(node.children) && node.children.length > 0) {
+        await assertActiveSession(session);
+        await visit(node.children, chromeId);
+      }
+    }
+  }
+
+  await visit(nodes, parentId);
+}
+
+async function moveChromeByDesiredTree (nodes, rootId, chromeRoot, mapping) {
+  function visit (desiredNodes, parentId) {
+    return desiredNodes.reduce(function (promise, node) {
+      return promise.then(async function () {
+        let chromeId = node.chromeId ? String(node.chromeId) : mapping.appToChrome[String(node.appId)];
+        let currentNode = chromeId ? await getChromeNodeStable(chromeId) : null;
+        if (!currentNode) {
+          throw new Error("期望同步的 Chrome 条目已不在所选目录内，请重试");
+        }
+        await assertChromeParentChain(currentNode.parentId, rootId);
+        if (currentNode.title !== node.title
+            || (typeof node.url === "string" && !sameBrowserUrl(currentNode.url, node.url))) {
+          await updateChromeNode(chromeId, node);
+        }
+        if (String(currentNode.parentId) !== String(parentId)) {
+          await assertChromeParentChain(parentId, rootId);
+          await moveChromeNode(chromeId, parentId);
+        }
+        if (Array.isArray(node.children) && node.children.length > 0) {
+          await visit(node.children, chromeId);
+        }
+      });
+    }, Promise.resolve());
+  }
+  await visit(nodes, rootId);
+}
+
+async function removeObsoleteChromeNodes (session, desiredNodes, rootId, snapshotRoot) {
+  let desiredIds = new Set();
+  function collectDesired (nodes) {
+    (Array.isArray(nodes) ? nodes : []).forEach(function (node) {
+      if (node.chromeId) {
+        desiredIds.add(String(node.chromeId));
+      }
+      collectDesired(node.children);
+    });
+  }
+  collectDesired(desiredNodes);
+
+  let snapshotIndex = indexChromeSubtree(snapshotRoot);
+  if (!snapshotIndex.nodes.has(String(rootId))) {
+    throw new Error("Chrome 同步快照已失效，请重试");
+  }
+  let eligibleIds = new Set();
+  snapshotIndex.nodes.forEach(function (node, id) {
+    if (String(id) !== String(rootId) && !desiredIds.has(String(id))) {
+      eligibleIds.add(String(id));
+    }
+  });
+
+  let liveRoot = await getChromeDirectory(rootId);
+  if (!liveRoot) {
+    throw new Error("Chrome 同步目录已不存在");
+  }
+  let liveIndex = indexChromeSubtree(liveRoot);
+  let candidates = [];
+  liveIndex.nodes.forEach(function (node, id) {
+    id = String(id);
+    if (id === String(rootId) || desiredIds.has(id)) {
+      return;
+    }
+    let snapshotNode = snapshotIndex.nodes.get(id);
+    if (!eligibleIds.has(id) || !snapshotNode
+        || (typeof snapshotNode.url === "string") !== (typeof node.url === "string")) {
+      throw new Error("Chrome 书签在同步过程中出现新内容，已停止删除，请重试");
+    }
+    let parentId = liveIndex.parents.get(id);
+    if (!parentId) {
+      throw new Error("Chrome 书签位置异常，已停止删除，请重试");
+    }
+    parentId = String(parentId);
+    if (!eligibleIds.has(parentId) && !desiredIds.has(parentId) && parentId !== String(rootId)) {
+      throw new Error("Chrome 书签位置异常，已停止删除，请重试");
+    }
+    if (String(snapshotIndex.parents.get(id)) !== parentId) {
+      throw new Error("Chrome 待删除条目在同步过程中被移动，请重试");
+    }
+    candidates.push({ id, parentId, folder: typeof node.url !== "string" });
+  });
+
+  // 先删除子项。Chrome 的 remove 会拒绝删除非空目录，即使新子项在最后一次读取后才出现。
+  for (let candidate of candidates.reverse()) {
+    await assertActiveSession(session);
+    let currentNode = await getChromeNodeStable(candidate.id);
+    if (!currentNode) {
+      continue;
+    }
+    let expectedParentId = snapshotIndex.parents.get(candidate.id);
+    if (!expectedParentId || String(currentNode.parentId) !== String(expectedParentId)
+        || candidate.folder === (typeof currentNode.url === "string")) {
+      throw new Error("Chrome 待删除条目在同步过程中被移动或修改，请重试");
+    }
+    await assertChromeParentChain(expectedParentId, rootId);
+
+    if (candidate.folder && (await getChromeChildren(candidate.id)).length > 0) {
+      throw new Error("待删除目录在同步过程中出现新内容，已停止删除，请重试");
+    }
+    await assertActiveSession(session);
+    await assertChromeNodeAtPosition(candidate.id, expectedParentId, rootId, candidate.folder);
+    await removeChromeNode(candidate.id);
+  }
+}
+
+async function orderChromeByDesiredTree (desiredNodes, rootId) {
+  async function applyOrder (nodes, parentId) {
+    let children = await getChromeChildren(parentId);
+    let desiredIds = nodes.map(function (node) { return String(node.chromeId); });
+    let currentIds = children.map(function (node) { return String(node.id); });
+    if (currentIds.join("\u0000") !== desiredIds.join("\u0000")) {
+      for (let i = 0; i < desiredIds.length; i++) {
+        if (currentIds[i] !== desiredIds[i]) {
+          await moveChromeNode(desiredIds[i], parentId, i);
+        }
+      }
+    }
+    for (let node of nodes) {
+      if (Array.isArray(node.children) && node.children.length > 0) {
+        await applyOrder(node.children, String(node.chromeId));
+      }
+    }
+  }
+  await applyOrder(desiredNodes, rootId);
+}
+
+function sameChromeTreeWithAppTree (chromeNodes, appNodes) {
+  if ((chromeNodes || []).length !== (appNodes || []).length) {
+    return false;
+  }
+  for (let i = 0; i < appNodes.length; i++) {
+    let chromeNode = chromeNodes[i];
+    let appNode = appNodes[i];
+    if (!chromeNode || String(chromeNode.id) !== String(appNode.chromeId)
+        || (typeof chromeNode.title === "string" ? chromeNode.title : "") !== appNode.title
+        || (typeof chromeNode.url === "string") !== (appNode.url != null)) {
+      return false;
+    }
+    if (typeof appNode.url === "string" && !sameBrowserUrl(chromeNode.url, appNode.url)) {
+      return false;
+    }
+    if (Array.isArray(appNode.children)
+        && !sameChromeTreeWithAppTree(chromeNode.children || [], appNode.children)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function updateChromeNode (chromeId, node) {
+  return new Promise(function (resolve, reject) {
+    let changes = { title: typeof node.title === "string" ? node.title : "" };
+    if (typeof node.url === "string") {
+      changes.url = node.url;
+    }
+    chrome.bookmarks.update(String(chromeId), changes, function (updated) {
+      if (chrome.runtime.lastError || !updated) {
+        reject(new Error("更新 Chrome 书签失败"));
+        return;
+      }
+      resolve(updated);
+    });
+  });
+}
+
+async function waitForChromeTree (rootId, nodes) {
+  let root = null;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    root = await getChromeDirectory(rootId);
+    if (root) {
+      let index = indexChromeSubtree(root);
+      let complete = true;
+      function visit (items) {
+        (Array.isArray(items) ? items : []).forEach(function (node) {
+          if (!node.chromeId || !index.nodes.has(String(node.chromeId))) {
+            complete = false;
+          }
+          visit(node.children);
+        });
+      }
+      visit(nodes);
+      if (complete) {
+        return root;
+      }
+    }
+    await new Promise(function (resolve) {
+      setTimeout(resolve, 100);
+    });
+  }
+  return root;
+}
+
+function moveChromeNode (chromeId, parentId, index) {
+  return new Promise(function (resolve, reject) {
+    let details = { parentId: String(parentId) };
+    if (Number.isInteger(index)) {
+      details.index = index;
+    }
+    chrome.bookmarks.move(String(chromeId), details, function (moved) {
+      if (chrome.runtime.lastError || !moved) {
+        reject(new Error("移动 Chrome 书签失败"));
+        return;
+      }
+      resolve(moved);
+    });
+  });
+}
+
+function removeChromeNode (chromeId) {
+  return new Promise(function (resolve, reject) {
+    chrome.bookmarks.remove(String(chromeId), function () {
+      if (chrome.runtime.lastError) {
+        reject(new Error("删除 Chrome 书签失败"));
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
+function cloneJson (value) {
+  return value == null ? value : JSON.parse(JSON.stringify(value));
 }
 
 async function mergePair (session, pending) {
@@ -293,10 +1194,20 @@ async function mergePair (session, pending) {
     let items = {};
     await createMissingChromeNodes(session, pending, pending.chromeRootId, response.data.tree, items);
     await assertActiveSession(session);
+    let liveChromeRoot = await getChromeDirectory(pending.chromeRootId);
+    if (!liveChromeRoot) {
+      throw new Error("Chrome 同步目录已不存在");
+    }
+    let appBaseline = hydrateAppTreeWithItems(response.data.tree, items);
     let pair = Object.assign({}, pending, {
       items,
-      tree: response.data.tree,
+      appBaseline,
+      chromeBaseline: cloneJson(liveChromeRoot.children || []),
+      chromeBaselineCompatibility: false,
+      tree: appBaseline,
       createdAt: pending.createdAt || Date.now(),
+      lastSyncedAt: Date.now(),
+      lastSyncError: null,
       updatedAt: Date.now(),
       lastError: null
     });
@@ -309,7 +1220,7 @@ async function mergePair (session, pending) {
   } catch (err) {
     pending.lastError = err && err.message ? err.message : "同步失败，请重试";
     pending.updatedAt = Date.now();
-    await setVal(pendingKey(session.userId, pending.pairId), pending);
+    await setVal(syncStateKey(session.userId, pending), pending);
     throw err;
   }
 }
@@ -346,7 +1257,7 @@ async function createChromeCopyWithIntent (session, pending, parentId, node) {
     startedAt: Date.now()
   };
   pending.updatedAt = Date.now();
-  await setVal(pendingKey(session.userId, pending.pairId), pending);
+  await setVal(syncStateKey(session.userId, pending), pending);
   await assertChromeParentChain(parentId, pending.chromeRootId);
   await assertActiveSession(session);
 
@@ -358,7 +1269,7 @@ async function createChromeCopyWithIntent (session, pending, parentId, node) {
   pending.inFlight = null;
   pending.updatedAt = Date.now();
   // 即使创建后立即退出或切换账号，也先保存已创建条目的对应关系。
-  await setVal(pendingKey(session.userId, pending.pairId), pending);
+  await setVal(syncStateKey(session.userId, pending), pending);
   await assertChromeNodeAtPosition(String(created.id), parentId, pending.chromeRootId, node.url == null);
   return String(created.id);
 }
@@ -370,7 +1281,7 @@ async function reconcilePendingCopies (session, pending, chromeRoot) {
   }
   pruneCopyAssociations(pending, index);
   pending.updatedAt = Date.now();
-  await setVal(pendingKey(session.userId, pending.pairId), pending);
+  await setVal(syncStateKey(session.userId, pending), pending);
 }
 
 function reconcileInFlightCopy (pending, index) {
@@ -575,6 +1486,13 @@ async function getOrCreateProfileUuid () {
   return profileUuid;
 }
 
+function syncStateKey (userId, value) {
+  if (Array.isArray(value.appBaseline) || Object.prototype.hasOwnProperty.call(value, "operation")) {
+    return pairKey(userId, value.pairId);
+  }
+  return pendingKey(userId, value.pairId);
+}
+
 function pairKey (userId, pairId) {
   return SYNC_PAIR_PREFIX + userId + ":" + pairId;
 }
@@ -619,7 +1537,10 @@ function sanitizePair (pair) {
     createdAt: pair.createdAt,
     updatedAt: pair.updatedAt,
     tree: Array.isArray(pair.tree) ? pair.tree : [],
-    itemCount: pair.items && typeof pair.items === "object" ? Object.keys(pair.items).length : 0
+    itemCount: pair.items && typeof pair.items === "object" ? Object.keys(pair.items).length : 0,
+    lastSyncedAt: pair.lastSyncedAt || pair.updatedAt || null,
+    lastSyncError: pair.lastSyncError || null,
+    canRetry: Boolean(pair.operation)
   };
 }
 
@@ -673,6 +1594,19 @@ function getChromeNode (id) {
   });
 }
 
+async function getChromeNodeStable (id) {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    let node = await getChromeNode(id);
+    if (node) {
+      return node;
+    }
+    await new Promise(function (resolve) {
+      setTimeout(resolve, 100);
+    });
+  }
+  return null;
+}
+
 function getChromeChildren (parentId) {
   return new Promise(function (resolve, reject) {
     chrome.bookmarks.getChildren(String(parentId), function (children) {
@@ -686,7 +1620,7 @@ function getChromeChildren (parentId) {
 }
 
 async function assertChromeParentChain (parentId, rootId) {
-  let root = await getChromeNode(rootId);
+  let root = await getChromeNodeStable(rootId);
   if (!root || typeof root.url === "string") {
     throw new Error("Chrome 同步目录已移动或不存在，请重试");
   }
@@ -697,7 +1631,7 @@ async function assertChromeParentChain (parentId, rootId) {
       throw new Error("Chrome 目录层级异常，请重试");
     }
     visited.add(currentId);
-    let current = await getChromeNode(currentId);
+    let current = await getChromeNodeStable(currentId);
     if (!current || typeof current.url === "string" || !current.parentId) {
       throw new Error("Chrome 目录已移动或不存在，请重试");
     }
@@ -706,7 +1640,7 @@ async function assertChromeParentChain (parentId, rootId) {
 }
 
 async function assertChromeNodeAtPosition (chromeId, expectedParentId, rootId, expectFolder) {
-  let node = await getChromeNode(chromeId);
+  let node = await getChromeNodeStable(chromeId);
   if (!node || String(node.parentId) !== String(expectedParentId)) {
     throw new Error("Chrome 条目已移动或不存在，请重试");
   }

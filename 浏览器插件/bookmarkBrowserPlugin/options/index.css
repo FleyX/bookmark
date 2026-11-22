@@ -194,6 +194,26 @@ button:disabled {
   color: #7d4e00;
 }
 
+.syncActions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 18px 0;
+  padding: 14px;
+  border-radius: 10px;
+  background: #f6f8fa;
+}
+
+.syncStatus {
+  margin: 0;
+  color: #57606a;
+  line-height: 1.5;
+}
+
+.syncStatus.error {
+  color: #cf222e;
+}
+
 .pairMeta {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

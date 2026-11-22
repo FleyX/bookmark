@@ -17,4 +17,7 @@ import java.util.List;
 public interface BookmarkSyncItemDao extends BaseMapper<BookmarkSyncItemPo> {
     @Select("select * from bookmark_sync_item where pairId = #{pairId}")
     List<BookmarkSyncItemPo> selectByPairId(@Param("pairId") String pairId);
+
+    @Select("select * from bookmark_sync_item where pairId = #{pairId} for update")
+    List<BookmarkSyncItemPo> selectByPairIdForUpdate(@Param("pairId") String pairId);
 }

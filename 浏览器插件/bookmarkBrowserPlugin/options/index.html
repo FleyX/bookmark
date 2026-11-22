@@ -79,7 +79,11 @@
           </div>
         </dl>
         <p id="pairSummary" class="hint"></p>
-        <h3>应用侧合并结果</h3>
+        <div class="syncActions">
+          <button id="syncNow" class="primary" type="button">立即同步</button>
+          <p id="pairSyncStatus" class="syncStatus" role="status" aria-live="polite"></p>
+        </div>
+        <h3>应用侧同步结果</h3>
         <div id="pairTree" class="tree"></div>
       </section>
     </main>
