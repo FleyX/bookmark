@@ -32,6 +32,10 @@ public class BookmarkVisitNumPlusConsumer implements RedisConsumer {
     @Override
     public void deal(String message) {
         VisitNumPlus item = JsonUtil.string2Obj(message, VisitNumPlus.class);
+        if (item == null || item.getUserId() <= 0 || item.getBookmarkId() <= 0) {
+            log.warn("书签访问计数消息无效");
+            return;
+        }
         try {
             bookmarkDao.updateVisitNum(item);
         } catch (Exception e) {
