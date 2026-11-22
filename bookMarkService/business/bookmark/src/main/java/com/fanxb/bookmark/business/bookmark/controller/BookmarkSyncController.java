@@ -30,8 +30,9 @@ public class BookmarkSyncController {
     }
 
     @GetMapping("/state")
-    public Result getState(String pairId, String profileUuid) {
-        return Result.success(bookmarkSyncService.getState(UserContextHolder.get().getUserId(), pairId, profileUuid));
+    public Result getState(String pairId, String profileUuid, String operationId) {
+        return Result.success(bookmarkSyncService.getState(UserContextHolder.get().getUserId(), pairId, profileUuid,
+                operationId));
     }
 
     @PostMapping("/apply")

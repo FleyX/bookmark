@@ -9,10 +9,14 @@ import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncApplyNodeBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncCopyBody;
 import com.fanxb.bookmark.business.bookmark.entity.po.BookmarkSyncItemPo;
 import com.fanxb.bookmark.business.bookmark.entity.po.BookmarkSyncPairPo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncAcceptedOperationVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncNodeVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncApplyVo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncStateVo;
 import com.fanxb.bookmark.business.bookmark.service.PinYinService;
 import com.fanxb.bookmark.common.entity.po.Bookmark;
 import com.fanxb.bookmark.common.exception.CustomException;
+import com.fanxb.bookmark.common.util.JsonUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -28,10 +32,14 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -43,6 +51,7 @@ import static org.mockito.Mockito.when;
 class BookmarkSyncApplyServiceImplTest {
     private static final String PAIR_ID = "11111111-1111-4111-8111-111111111111";
     private static final String PROFILE_ID = "22222222-2222-4222-8222-222222222222";
+    private static final String OPERATION_ID = "55555555-5555-4555-8555-555555555555";
 
     @Mock
     private BookmarkDao bookmarkDao;
@@ -60,6 +69,8 @@ class BookmarkSyncApplyServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new BookmarkSyncServiceImpl(bookmarkDao, pairDao, itemDao, pinYinService, userApi);
+        lenient().when(pairDao.updateAcceptedOperation(anyString(), anyString(), anyLong(), anyString(), anyLong()))
+                .thenReturn(1);
     }
 
     @Test
@@ -80,6 +91,78 @@ class BookmarkSyncApplyServiceImplTest {
         assertEquals(12, state.getTree().get(1).getAppId());
         assertEquals(64, state.getRevision().length());
         assertTrue(state.getRevision().matches("[0-9a-f]{64}"));
+    }
+
+    @Test
+    void returnsAcceptedSnapshotSeparatelyFromCurrentState() {
+        Bookmark root = folder(10, "", "根目录", 1);
+        Bookmark current = bookmark(11, ".10", "当前应用值", "https://current.example", 1);
+        BookmarkSyncPairPo pair = pair();
+        BookmarkSyncNodeVo acceptedNode = new BookmarkSyncNodeVo();
+        acceptedNode.setAppId(11);
+        acceptedNode.setChromeId("chrome-11");
+        acceptedNode.setTitle("已接受浏览器值");
+        acceptedNode.setUrl("https://accepted.example");
+        BookmarkSyncAcceptedOperationVo accepted = new BookmarkSyncAcceptedOperationVo(OPERATION_ID,
+                "accepted-revision", List.of(acceptedNode), 123L);
+        pair.setLastOperationId(OPERATION_ID);
+        pair.setLastOperationResult(JsonUtil.obj2String(accepted));
+        when(pairDao.selectByPairId(PAIR_ID)).thenReturn(pair);
+        when(bookmarkDao.selectByUserAndId(7, 10)).thenReturn(root);
+        when(bookmarkDao.getSubtreeByPath(7, ".10")).thenReturn(List.of(current));
+        when(itemDao.selectByPairId(PAIR_ID)).thenReturn(List.of(mapping(1, 11, "chrome-11")));
+
+        BookmarkSyncStateVo state = service.getState(7, PAIR_ID, PROFILE_ID, OPERATION_ID);
+
+        assertEquals("当前应用值", state.getTree().get(0).getTitle());
+        assertNotNull(state.getAcceptedOperation());
+        assertEquals("accepted-revision", state.getAcceptedOperation().getRevision());
+        assertEquals("已接受浏览器值", state.getAcceptedOperation().getTree().get(0).getTitle());
+    }
+
+    @Test
+    void replaysCommittedOperationWithoutReadingOrMutatingTree() {
+        BookmarkSyncPairPo pair = pair();
+        BookmarkSyncNodeVo acceptedNode = new BookmarkSyncNodeVo();
+        acceptedNode.setAppId(12);
+        acceptedNode.setTitle("已接受");
+        acceptedNode.setUrl("https://accepted.example");
+        BookmarkSyncAcceptedOperationVo accepted = new BookmarkSyncAcceptedOperationVo(OPERATION_ID,
+                "accepted-revision", List.of(acceptedNode), 123L);
+        pair.setLastOperationId(OPERATION_ID);
+        pair.setLastOperationResult(JsonUtil.obj2String(accepted));
+        when(pairDao.selectByProfileForUpdate(7, PROFILE_ID)).thenReturn(List.of(pair));
+        when(pairDao.selectByPairId(PAIR_ID)).thenReturn(pair);
+
+        BookmarkSyncApplyVo result = service.apply(7,
+                applyBody("stale-revision", List.of(appBookmark(12, null, "不同输入", "https://different.example"))));
+
+        assertTrue(result.isReplayed());
+        assertEquals("accepted-revision", result.getRevision());
+        assertEquals("已接受", result.getTree().get(0).getTitle());
+        verifyNoInteractions(bookmarkDao);
+        verify(pairDao, never()).updateAcceptedOperation(anyString(), anyString(), anyLong(), anyString(), anyLong());
+    }
+
+    @Test
+    void doesNotRecordAcceptanceWhenTreeMutationFails() {
+        Bookmark root = folder(10, "", "根目录", 1);
+        when(pairDao.selectByPairId(PAIR_ID)).thenReturn(pair());
+        when(bookmarkDao.selectByUserAndId(7, 10)).thenReturn(root);
+        when(bookmarkDao.getSubtreeByPath(7, ".10")).thenReturn(List.of());
+        String revision = service.getState(7, PAIR_ID, PROFILE_ID).getRevision();
+        when(bookmarkDao.selectForUpdate(7, 10)).thenReturn(root);
+        when(bookmarkDao.getSubtreeByPathForUpdate(7, ".10")).thenReturn(List.of());
+        when(itemDao.selectByPairIdForUpdate(PAIR_ID)).thenReturn(List.of());
+        doAnswer(invocation -> {
+            throw new IllegalStateException("tree write failed");
+        }).when(bookmarkDao).insertOne(any());
+
+        assertThrows(IllegalStateException.class, () -> service.apply(7, applyBody(revision,
+                List.of(applyBookmark(null, "chrome-new", "新增", "https://new.example")))));
+
+        verify(pairDao, never()).updateAcceptedOperation(anyString(), anyString(), anyLong(), anyString(), anyLong());
+        verify(userApi, never()).versionPlus(7);
     }
 
     @Test
@@ -117,7 +200,7 @@ class BookmarkSyncApplyServiceImplTest {
             return 1;
         }).when(itemDao).insert(any(BookmarkSyncItemPo.class));
 
-        BookmarkSyncStateVo result = service.apply(7, body);
+        BookmarkSyncApplyVo result = service.apply(7, body);
 
         assertEquals(1, result.getTree().size());
         assertEquals(2, result.getTree().get(0).getChildren().size());
@@ -313,7 +396,7 @@ class BookmarkSyncApplyServiceImplTest {
         when(itemDao.selectByPairIdForUpdate(PAIR_ID))
                 .thenAnswer(invocation -> itemDao.selectByPairId(PAIR_ID));
 
-        BookmarkSyncStateVo result = service.apply(7, applyBody(revision,
+        BookmarkSyncApplyVo result = service.apply(7, applyBody(revision,
                 List.of(applyBookmark(null, "chrome-12", "书签", "https://example.com"))));
 
         assertEquals(12, result.getTree().get(0).getAppId());
@@ -343,7 +426,7 @@ class BookmarkSyncApplyServiceImplTest {
         copy.setChromeParentId("chrome-root");
         body.setCopyAssociations(List.of(copy));
 
-        BookmarkSyncStateVo result = service.apply(7, body);
+        BookmarkSyncApplyVo result = service.apply(7, body);
 
         assertEquals("chrome-12", result.getTree().get(0).getChromeId());
         ArgumentCaptor<BookmarkSyncItemPo> captor = ArgumentCaptor.forClass(BookmarkSyncItemPo.class);
@@ -381,6 +464,7 @@ class BookmarkSyncApplyServiceImplTest {
         body.setPairId(PAIR_ID);
         body.setProfileUuid(PROFILE_ID);
         body.setRevision(revision);
+        body.setOperationId(OPERATION_ID);
         body.setTree(tree);
         return body;
     }

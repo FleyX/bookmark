@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.fanxb.bookmark.business.bookmark.entity.po.BookmarkSyncPairPo;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -39,4 +40,21 @@ public interface BookmarkSyncPairDao extends BaseMapper<BookmarkSyncPairPo> {
             + "order by appRootBookmarkId for update")
     List<BookmarkSyncPairPo> selectByProfileForUpdate(@Param("userId") int userId,
             @Param("profileUuid") String profileUuid);
+
+    /**
+     * 记录最近一次已提交的应用侧操作及其响应投影，供丢失响应后的幂等重放
+     *
+     * @param pairId 配对 id
+     * @param operationId 操作 id
+     * @param acceptedAt 接受时间
+     * @param result 已接受状态的 JSON 投影
+     * @param updateTime 更新时间
+     * @return 更新行数
+     */
+    @Update("update bookmark_sync_pair set lastOperationId = #{operationId}, "
+            + "lastOperationAcceptedAt = #{acceptedAt}, lastOperationResult = #{result}, updateTime = #{updateTime} "
+            + "where pairId = #{pairId}")
+    int updateAcceptedOperation(@Param("pairId") String pairId, @Param("operationId") String operationId,
+            @Param("acceptedAt") long acceptedAt, @Param("result") String result,
+            @Param("updateTime") long updateTime);
 }

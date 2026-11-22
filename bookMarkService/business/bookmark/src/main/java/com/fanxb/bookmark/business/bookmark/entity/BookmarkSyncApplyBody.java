@@ -30,6 +30,10 @@ public class BookmarkSyncApplyBody {
     @Size(max = 64, message = "应用侧修订号格式不正确")
     private String revision;
 
+    @NotBlank(message = "同步操作 id 不能为空")
+    @Pattern(regexp = UUID_PATTERN, message = "同步操作 id 格式不正确")
+    private String operationId;
+
     @NotNull(message = "同步子树不能为空")
     private List<@Valid BookmarkSyncApplyNodeBody> tree;
 

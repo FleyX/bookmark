@@ -2,6 +2,7 @@ package com.fanxb.bookmark.business.bookmark.entity.vo;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;
+import lombok.NoArgsConstructor;
 
 import java.util.List;
 
@@ -11,9 +12,15 @@ import java.util.List;
  * @author fanxb
  */
 @Data
+@NoArgsConstructor
 @AllArgsConstructor
 public class BookmarkSyncStateVo {
     private String pairId;
     private String revision;
     private List<BookmarkSyncNodeVo> tree;
+    private BookmarkSyncAcceptedOperationVo acceptedOperation;
+
+    public BookmarkSyncStateVo(String pairId, String revision, List<BookmarkSyncNodeVo> tree) {
+        this(pairId, revision, tree, null);
+    }
 }

@@ -11,6 +11,8 @@ import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncMergeBody;
 import com.fanxb.bookmark.business.bookmark.entity.BookmarkSyncNodeBody;
 import com.fanxb.bookmark.business.bookmark.entity.po.BookmarkSyncItemPo;
 import com.fanxb.bookmark.business.bookmark.entity.po.BookmarkSyncPairPo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncAcceptedOperationVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncApplyVo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncMergeVo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncNodeVo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSyncStateVo;
@@ -18,6 +20,7 @@ import com.fanxb.bookmark.business.bookmark.service.BookmarkSyncService;
 import com.fanxb.bookmark.business.bookmark.service.PinYinService;
 import com.fanxb.bookmark.common.entity.po.Bookmark;
 import com.fanxb.bookmark.common.exception.CustomException;
+import com.fanxb.bookmark.common.util.JsonUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -106,6 +109,12 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
 
     @Override
     public BookmarkSyncStateVo getState(int userId, String pairId, String profileUuid) {
+        return getState(userId, pairId, profileUuid, null);
+    }
+
+    @Override
+    public BookmarkSyncStateVo getState(int userId, String pairId, String profileUuid, String operationId) {
+        String requestedOperationId = normalizeOptionalOperationId(operationId);
         BookmarkSyncPairPo pair = requirePair(userId, pairId, profileUuid);
         Bookmark root = bookmarkDao.selectByUserAndId(userId, pair.getAppRootBookmarkId());
         if (root == null || !isFolder(root)) {
@@ -113,19 +122,25 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         }
         ApplicationSnapshot snapshot = loadApplicationSnapshot(root);
         SyncMappingContext mappings = loadSyncMappings(pair.getPairId());
-        return buildState(snapshot, mappings, pair.getPairId());
+        return buildState(snapshot, mappings, pair, requestedOperationId);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public BookmarkSyncStateVo apply(int userId, BookmarkSyncApplyBody body) {
+    public BookmarkSyncApplyVo apply(int userId, BookmarkSyncApplyBody body) {
         if (body == null) {
             throw new CustomException("同步请求不能为空");
         }
         validatePairParameters(body.getPairId(), body.getProfileUuid());
+        String operationId = normalizeRequiredOperationId(body.getOperationId());
         List<BookmarkSyncPairPo> profilePairs = loadProfilePairsForUpdate(userId, body.getProfileUuid());
         BookmarkSyncPairPo pair = loadPair(userId, body.getPairId(), body.getProfileUuid());
         appendPair(profilePairs, pair);
+
+        BookmarkSyncAcceptedOperationVo accepted = findAcceptedOperation(pair, operationId);
+        if (accepted != null) {
+            return new BookmarkSyncApplyVo(accepted.getOperationId(), accepted.getRevision(), accepted.getTree(), true);
+        }
 
         Map<Integer, Bookmark> profileRoots = lockProfileRoots(userId, profilePairs, pair.getAppRootBookmarkId());
         Bookmark root = profileRoots.get(pair.getAppRootBookmarkId());
@@ -149,11 +164,13 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         applyChildren(context, current.rootPath(), desired.nodes());
         deleteObsoleteNodes(context, desired.existingAppIds());
 
+        List<BookmarkSyncNodeVo> tree = buildAppliedProjection(desired.nodes());
+        String revision = calculateRevision(tree);
+        recordAcceptedOperation(pair, operationId, revision, tree);
         if (context.applicationWritten) {
             userApi.versionPlus(userId);
         }
-        List<BookmarkSyncNodeVo> tree = buildAppliedProjection(desired.nodes());
-        return new BookmarkSyncStateVo(pair.getPairId(), calculateRevision(tree), tree);
+        return new BookmarkSyncApplyVo(operationId, revision, tree, false);
     }
 
     private BookmarkSyncPairPo requirePair(int userId, String pairId, String profileUuid) {
@@ -264,9 +281,59 @@ public class BookmarkSyncServiceImpl implements BookmarkSyncService {
         return context;
     }
 
-    private BookmarkSyncStateVo buildState(ApplicationSnapshot snapshot, SyncMappingContext mappings, String pairId) {
+    private BookmarkSyncStateVo buildState(ApplicationSnapshot snapshot, SyncMappingContext mappings,
+            BookmarkSyncPairPo pair, String requestedOperationId) {
         List<BookmarkSyncNodeVo> tree = buildProjection(snapshot, mappings, snapshot.rootPath());
-        return new BookmarkSyncStateVo(pairId, calculateRevision(tree), tree);
+        return new BookmarkSyncStateVo(pair.getPairId(), calculateRevision(tree), tree,
+                findAcceptedOperation(pair, requestedOperationId));
+    }
+
+    private String normalizeOptionalOperationId(String operationId) {
+        if (operationId == null || operationId.isBlank()) {
+            return null;
+        }
+        return normalizeRequiredOperationId(operationId);
+    }
+
+    private String normalizeRequiredOperationId(String operationId) {
+        if (operationId == null || operationId.isBlank()) {
+            throw new CustomException("同步操作 id 不能为空");
+        }
+        if (!UUID_PATTERN.matcher(operationId).matches()) {
+            throw new CustomException("同步操作 id 格式不正确");
+        }
+        return operationId;
+    }
+
+    private BookmarkSyncAcceptedOperationVo findAcceptedOperation(BookmarkSyncPairPo pair, String operationId) {
+        String requestedOperationId = normalizeOptionalOperationId(operationId);
+        if (requestedOperationId == null || !Objects.equals(requestedOperationId, pair.getLastOperationId())) {
+            return null;
+        }
+        if (pair.getLastOperationResult() == null || pair.getLastOperationResult().isBlank()) {
+            throw new CustomException("同步操作记录异常，请联系管理员");
+        }
+        BookmarkSyncAcceptedOperationVo accepted = JsonUtil.string2Obj(pair.getLastOperationResult(),
+                BookmarkSyncAcceptedOperationVo.class);
+        if (accepted == null || !Objects.equals(requestedOperationId, accepted.getOperationId())
+                || accepted.getRevision() == null || accepted.getTree() == null) {
+            throw new CustomException("同步操作记录异常，请联系管理员");
+        }
+        return accepted;
+    }
+
+    private void recordAcceptedOperation(BookmarkSyncPairPo pair, String operationId, String revision,
+            List<BookmarkSyncNodeVo> tree) {
+        long now = System.currentTimeMillis();
+        BookmarkSyncAcceptedOperationVo accepted = new BookmarkSyncAcceptedOperationVo(operationId, revision, tree, now);
+        String result = JsonUtil.obj2String(accepted);
+        if (result == null || pairDao.updateAcceptedOperation(pair.getPairId(), operationId, now, result, now) != 1) {
+            throw new CustomException("保存同步操作结果失败，请重试");
+        }
+        pair.setLastOperationId(operationId);
+        pair.setLastOperationAcceptedAt(now);
+        pair.setLastOperationResult(result);
+        pair.setUpdateTime(now);
     }
 
     private List<BookmarkSyncNodeVo> buildProjection(ApplicationSnapshot snapshot, SyncMappingContext mappings,

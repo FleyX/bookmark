@@ -20,6 +20,9 @@ public class BookmarkSyncPairPo {
     private String profileUuid;
     private String chromeRootId;
     private Integer appRootBookmarkId;
+    private String lastOperationId;
+    private Long lastOperationAcceptedAt;
+    private String lastOperationResult;
     private Long createTime;
     private Long updateTime;
 }
