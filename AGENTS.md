@@ -36,7 +36,7 @@ cd bookmark_front && pnpm lint
 
 ## 分支与提交
 
-- 分支模型：`dev` 开发 → PR 合入 `master` → drone 自动部署。Agent 默认在当前分支开发。
+- 分支模型：`dev` 开发 → PR 合入 `master` → drone 自动部署
 - commit message：中文，前缀类型如 `fix: ` / `deploy: ` / 功能描述，参照 `git log` 现有风格。
 
 ## Agent 工作流约束（必须遵守）
