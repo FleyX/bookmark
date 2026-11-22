@@ -184,32 +184,47 @@ export default {
           if (item.type === 1) {
             continue;
           }
-          if (this.bookmarkMatches(item, terms, folderNameMap)) {
-            res.push(item);
-            if (res.length >= 12) {
-              return res;
-            }
+          let match = this.matchBookmark(item, terms, content, folderNameMap);
+          if (match) {
+            res.push({ item, ...match });
           }
         }
       }
-      return res;
+      res.sort((a, b) => {
+        if (a.exactNameMatch !== b.exactNameMatch) {
+          return a.exactNameMatch ? -1 : 1;
+        }
+        return b.nameMatchCount - a.nameMatchCount || b.pinyinMatchCount - a.pinyinMatchCount;
+      });
+      return res.slice(0, 12).map((match) => match.item);
     },
-    bookmarkMatches(item, terms, folderNameMap) {
+    matchBookmark(item, terms, content, folderNameMap) {
       let name = (item.name || "").toLocaleLowerCase();
-      let fields = [name, (item.url || "").toLocaleLowerCase()];
+      let pinyinFields = [];
       let searchKey = item.searchKey || "";
       let namePrefix = name + "||";
       if (searchKey.startsWith(namePrefix)) {
         let pinyinParts = searchKey.slice(namePrefix.length).split("||");
-        fields.push(...pinyinParts.slice(0, 2));
+        pinyinFields = pinyinParts.slice(0, 2);
       }
       let folderNames = (item.path || "")
         .split(".")
         .filter((id) => id !== "")
         .map((id) => folderNameMap[id])
         .filter((folderName) => folderName !== undefined);
-      fields.push(...folderNames);
-      return terms.every((term) => fields.some((field) => field.indexOf(term) > -1));
+      let otherFields = [(item.url || "").toLocaleLowerCase(), ...folderNames];
+      let nameMatchCount = 0;
+      let pinyinMatchCount = 0;
+      for (let term of terms) {
+        if (name.indexOf(term) > -1) {
+          nameMatchCount++;
+        } else if (pinyinFields.some((field) => field.indexOf(term) > -1)) {
+          pinyinMatchCount++;
+        } else if (!otherFields.some((field) => field.indexOf(term) > -1)) {
+          return null;
+        }
+      }
+      return { exactNameMatch: name === content, nameMatchCount, pinyinMatchCount };
     },
     //复制
     async copy(event, item) {
