@@ -19,6 +19,11 @@ public class UserApiImpl implements UserApi {
     }
 
     @Override
+    public int getVersion(int userId) {
+        return userDao.getUserVersion(userId);
+    }
+
+    @Override
     public void versionPlus(int userId) {
         userDao.updateUserVersion(userId);
     }

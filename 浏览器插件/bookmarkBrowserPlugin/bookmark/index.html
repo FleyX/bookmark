@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>添加到书签</title>
+    <style>
+      :root {
+        color: #1f2328;
+        background: #f6f8fa;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        padding: 20px;
+        background: #f6f8fa;
+      }
+
+      .shell {
+        padding: 24px;
+        border: 1px solid #d0d7de;
+        border-radius: 12px;
+        background: #fff;
+        box-shadow: 0 8px 24px rgba(140, 149, 159, 0.12);
+      }
+
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 20px;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 22px;
+      }
+
+      button,
+      input,
+      select {
+        font: inherit;
+      }
+
+      .close {
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        border: 0;
+        border-radius: 8px;
+        color: #57606a;
+        background: #f6f8fa;
+        cursor: pointer;
+        font-size: 20px;
+        line-height: 1;
+      }
+
+      .close:hover {
+        background: #eaeef2;
+      }
+
+      .field {
+        display: block;
+        margin-bottom: 16px;
+      }
+
+      .field span {
+        display: block;
+        margin-bottom: 6px;
+        color: #57606a;
+        font-size: 13px;
+      }
+
+      input,
+      select {
+        width: 100%;
+        min-height: 40px;
+        padding: 8px 10px;
+        border: 1px solid #d0d7de;
+        border-radius: 8px;
+        background: #fff;
+        color: #1f2328;
+      }
+
+      input:focus,
+      select:focus {
+        border-color: #0969da;
+        outline: 3px solid rgba(9, 105, 218, 0.15);
+      }
+
+      .feedback {
+        min-height: 24px;
+        margin: 0 0 12px;
+        color: #57606a;
+        line-height: 1.5;
+      }
+
+      .feedback.error {
+        color: #cf222e;
+      }
+
+      .feedback.success {
+        color: #1a7f37;
+      }
+
+      .panel {
+        margin-bottom: 16px;
+        padding: 14px;
+        border: 1px solid #d0d7de;
+        border-radius: 8px;
+        background: #f6f8fa;
+        line-height: 1.6;
+      }
+
+      .actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 10px;
+      }
+
+      .actions button,
+      .link-button {
+        min-height: 38px;
+        padding: 8px 18px;
+        border: 1px solid #d0d7de;
+        border-radius: 8px;
+        background: #fff;
+        cursor: pointer;
+      }
+
+      .actions .primary {
+        border-color: #0969da;
+        color: #fff;
+        background: #0969da;
+      }
+
+      button:disabled {
+        cursor: not-allowed;
+        opacity: 0.55;
+      }
+
+      .link-button {
+        min-height: 30px;
+        padding: 4px 10px;
+        color: #0969da;
+        background: transparent;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <div class="header">
+        <h1>添加到书签</h1>
+        <button class="close" id="close" type="button" aria-label="关闭">×</button>
+      </div>
+
+      <div class="panel" id="loginPanel" hidden>
+        <span id="loginMessage">请先登录签签世界。</span>
+        <button id="loginButton" class="link-button" type="button">登录并继续</button>
+      </div>
+
+      <div class="panel" id="errorPanel" hidden>
+        <span id="errorMessage"></span>
+      </div>
+
+      <form id="bookmarkForm" hidden>
+        <label class="field">
+          <span>标题</span>
+          <input id="bookmarkName" maxlength="2000" required />
+        </label>
+        <label class="field">
+          <span>网址</span>
+          <input id="bookmarkUrl" type="url" required />
+        </label>
+        <label class="field">
+          <span>保存到</span>
+          <select id="bookmarkPath" disabled></select>
+        </label>
+        <div class="feedback" id="feedback" role="status" aria-live="polite"></div>
+        <div class="actions">
+          <button id="retry" class="link-button" type="button" hidden>重试读取目录</button>
+          <button id="cancel" type="button">取消</button>
+          <button id="save" class="primary" type="submit" disabled>保存</button>
+        </div>
+      </form>
+    </main>
+
+    <script type="text/javascript" src="/static/js/config.js"></script>
+    <script type="text/javascript" src="/bookmark/index.js"></script>
+  </body>
+</html>

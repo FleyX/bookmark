@@ -1,115 +1,122 @@
 <template>
   <a-spin :spinning="loading" :delay="300">
-    <div class="search">
-      <main-search :showLocation="true" @location="location" />
-    </div>
-    <div class="actions">
-      <div class="left">
-        <span class="myBookmark">我的书签</span>
-        <a-tooltip title="刷新书签缓存">
-          <a-button @click="refresh(true)" type="primary" shape="circle">
-            <SyncOutlined />
-          </a-button>
-        </a-tooltip>
-        <a-tooltip title="多选">
-          <a-button type="primary" shape="circle" @click="switchMul">
-            <CheckOutlined />
-          </a-button>
-        </a-tooltip>
-        <a-tooltip
-          v-if="
-            (checkedKeys.length === 0 && (currentSelect == null || currentSelect.type === 1)) ||
-            (checkedKeys.length === 1 && checkedNodes[0].type === 1)
-          "
-          title="添加书签">
-          <a-button type="primary" shape="circle" @click="addData">
-            <PlusOutlined />
-          </a-button>
-        </a-tooltip>
-        <a-tooltip v-if="currentSelect || checkedKeys.length === 1" title="编辑书签">
-          <a-button type="primary" shape="circle" @click="editData">
-            <EditOutlined />
-          </a-button>
-        </a-tooltip>
-        <a-tooltip v-if="moveShow" title="移动书签">
-          <a-button type="primary" shape="circle">
-            <ScissorOutlined />
-          </a-button>
-        </a-tooltip>
-        <a-popconfirm
-          v-if="checkedKeys.length > 0 || currentSelect"
-          title="此操作同时也会删除子节点数据，确认？"
-          ok-text="是"
-          cancel-text="否"
-          @confirm="deleteBookmarks">
-          <a-tooltip title="删除书签">
-            <a-button type="danger" shape="circle">
-              <DeleteOutlined />
+    <a-result v-if="loadFailed" status="warning" title="书签数据加载失败" sub-title="服务端数据暂时不可用，请重试。">
+      <template #extra>
+        <a-button type="primary" @click="retryLoad">重试</a-button>
+      </template>
+    </a-result>
+    <template v-else>
+      <div class="search">
+        <main-search :showLocation="true" @location="location" />
+      </div>
+      <div class="actions">
+        <div class="left">
+          <span class="myBookmark">我的书签</span>
+          <a-tooltip title="刷新书签缓存">
+            <a-button @click="refresh(true)" type="primary" shape="circle">
+              <SyncOutlined />
             </a-button>
           </a-tooltip>
-        </a-popconfirm>
+          <a-tooltip title="多选">
+            <a-button type="primary" shape="circle" @click="switchMul">
+              <CheckOutlined />
+            </a-button>
+          </a-tooltip>
+          <a-tooltip
+            v-if="
+              (checkedKeys.length === 0 && (currentSelect == null || currentSelect.type === 1)) ||
+              (checkedKeys.length === 1 && checkedNodes[0].type === 1)
+            "
+            title="添加书签">
+            <a-button type="primary" shape="circle" @click="addData">
+              <PlusOutlined />
+            </a-button>
+          </a-tooltip>
+          <a-tooltip v-if="currentSelect || checkedKeys.length === 1" title="编辑书签">
+            <a-button type="primary" shape="circle" @click="editData">
+              <EditOutlined />
+            </a-button>
+          </a-tooltip>
+          <a-tooltip v-if="moveShow" title="移动书签">
+            <a-button type="primary" shape="circle">
+              <ScissorOutlined />
+            </a-button>
+          </a-tooltip>
+          <a-popconfirm
+            v-if="checkedKeys.length > 0 || currentSelect"
+            title="此操作同时也会删除子节点数据，确认？"
+            ok-text="是"
+            cancel-text="否"
+            @confirm="deleteBookmarks">
+            <a-tooltip title="删除书签">
+              <a-button type="danger" shape="circle">
+                <DeleteOutlined />
+              </a-button>
+            </a-tooltip>
+          </a-popconfirm>
+        </div>
+        <div>
+          <a-tooltip title="导出书签">
+            <a-button @click="exportBookmark" type="primary" shape="circle">
+              <ExportOutlined />
+            </a-button>
+          </a-tooltip>
+        </div>
       </div>
-      <div>
-        <a-tooltip title="导出书签">
-          <a-button @click="exportBookmark" type="primary" shape="circle">
-            <ExportOutlined />
-          </a-button>
-        </a-tooltip>
-      </div>
-    </div>
-    <a-empty v-if="treeData.length == 0" description="无数据，点击上方 + 新增"></a-empty>
-    <a-tree
-      v-else
-      :tree-data="treeData"
-      :loaded-keys="loadedKeys"
-      :selected-keys="currentSelect ? [currentSelect.bookmarkId] : []"
-      :load-data="loadData"
-      :checked-keys="checkedKeys"
-      :field-names="fieldNames"
-      :expandedKeys="expandedKeys"
-      @select="select"
-      @expand="expand"
-      @check="check"
-      blockNode
-      :checkable="mulSelect"
-      checkStrictly
-      :draggable="!isPhone"
-      @drop="onDrop">
-      <template #title="rec">
-        <a-dropdown :trigger="['contextmenu']">
-          <div class="titleContext" :title="rec.dataRef.url">
-            <FolderOutlined v-if="!rec.dataRef.isLeaf" />
-            <img v-else-if="rec.dataRef.icon.length > 0" :src="rec.dataRef.icon" style="width: 16px" />
-            <BookOutlined v-else />
-            <span @click.prevent style="display: inline-block; min-width: 50%; padding-left: 0.4em">
-              {{ rec.dataRef.name }}
-            </span>
-          </div>
-          <template #overlay>
-            <a-menu @click="rightClick($event, rec.dataRef)">
-              <a-menu-item v-if="!rec.dataRef.isLeaf" key="add">新增</a-menu-item>
-              <a-menu-item v-else key="copy">复制URL</a-menu-item>
-              <a-menu-item v-if="rec.dataRef.isLeaf" key="pin">
-                {{ homePinList.filter((item) => item.id && item.bookmarkId == rec.dataRef.bookmarkId).length > 0 ? "从首页移除" : "固定到首页" }}
-              </a-menu-item>
-              <a-menu-item key="edit">编辑</a-menu-item>
-              <a-menu-item key="delete">删除</a-menu-item>
-            </a-menu>
-          </template>
-        </a-dropdown>
-      </template>
-    </a-tree>
-    <!-- 新增、修改 -->
-    <a-modal v-model:open="addModal.show" :title="addModal.isAdd ? '新增' : '编辑'" :footer="null">
-      <add-bookmark v-if="addModal.show" :isAdd="addModal.isAdd" :targetNode="addModal.targetNode" @close="close" />
-    </a-modal>
+      <a-empty v-if="treeData.length == 0" description="无数据，点击上方 + 新增"></a-empty>
+      <a-tree
+        v-else
+        :tree-data="treeData"
+        :loaded-keys="loadedKeys"
+        :selected-keys="currentSelect ? [currentSelect.bookmarkId] : []"
+        :load-data="loadData"
+        :checked-keys="checkedKeys"
+        :field-names="fieldNames"
+        :expandedKeys="expandedKeys"
+        @select="select"
+        @expand="expand"
+        @check="check"
+        blockNode
+        :checkable="mulSelect"
+        checkStrictly
+        :draggable="!isPhone"
+        @drop="onDrop">
+        <template #title="rec">
+          <a-dropdown :trigger="['contextmenu']">
+            <div class="titleContext" :title="rec.dataRef.url">
+              <FolderOutlined v-if="!rec.dataRef.isLeaf" />
+              <img v-else-if="rec.dataRef.icon.length > 0" :src="rec.dataRef.icon" style="width: 16px" />
+              <BookOutlined v-else />
+              <span @click.prevent style="display: inline-block; min-width: 50%; padding-left: 0.4em">
+                {{ rec.dataRef.name }}
+              </span>
+            </div>
+            <template #overlay>
+              <a-menu @click="rightClick($event, rec.dataRef)">
+                <a-menu-item v-if="!rec.dataRef.isLeaf" key="add">新增</a-menu-item>
+                <a-menu-item v-else key="copy">复制URL</a-menu-item>
+                <a-menu-item v-if="rec.dataRef.isLeaf" key="pin">
+                  {{ homePinList.filter((item) => item.id && item.bookmarkId == rec.dataRef.bookmarkId).length > 0 ? "从首页移除" : "固定到首页" }}
+                </a-menu-item>
+                <a-menu-item key="edit">编辑</a-menu-item>
+                <a-menu-item key="delete">删除</a-menu-item>
+              </a-menu>
+            </template>
+          </a-dropdown>
+        </template>
+      </a-tree>
+      <!-- 新增、修改 -->
+      <a-modal v-model:open="addModal.show" :title="addModal.isAdd ? '新增' : '编辑'" :footer="null">
+        <add-bookmark v-if="addModal.show" :isAdd="addModal.isAdd" :targetNode="addModal.targetNode" @close="close" />
+      </a-modal>
+    </template>
   </a-spin>
 </template>
 
 <script>
 import AddBookmark from "@/components/main/things/AddBookmark.vue";
 import MainSearch from "@/components/main/Search.vue";
-import HttpUtil from "@/util/HttpUtil.js";
+import HttpUtil, { isStaleHttpError } from "@/util/HttpUtil.js";
 import { mapState } from "pinia";
 import {
   BookOutlined,
@@ -126,6 +133,7 @@ import dayjs from "dayjs";
 import { downloadFile } from "@/util/FileUtil";
 import { useGlobalConfigStore } from "@/store/globalConfig";
 import { useTreeDataStore } from "@/store/treeData";
+import { loginInit } from "@/store/index";
 import { dealList, exportFileHead } from "@/views/manage/bookmarkTree/helper";
 export default {
   name: "BookmarkTree",
@@ -156,6 +164,7 @@ export default {
       mulSelect: false, // 多选框是否显示
       currentSelect: null, // 当前树的选择项
       loading: true, // 是否显示loading
+      loadFailed: false,
       moveShow: false, // 是否显示移动节点
       // 新增书签弹窗相关
       addModal: {
@@ -169,23 +178,41 @@ export default {
   },
   computed: {
     ...mapState(useTreeDataStore, ["totalTreeData", "homePinList"]),
-    ...mapState(useGlobalConfigStore, ["isPhone"]),
+    ...mapState(useGlobalConfigStore, ["isPhone", "sessionId"]),
   },
   watch: {
-    totalTreeData() {
+    sessionId() {
+      this.addModal = { show: false, targetNode: null, isAdd: false };
       this.resetData();
+    },
+    totalTreeData() {
+      this.syncTreeView();
     },
   },
   async mounted() {
     useTreeDataStore().showRefreshToast = true;
-    await useTreeDataStore().ensureDataOk();
-    this.treeData = this.totalTreeData[""];
-    this.loading = false;
+    await this.loadBookmarkData();
   },
   beforeUnmount() {
     useTreeDataStore().showRefreshToast = false;
   },
   methods: {
+    async loadBookmarkData() {
+      this.loading = true;
+      this.loadFailed = false;
+      try {
+        await loginInit();
+        const globalConfig = useGlobalConfigStore();
+        await useTreeDataStore().ensureDataOk(globalConfig.sessionId, globalConfig.userInfo?.userId);
+        this.resetData();
+      } catch {
+        this.loadFailed = true;
+        this.loading = false;
+      }
+    },
+    retryLoad() {
+      this.loadBookmarkData();
+    },
     /**
      * 加载数据，兼容treeNode为id
      */
@@ -208,23 +235,44 @@ export default {
     async refresh(deleteCache) {
       if (deleteCache) {
         this.loading = true;
-        await useTreeDataStore().refresh();
+        try {
+          await useTreeDataStore().refresh();
+        } finally {
+          this.loading = false;
+        }
       }
       this.resetData();
-      this.loading = false;
     },
     /**
      * 重置当前data中书签相关数据
      */
     resetData() {
       console.log("重置数据");
-      this.treeData = this.totalTreeData[""];
+      this.treeData = this.totalTreeData[""] || [];
       this.expandedKeys = [];
       this.checkedKeys = [];
       this.checkedNodes = [];
       this.loadedKeys = [];
       this.currentSelect = null;
       this.loading = false;
+    },
+    syncTreeView() {
+      this.treeData = this.totalTreeData[""] || [];
+      const treeStore = useTreeDataStore();
+      // 同账号后台回填后，重新绑定已经显示的目录和当前选中的节点。
+      this.loadedKeys = [...new Set([...this.loadedKeys, ...this.expandedKeys])].filter((id) => {
+        const node = treeStore.getById(id);
+        if (!node || node.isLeaf) {
+          return false;
+        }
+        node.children = this.totalTreeData[`${node.path}.${node.bookmarkId}`] || [];
+        return true;
+      });
+      const loaded = new Set(this.loadedKeys);
+      this.expandedKeys = this.expandedKeys.filter((id) => loaded.has(id));
+      this.checkedNodes = this.checkedKeys.map((id) => treeStore.getById(id)).filter(Boolean);
+      this.checkedKeys = this.checkedNodes.map((node) => node.bookmarkId);
+      this.currentSelect = this.currentSelect ? treeStore.getById(this.currentSelect.bookmarkId) : null;
     },
     /**
      * 树节点展开
@@ -369,22 +417,35 @@ export default {
       };
     },
     async onDrop(info) {
+      const globalConfig = useGlobalConfigStore();
+      const sessionId = globalConfig.sessionId;
+      const owner = globalConfig.userInfo?.userId;
       const target = info.node.dataRef;
       if (!info.dropToGap && target.type === 0) {
         this.$message.error("无法移动到书签内部");
         return;
       }
       this.loading = true;
-      const body = await useTreeDataStore().moveNode(info);
+      const treeData = useTreeDataStore();
+      treeData.beginMutation();
       try {
+        const body = await treeData.moveNode(info);
+        if (!globalConfig.isSessionActive(sessionId)) {
+          return;
+        }
         await HttpUtil.post("/bookmark/moveNode", null, body);
         this.$message.success("移动完成");
       } catch (error) {
         console.error(error);
-        this.$message.error("后台移动失败，将于2s后刷新页面，以免前后台数据不一致");
-        setTimeout(() => this.refresh(true), 2000);
+        if (!isStaleHttpError(error)) {
+          this.$message.error("后台移动失败，将自动刷新书签数据");
+        }
       } finally {
-        this.loading = false;
+        if (globalConfig.isSessionActive(sessionId) && globalConfig.userInfo?.userId === owner) {
+          treeData.endMutation();
+          treeData.scheduleSnapshotRefresh();
+          this.loading = false;
+        }
       }
     },
     //右键点击

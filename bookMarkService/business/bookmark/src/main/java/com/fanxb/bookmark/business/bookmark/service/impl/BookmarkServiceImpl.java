@@ -24,6 +24,7 @@ import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -32,6 +33,8 @@ import com.fanxb.bookmark.business.bookmark.constant.FileConstant;
 import com.fanxb.bookmark.business.bookmark.dao.BookmarkDao;
 import com.fanxb.bookmark.business.bookmark.dao.HostIconDao;
 import com.fanxb.bookmark.business.bookmark.entity.MoveNodeBody;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSnapshotVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkUpdateVo;
 import com.fanxb.bookmark.business.bookmark.entity.redis.BookmarkDeleteMessage;
 import com.fanxb.bookmark.business.bookmark.entity.redis.VisitNumPlus;
 import com.fanxb.bookmark.business.bookmark.service.BookmarkService;
@@ -232,6 +235,13 @@ public class BookmarkServiceImpl implements BookmarkService {
         return map;
     }
 
+    @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public BookmarkSnapshotVo getCurrentUserSnapshot(int userId) {
+        int version = userApi.getVersion(userId);
+        return new BookmarkSnapshotVo(userId, version, getOneBookmarkTree(userId));
+    }
+
 
     @Override
     public List<Bookmark> getBookmarkListByPath(int userId, String path) {
@@ -281,7 +291,7 @@ public class BookmarkServiceImpl implements BookmarkService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public String updateOne(int userId, Bookmark bookmark) {
+    public BookmarkUpdateVo updateOne(int userId, Bookmark bookmark) {
         bookmark.setUserId(userId);
         if (bookmark.getType() == 0) {
             pinYinService.changeBookmark(bookmark);
@@ -292,7 +302,8 @@ public class BookmarkServiceImpl implements BookmarkService {
         }
         bookmarkDao.editBookmark(bookmark);
         userApi.versionPlus(userId);
-        return bookmark.getIcon();
+        return new BookmarkUpdateVo(bookmark.getBookmarkId(), bookmark.getName(), bookmark.getUrl(),
+                bookmark.getIcon(), bookmark.getSearchKey());
     }
 
     /**
@@ -303,13 +314,19 @@ public class BookmarkServiceImpl implements BookmarkService {
      * @param userId userId
      */
     private void updateIconAsync(int id, String url, int userId) {
-        ThreadPoolUtil.execute(() -> {
-            String icon = getIconPath(url, null, null, false);
-            if (StrUtil.isEmpty(icon)) {
-                return;
-            }
-            bookmarkDao.updateIcon(id, icon);
-        });
+        ThreadPoolUtil.execute(() -> updateBookmarkIconAndVersion(id, url, userId));
+    }
+
+    /**
+     * 应用异步获取的icon，并失效对应书签版本
+     */
+    void updateBookmarkIconAndVersion(int id, String url, int userId) {
+        String icon = getIconPath(url, null, null, false);
+        if (StrUtil.isEmpty(icon)) {
+            return;
+        }
+        bookmarkDao.updateIcon(id, icon);
+        userApi.versionPlus(userId);
     }
 
 

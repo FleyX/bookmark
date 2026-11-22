@@ -13,12 +13,14 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -72,7 +74,7 @@ class OauthServiceImplTest {
     }
 
     @Test
-    void testFirstOAuthUserBindSuperAdmin() {
+    void testNewOAuthUserDefaultsToNormalUser() {
         when(userDao.selectByUserIdOrGithubId(null, 123L)).thenReturn(null);
         when(userDao.selectByUsernameOrEmail(null, "oauth@test.com")).thenReturn(null);
         when(userDao.usernameExist("octocat")).thenReturn(false);
@@ -88,8 +90,10 @@ class OauthServiceImplTest {
 
             assertEquals("token", oauthService.oAuthCheck(buildBody()));
         }
-        //新用户经OAuth注册同样视为首个注册用户，参与超管绑定
-        verify(userService).bindSuperAdminIfAbsent(1);
+        ArgumentCaptor<User> captor = ArgumentCaptor.forClass(User.class);
+        verify(userDao).addOne(captor.capture());
+        assertFalse(captor.getValue().getIsAdmin());
+        verify(searchEngineService).newUserInit(1);
     }
 
     private void mockGithub(MockedStatic<HttpUtil> httpUtil) {

@@ -55,6 +55,10 @@ import { CopyOutlined, PushpinOutlined, SearchOutlined } from "@ant-design/icons
 import HttpUtil from "@/util/HttpUtil";
 import { useGlobalConfigStore } from "@/store/globalConfig";
 import { useTreeDataStore } from "@/store/treeData";
+import { createBookmarkSearchCache } from "@/util/BookmarkSearchUtil";
+
+const DEFAULT_SEARCH_ENGINE = { icon: "icon-baidu", name: "百度", url: "https://www.baidu.com/s?ie=UTF-8&wd=%s" };
+const searchCache = createBookmarkSearchCache();
 
 export default {
   name: "MainSearch",
@@ -70,25 +74,54 @@ export default {
       //上下选中
       selectIndex: null,
       searchEngineList: [],
-      checkedSearchEngine: { icon: "icon-baidu", name: "百度", url: "https://www.baidu.com/s?ie=UTF-8&wd=%s" },
+      checkedSearchEngine: DEFAULT_SEARCH_ENGINE,
     };
   },
-  async mounted() {
-    if (useGlobalConfigStore().token != null) {
-      this.searchEngineList = await HttpUtil.get("/searchEngine/list");
-      this.checkedSearchEngine = this.searchEngineList.find((item) => item.checked === 1);
-    }
+  mounted() {
+    this.loadSearchEngine().catch(() => {});
   },
   computed: {
-    ...mapState(useTreeDataStore, ["totalTreeData", "homePinBookmarkIdMap"]),
+    ...mapState(useTreeDataStore, ["totalTreeData", "homePinBookmarkIdMap", "localChangeSequence"]),
     ...mapState(useGlobalConfigStore, ["userInfo"]),
   },
   watch: {
     value(newVal) {
       this.search(newVal);
     },
+    userInfo() {
+      this.list = [];
+      this.selectIndex = null;
+      this.searchEngineList = [];
+      this.checkedSearchEngine = DEFAULT_SEARCH_ENGINE;
+      this.loadSearchEngine().catch(() => {});
+    },
+    totalTreeData() {
+      if (this.value) {
+        this.search(this.value);
+      }
+    },
+    localChangeSequence() {
+      if (this.value) {
+        this.search(this.value);
+      }
+    },
   },
   methods: {
+    async loadSearchEngine() {
+      const globalConfig = useGlobalConfigStore();
+      const sessionId = globalConfig.sessionId;
+      const owner = globalConfig.userInfo?.userId;
+      if (owner == null) {
+        this.searchEngineList = [];
+        return;
+      }
+      const list = await HttpUtil.get("/searchEngine/list");
+      if (!globalConfig.isSessionActive(sessionId) || globalConfig.userInfo?.userId !== owner) {
+        return;
+      }
+      this.searchEngineList = list;
+      this.checkedSearchEngine = this.searchEngineList.find((item) => item.checked === 1) || DEFAULT_SEARCH_ENGINE;
+    },
     searchIconClick() {
       if (this.userInfo == null) {
         this.searchEngineList = [];
@@ -167,64 +200,7 @@ export default {
       await useTreeDataStore().refreshHomePinList();
     },
     dealSearch(content) {
-      let res = [];
-      let terms = content.trim().split(/\s+/);
-      let arrs = Object.values(this.totalTreeData || {});
-      let folderNameMap = {};
-      arrs.forEach((list) => {
-        list.forEach((item) => {
-          if (item.type === 1) {
-            folderNameMap[item.bookmarkId] = (item.name || "").toLocaleLowerCase();
-          }
-        });
-      });
-      for (let i1 = 0, length1 = arrs.length; i1 < length1; i1++) {
-        for (let i2 = 0, length2 = arrs[i1].length; i2 < length2; i2++) {
-          let item = arrs[i1][i2];
-          if (item.type === 1) {
-            continue;
-          }
-          let match = this.matchBookmark(item, terms, content, folderNameMap);
-          if (match) {
-            res.push({ item, ...match });
-          }
-        }
-      }
-      res.sort((a, b) => {
-        if (a.exactNameMatch !== b.exactNameMatch) {
-          return a.exactNameMatch ? -1 : 1;
-        }
-        return b.nameMatchCount - a.nameMatchCount || b.pinyinMatchCount - a.pinyinMatchCount;
-      });
-      return res.slice(0, 12).map((match) => match.item);
-    },
-    matchBookmark(item, terms, content, folderNameMap) {
-      let name = (item.name || "").toLocaleLowerCase();
-      let pinyinFields = [];
-      let searchKey = item.searchKey || "";
-      let namePrefix = name + "||";
-      if (searchKey.startsWith(namePrefix)) {
-        let pinyinParts = searchKey.slice(namePrefix.length).split("||");
-        pinyinFields = pinyinParts.slice(0, 2);
-      }
-      let folderNames = (item.path || "")
-        .split(".")
-        .filter((id) => id !== "")
-        .map((id) => folderNameMap[id])
-        .filter((folderName) => folderName !== undefined);
-      let otherFields = [(item.url || "").toLocaleLowerCase(), ...folderNames];
-      let nameMatchCount = 0;
-      let pinyinMatchCount = 0;
-      for (let term of terms) {
-        if (name.indexOf(term) > -1) {
-          nameMatchCount++;
-        } else if (pinyinFields.some((field) => field.indexOf(term) > -1)) {
-          pinyinMatchCount++;
-        } else if (!otherFields.some((field) => field.indexOf(term) > -1)) {
-          return null;
-        }
-      }
-      return { exactNameMatch: name === content, nameMatchCount, pinyinMatchCount };
+      return searchCache.search(this.totalTreeData, this.localChangeSequence, content);
     },
     //复制
     async copy(event, item) {

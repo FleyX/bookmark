@@ -12,12 +12,9 @@ import com.fanxb.bookmark.business.user.vo.RegisterBody;
 import com.fanxb.bookmark.common.constant.CommonConstant;
 import com.fanxb.bookmark.common.constant.NumberConstant;
 import com.fanxb.bookmark.common.constant.RedisConstant;
-import com.fanxb.bookmark.common.dao.RoleDao;
 import com.fanxb.bookmark.common.entity.MailInfo;
 import com.fanxb.bookmark.common.entity.po.User;
-import com.fanxb.bookmark.common.exception.CustomException;
 import com.fanxb.bookmark.common.exception.FormDataException;
-import com.fanxb.bookmark.common.service.PermissionService;
 import com.fanxb.bookmark.common.util.*;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -56,17 +53,12 @@ public class UserServiceImpl implements UserService {
     private final UserDao userDao;
     private final StringRedisTemplate redisTemplate;
     private final BookmarkApi bookmarkApi;
-    private final RoleDao roleDao;
-    private final PermissionService permissionService;
 
     @Autowired
-    public UserServiceImpl(UserDao userDao, StringRedisTemplate redisTemplate, BookmarkApi bookmarkApi, RoleDao roleDao
-            , PermissionService permissionService) {
+    public UserServiceImpl(UserDao userDao, StringRedisTemplate redisTemplate, BookmarkApi bookmarkApi) {
         this.userDao = userDao;
         this.redisTemplate = redisTemplate;
         this.bookmarkApi = bookmarkApi;
-        this.roleDao = roleDao;
-        this.permissionService = permissionService;
     }
 
     /**
@@ -117,8 +109,8 @@ public class UserServiceImpl implements UserService {
         user.setCreateTime(System.currentTimeMillis());
         user.setLastLoginTime(System.currentTimeMillis());
         user.setVersion(0);
+        user.setIsAdmin(false);
         userDao.addOne(user);
-        this.bindSuperAdminIfAbsent(user.getUserId());
         searchEngineService.newUserInit(user.getUserId());
         Map<String, String> data = new HashMap<>(1);
         data.put("userId", String.valueOf(user.getUserId()));
@@ -147,12 +139,8 @@ public class UserServiceImpl implements UserService {
         user.setCreateTime(System.currentTimeMillis());
         user.setLastLoginTime(System.currentTimeMillis());
         user.setVersion(0);
+        user.setIsAdmin(true);
         userDao.addOne(user);
-        Integer roleId = roleDao.selectRoleIdByCodeForUpdate(CommonConstant.SUPER_ADMIN_ROLE_CODE);
-        if (roleId == null) {
-            throw new CustomException("内置超级管理员角色不存在，初始化管理员创建失败");
-        }
-        roleDao.insertUserRole(user.getUserId(), roleId, System.currentTimeMillis());
         searchEngineService.newUserInit(user.getUserId());
         return dev ? null : password;
     }
@@ -209,7 +197,7 @@ public class UserServiceImpl implements UserService {
     }
 
     /**
-     * Description: 根据userId获取用户信息，附带该用户已展开的资源code列表
+     * Description: 根据userId获取用户信息
      *
      * @param userId userId
      * @return com.fanxb.bookmark.common.entity.po.User
@@ -219,8 +207,6 @@ public class UserServiceImpl implements UserService {
     public User getUserInfo(int userId) {
         User user = userDao.selectByUserIdOrGithubId(userId, null);
         user.setNoPassword(StrUtil.isEmpty(user.getPassword()));
-        //资源已由服务端展开，超级管理员为全量资源
-        user.setResources(new ArrayList<>(permissionService.resolveResourceCodes(userId)));
         return user;
     }
 
@@ -265,15 +251,6 @@ public class UserServiceImpl implements UserService {
         String key = RedisConstant.getPasswordCheckKey(userId, actionId);
         RedisUtil.set(key, "1", 5 * 60 * 1000);
         return actionId;
-    }
-
-    @Override
-    public void bindSuperAdminIfAbsent(int userId) {
-        //行锁序列化并发注册，保证全局只有一个用户通过该路径绑上超管
-        Integer roleId = roleDao.selectRoleIdByCodeForUpdate(CommonConstant.SUPER_ADMIN_ROLE_CODE);
-        if (roleId != null && roleDao.countUserByRoleId(roleId) == 0) {
-            roleDao.insertUserRole(userId, roleId, System.currentTimeMillis());
-        }
     }
 
     @Override

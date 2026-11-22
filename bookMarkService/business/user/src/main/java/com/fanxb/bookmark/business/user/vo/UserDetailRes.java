@@ -2,10 +2,8 @@ package com.fanxb.bookmark.business.user.vo;
 
 import lombok.Data;
 
-import java.util.List;
-
 /**
- * 类功能简述：用户详情响应，含书签数与已绑角色
+ * 类功能简述：用户详情响应，含书签数和管理员身份
  *
  * @author fanxb
  */
@@ -34,5 +32,8 @@ public class UserDetailRes {
      */
     private long bookmarkCount;
 
-    private List<UserRoleRes> roles;
+    /**
+     * 是否管理员
+     */
+    private Boolean isAdmin;
 }

@@ -42,8 +42,8 @@
 import PublicSwitch from "@/components/public/Switch.vue";
 import httpUtil from "@/util/HttpUtil.js";
 import HttpUtil from "@/util/HttpUtil.js";
+import { replaceSession } from "@/store/index";
 import { GithubOutlined, LockOutlined, UserOutlined } from "@ant-design/icons-vue";
-import { useGlobalConfigStore } from "@/store/globalConfig";
 
 export default {
   name: "Login",
@@ -95,7 +95,7 @@ export default {
       try {
         this.loading = true;
         let token = await httpUtil.post("/user/login", null, this.form);
-        await useGlobalConfigStore().setToken(token);
+        await replaceSession(token);
         this.$router.replace(this.redirect ? this.redirect : "/");
       } finally {
         this.loading = false;
@@ -130,7 +130,7 @@ export default {
         this.loading = true;
         form.rememberMe = this.form.rememberMe;
         let token = await HttpUtil.post("/user/oAuthLogin", null, form);
-        await useGlobalConfigStore().setToken(token);
+        await replaceSession(token);
         this.$router.replace("/");
       } finally {
         this.loading = false;

@@ -3,8 +3,6 @@ package com.fanxb.bookmark.common.permission;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -12,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 类功能简述：权限注册表单测
+ * 类功能简述：公共 URL 与管理员 URL 注册表单测
  *
  * @author fanxb
  */
@@ -22,105 +20,76 @@ class PermissionRegistryTest {
             public:
               - "PUT:/user"
               - "GET:/home/pin"
-            permissions:
-              - code: system:user
-                name: 用户管理
-                resources:
-                  - { code: "VIEW:/admin/user", name: "用户管理页面" }
-                  - { code: "GET:/user/manage/**", name: "用户分页列表" }
-              - code: system:user:edit
-                name: 用户编辑
-                parent: system:user
-                resources:
-                  - { code: "POST:/user/manage/edit", name: "编辑用户" }
+            admin:
+              - "GET:/user/manage/page"
+              - "POST:/user/manage/*"
             """;
 
     @Test
     void testParseNormal() {
         PermissionRegistry registry = new PermissionRegistry(NORMAL_CONFIG);
-        assertEquals(2, registry.getPublicPatterns().size());
-        assertTrue(registry.getPublicPatterns().contains("PUT:/user"));
-        assertTrue(registry.permissionExists("system:user"));
-        assertFalse(registry.permissionExists("not:exist"));
-        assertEquals(3, registry.getAllResourceCodes().size());
-        assertTrue(registry.isProtected("GET:/user/manage/page"));
-        assertFalse(registry.isProtected("GET:/user/currentUserInfo"));
+
+        assertEquals(List.of("PUT:/user", "GET:/home/pin"), registry.getPublicPatterns());
+        assertTrue(registry.isAdmin("GET:/user/manage/page"));
+        assertTrue(registry.isAdmin("POST:/user/manage/admin"));
+        assertFalse(registry.isAdmin("GET:/user/currentUserInfo"));
     }
 
     @Test
-    void testGetPermissionTree() {
-        PermissionRegistry registry = new PermissionRegistry(NORMAL_CONFIG);
-        List<Permission> tree = registry.getPermissionTree();
-        assertEquals(2, tree.size());
-        //保持注册表声明顺序，且含资源
-        assertEquals("system:user", tree.get(0).getCode());
-        assertEquals("system:user:edit", tree.get(1).getCode());
-        assertEquals(Set.of("VIEW:/admin/user", "GET:/user/manage/**"),
-                tree.get(0).getResources().stream().map(PermissionResource::getCode).collect(Collectors.toSet()));
-    }
-
-    @Test
-    void testExpandWithAncestors() {
-        PermissionRegistry registry = new PermissionRegistry(NORMAL_CONFIG);
-        assertEquals(Set.of("POST:/user/manage/edit", "VIEW:/admin/user", "GET:/user/manage/**"),
-                registry.expandWithAncestors(Set.of("system:user:edit")));
-        assertEquals(Set.of("VIEW:/admin/user", "GET:/user/manage/**"),
-                registry.expandWithAncestors(Set.of("system:user")));
-        assertTrue(registry.expandWithAncestors(Set.of("not:exist")).isEmpty());
-    }
-
-    @Test
-    void testDuplicateResourceCode() {
+    void testMissingSectionFails() {
         assertThrows(IllegalStateException.class, () -> new PermissionRegistry("""
-                permissions:
-                  - code: a
-                    name: A
-                    resources:
-                      - { code: "GET:/a", name: "a" }
-                  - code: b
-                    name: B
-                    resources:
-                      - { code: "GET:/a", name: "a" }
+                public:
+                  - "PUT:/user"
+                """));
+        assertThrows(IllegalStateException.class, () -> new PermissionRegistry("""
+                admin:
+                  - "GET:/user/manage/page"
                 """));
     }
 
     @Test
-    void testInvalidResourceCodeFormat() {
+    void testDuplicateUrlFails() {
         assertThrows(IllegalStateException.class, () -> new PermissionRegistry("""
-                permissions:
-                  - code: a
-                    name: A
-                    resources:
-                      - { code: "FOO:/a", name: "a" }
+                public:
+                  - "PUT:/user"
+                  - "PUT:/user"
+                admin:
+                  - "GET:/user/manage/page"
                 """));
     }
 
     @Test
-    void testParentNotExist() {
+    void testInvalidUrlFormatFails() {
         assertThrows(IllegalStateException.class, () -> new PermissionRegistry("""
-                permissions:
-                  - code: a
-                    name: A
-                    parent: notExist
-                    resources:
-                      - { code: "GET:/a", name: "a" }
+                public:
+                  - "FOO:/user"
+                admin:
+                  - "GET:/user/manage/page"
+                """));
+        assertThrows(IllegalStateException.class, () -> new PermissionRegistry("""
+                public:
+                  - "GET:user"
+                admin:
+                  - "GET:/user/manage/page"
                 """));
     }
 
     @Test
-    void testCycle() {
+    void testPublicAdminConflictFails() {
         assertThrows(IllegalStateException.class, () -> new PermissionRegistry("""
-                permissions:
-                  - code: a
-                    name: A
-                    parent: b
-                    resources:
-                      - { code: "GET:/a", name: "a" }
-                  - code: b
-                    name: B
-                    parent: a
-                    resources:
-                      - { code: "GET:/b", name: "b" }
+                public:
+                  - "GET:/user/manage/*"
+                admin:
+                  - "GET:/user/manage/page"
+                """));
+    }
+
+    @Test
+    void testUnknownSectionFails() {
+        assertThrows(IllegalStateException.class, () -> new PermissionRegistry("""
+                public: []
+                admin: []
+                permissions: []
                 """));
     }
 }

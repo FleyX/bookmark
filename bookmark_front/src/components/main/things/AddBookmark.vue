@@ -110,8 +110,8 @@ export default {
         await useTreeDataStore().addNode({ sourceNode: this.targetNode, targetNode: res });
       } else {
         body.bookmarkId = this.targetNode.bookmarkId;
-        let newIcon = await HttpUtil.post("/bookmark/updateOne", null, body);
-        await useTreeDataStore().editNode({ node: this.targetNode, newName: this.form.name, newUrl: this.form.url, newIcon });
+        const updatedBookmark = await HttpUtil.post("/bookmark/updateOne", { detail: true }, body);
+        await useTreeDataStore().editNode(updatedBookmark);
       }
       this.$message.success("操作成功");
       this.$emit("close", this.form.type, res);

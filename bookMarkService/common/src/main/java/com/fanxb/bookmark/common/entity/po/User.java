@@ -1,5 +1,6 @@
 package com.fanxb.bookmark.common.entity.po;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -8,7 +9,6 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
 
 import java.time.LocalDateTime;
-import java.util.List;
 
 /**
  * 类功能简述：
@@ -51,14 +51,17 @@ public class User {
     /**
      * 1正常 0禁用
      */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @TableField(updateStrategy = FieldStrategy.NEVER)
     private Integer status;
 
-    private LocalDateTime lastActiveTime;
-
     /**
-     * 当前用户已展开的资源code列表，仅currentUserInfo接口返回，非数据库字段
+     * 是否管理员
      */
-    @TableField(exist = false)
-    private List<String> resources;
+    @JsonProperty(value = "isAdmin", access = JsonProperty.Access.READ_ONLY)
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    private Boolean isAdmin;
+
+    private LocalDateTime lastActiveTime;
 
 }

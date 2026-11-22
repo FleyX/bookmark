@@ -2,6 +2,7 @@ package com.fanxb.bookmark.business.user.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.fanxb.bookmark.common.entity.po.User;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
@@ -102,6 +103,17 @@ public interface UserDao extends BaseMapper<User> {
      */
     @Update("update user set username=#{username} where userId=#{userId}")
     void updateUsernameByUserId(@Param("userId") int userId, @Param("username") String username);
+
+    /**
+     * Description: 管理员更新用户资料，只写用户名和邮箱
+     *
+     * @param userId   用户id
+     * @param username 用户名
+     * @param email    邮箱
+     * @author fanxb
+     */
+    @Update("update user set username=#{username},email=#{email} where userId=#{userId}")
+    void updateProfile(@Param("userId") int userId, @Param("username") String username, @Param("email") String email);
 
     /**
      * 更新用户新邮箱
@@ -206,6 +218,44 @@ public interface UserDao extends BaseMapper<User> {
      */
     @Update("update user set status=#{status} where userId=#{userId}")
     void updateStatus(@Param("userId") int userId, @Param("status") int status);
+
+    /**
+     * Description: 事务内锁定全部启用管理员，统一加锁顺序，避免并发操作同时移除最后一名管理员
+     *
+     * @return java.util.List<java.lang.Integer>
+     * @author fanxb
+     */
+    @Select("select userId from user where isAdmin=1 and status=1 order by userId for update")
+    List<Integer> selectEnabledAdminIdsForUpdate();
+
+    /**
+     * Description: 事务内锁定目标用户
+     *
+     * @param userId 用户id
+     * @return com.fanxb.bookmark.common.entity.po.User
+     * @author fanxb
+     */
+    @Select("select * from user where userId=#{userId} for update")
+    User selectByUserIdForUpdate(@Param("userId") int userId);
+
+    /**
+     * Description: 更新用户管理员身份
+     *
+     * @param userId  用户id
+     * @param isAdmin 是否管理员
+     * @author fanxb
+     */
+    @Update("update user set isAdmin=#{isAdmin} where userId=#{userId}")
+    void updateAdmin(@Param("userId") int userId, @Param("isAdmin") boolean isAdmin);
+
+    /**
+     * Description: 删除用户，由数据库外键级联清理其个人数据
+     *
+     * @param userId 用户id
+     * @author fanxb
+     */
+    @Delete("delete from user where userId=#{userId}")
+    void deleteByUserId(@Param("userId") int userId);
 
     /**
      * Description: 分页查询用户，keyword 模糊匹配 username/email

@@ -1,12 +1,11 @@
 {
   "name": "签签世界",
   "description": "云书签管理平台",
-  "version": "1.0",
+  "version": "1.1",
   "manifest_version": 3,
-  "permissions": ["contextMenus", "storage"],
-  "chrome_url_overrides": {
-    "newtab": "tab/index.html"
-  },
+  "permissions": ["activeTab", "alarms", "contextMenus", "storage"],
+  "optional_permissions": ["bookmarks"],
+  "host_permissions": ["https://bm.fleyx.com/*"],
   "action": {
     "default_popup": "popup/index.html",
     "default_icon": {
@@ -26,8 +25,8 @@
   },
   "content_scripts": [
     {
-      "matches": ["*://*/*"],
-      "js": ["static/js/axios.min.js", "static/js/config.js", "static/js/content.js"]
+      "matches": ["https://bm.fleyx.com/*"],
+      "js": ["static/js/config.js", "static/js/content.js"]
     }
   ]
 }

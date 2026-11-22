@@ -14,7 +14,7 @@ import jakarta.validation.constraints.NotEmpty;
 @Data
 public class Feedback {
     private int feedbackId;
-    private int userId;
+    private Integer userId;
     private String type;
     @NotEmpty(message = "内容不能为空")
     private String content;

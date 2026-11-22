@@ -1,10 +1,20 @@
 import * as http from "axios";
 import { message, notification } from "ant-design-vue";
 import router from "../router/index";
-import { pinia } from "../store/index";
+import { pinia, expireSession } from "../store/index";
 import { useGlobalConfigStore } from "../store/globalConfig";
-import { useTreeDataStore } from "../store/treeData";
-import { useUserStore } from "../store/user";
+
+const STALE_SESSION_ERROR = "STALE_SESSION";
+
+function createStaleSessionError() {
+  const error = new Error("请求所属会话已失效");
+  error.code = STALE_SESSION_ERROR;
+  return error;
+}
+
+export function isStaleHttpError(error) {
+  return error && error.code === STALE_SESSION_ERROR;
+}
 
 /**
  * 请求
@@ -17,6 +27,9 @@ import { useUserStore } from "../store/user";
  * @returns 数据
  */
 async function request(url, method, params, body, isForm, redirect) {
+  const globalConfig = useGlobalConfigStore(pinia);
+  const requestSessionId = globalConfig.sessionId;
+  const requestToken = window.jwtToken;
   let options = {
     url,
     baseURL: "/bookmark/api",
@@ -37,21 +50,29 @@ async function request(url, method, params, body, isForm, redirect) {
   try {
     res = await http.default.request(options);
   } catch (err) {
+    if (!globalConfig.isSessionActive(requestSessionId) || window.jwtToken !== requestToken) {
+      throw createStaleSessionError();
+    }
     message.error("网络连接异常");
-    console.error(err);
+    console.error("网络请求失败", err?.message || "未知错误");
     throw err;
+  }
+  if (!globalConfig.isSessionActive(requestSessionId) || window.jwtToken !== requestToken) {
+    throw createStaleSessionError();
   }
   const { code, data, message: msg } = res.data;
   if (code === 1) {
     return data;
   } else if (code === -1 && redirect) {
     //未登陆，根据redirect参数判断是否需要跳转到登陆页
-    message.error("您尚未登陆，请先登陆");
-    //跳转到登录页面需要清理缓存
-    await useTreeDataStore(pinia).clear();
-    await useGlobalConfigStore(pinia).clear();
-    useUserStore(pinia).clear();
-    router.replace(`/public/login?redirect=${encodeURIComponent(router.currentRoute.value.fullPath)}`);
+    const clearedSessionId = await expireSession(requestSessionId);
+    if (!clearedSessionId) {
+      throw createStaleSessionError();
+    }
+    if (globalConfig.isSessionActive(clearedSessionId)) {
+      message.error("您尚未登陆，请先登陆");
+      await router.replace(`/public/login?redirect=${encodeURIComponent(router.currentRoute.value.fullPath)}`);
+    }
     throw new Error(msg);
   } else if (code === 0) {
     //通用异常，使用error提示
