@@ -3,7 +3,10 @@ var action = document.getElementById("action");
 var feedback = document.getElementById("content");
 var versionStatus = document.getElementById("versionStatus");
 var newestVersion = document.getElementById("newestVersion");
+var openSidePanel = document.getElementById("openSidePanel");
 var VERSION_QUERY_TIMEOUT_MS = 8000;
+var sidePanelWindowId = null;
+var sidePanelOpening = false;
 
 login.href = bookmarkHost + "/manage/sso/auth";
 document.getElementById("version").textContent = chrome.runtime.getManifest().version;
@@ -12,6 +15,41 @@ document.getElementById("openBookmark").href = bookmarkHost + "/";
 newestVersion.href = bookmarkHost + "/static/bookmarkBrowserPlugin.zip";
 refreshSession();
 refreshLatestVersion();
+resolveSidePanelWindow();
+
+/**
+ * 提前取得窗口 ID，点击时无需等待异步 API，保留用户手势。
+ */
+function resolveSidePanelWindow () {
+  if (!chrome.sidePanel || typeof chrome.sidePanel.open !== "function") {
+    openSidePanel.hidden = true;
+    return;
+  }
+  chrome.windows.getCurrent(function (currentWindow) {
+    if (chrome.runtime.lastError || !currentWindow || !Number.isInteger(currentWindow.id)) {
+      setFeedback("无法确认当前窗口，请重新打开插件");
+      return;
+    }
+    sidePanelWindowId = currentWindow.id;
+    openSidePanel.disabled = false;
+  });
+}
+
+openSidePanel.addEventListener("click", function () {
+  if (sidePanelOpening || !Number.isInteger(sidePanelWindowId)) {
+    return;
+  }
+  sidePanelOpening = true;
+  openSidePanel.disabled = true;
+  chrome.sidePanel.open({ windowId: sidePanelWindowId }).then(function () {
+    sidePanelOpening = false;
+    openSidePanel.disabled = false;
+  }, function () {
+    sidePanelOpening = false;
+    openSidePanel.disabled = false;
+    setFeedback("书签侧栏打开失败，请重试");
+  });
+});
 
 /**
  * 查询服务端公布的插件版本

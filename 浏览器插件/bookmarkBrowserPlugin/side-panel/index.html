@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>签签世界书签</title>
+    <link rel="stylesheet" href="/side-panel/index.css" />
+  </head>
+  <body>
+    <main>
+      <h1>我的书签</h1>
+      <p id="status" role="status">正在加载书签...</p>
+      <button id="login" type="button" hidden>登录签签世界</button>
+      <button id="retry" type="button" hidden>重试</button>
+      <div id="search" hidden>
+        <label for="search-input">搜索书签</label>
+        <input id="search-input" type="search" autocomplete="off" placeholder="搜索标题、拼音、网址或目录" />
+      </div>
+      <div id="search-results" aria-live="polite" hidden></div>
+      <div id="tree"></div>
+    </main>
+    <script type="text/javascript" src="/static/js/config.js"></script>
+    <script type="text/javascript" src="/side-panel/search.js"></script>
+    <script type="text/javascript" src="/side-panel/index.js"></script>
+  </body>
+</html>
