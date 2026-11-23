@@ -51,6 +51,12 @@ openSidePanel.addEventListener("click", function () {
   });
 });
 
+document.getElementById("openBookmarkSync").addEventListener("click", function () {
+  chrome.runtime.openOptionsPage().catch(function () {
+    setFeedback("书签同步设置打开失败，请重试");
+  });
+});
+
 /**
  * 查询服务端公布的插件版本
  */
