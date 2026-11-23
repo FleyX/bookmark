@@ -1,0 +1,187 @@
+/**
+ * 右键收藏窗口样式：宽约 560px 的独立窗口，沿用共享 token 与按钮组件。
+ * 突出标题、网址、目标目录与「保存」，取消和关闭为次要操作。
+ */
+html,
+body {
+  background: var(--ext-bg);
+}
+
+.capture {
+  box-sizing: border-box;
+  max-width: 100vw;
+  min-height: 100vh;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 品牌页首：图标 + 标题 + 次要关闭 */
+.capture-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ext-border);
+}
+
+.capture-header img {
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+
+.capture-header h1 {
+  margin: 0;
+  flex: 1;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ext-ink);
+}
+
+.capture-close {
+  box-sizing: border-box;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--ext-radius);
+  background: transparent;
+  color: var(--ext-ink-muted);
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.capture-close:hover:not(:disabled) {
+  background: var(--ext-surface);
+  color: var(--ext-ink);
+}
+
+.capture-close:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+/* 首次等待草稿与会话时的简短加载反馈 */
+.capture-loading {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ext-ink-muted);
+}
+
+/* 提示面板：需要登录 / 错误 */
+.capture-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--ext-border);
+  border-radius: var(--ext-radius);
+  background: var(--ext-surface);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ext-ink);
+}
+
+.capture-panel--error {
+  border-color: var(--ext-danger);
+  color: var(--ext-danger);
+}
+
+.capture-panel > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.capture-login {
+  flex: none;
+  padding: 4px 12px;
+  font-size: 13px;
+}
+
+/* 表单字段 */
+.capture-field {
+  display: block;
+  margin-bottom: 12px;
+}
+
+.capture-field > span {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 13px;
+  color: var(--ext-ink-muted);
+}
+
+.capture-field input,
+.capture-field select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--ext-border);
+  border-radius: var(--ext-radius);
+  background: var(--ext-surface);
+  color: var(--ext-ink);
+  font: inherit;
+}
+
+.capture-field input:focus,
+.capture-field select:focus {
+  border-color: var(--ext-accent);
+  outline: 3px solid rgba(9, 105, 218, 0.15);
+}
+
+/* 过程反馈：加载 / 成功 / 错误，长文本换行 */
+.capture-feedback {
+  min-height: 20px;
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ext-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.capture-feedback.capture-feedback--error {
+  color: var(--ext-danger);
+}
+
+.capture-feedback.capture-feedback--success {
+  color: #1a7f37;
+}
+
+/* 按钮区：保存为主操作，取消/重试为次要操作 */
+.capture-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.capture-actions .ext-btn {
+  min-height: 34px;
+  padding: 6px 16px;
+}
+
+/* 窄宽适配：窗口被压缩时保持紧凑可用 */
+@media (max-width: 480px) {
+  .capture {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .capture-actions .ext-btn {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .capture-actions #save {
+    flex-basis: 100%;
+  }
+}

@@ -3,6 +3,7 @@ var DRAFT_KEY_PREFIX = "bookmarkDraft:";
 var UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 var closeButton = document.getElementById("close");
+var loadingStatus = document.getElementById("loadingStatus");
 var loginPanel = document.getElementById("loginPanel");
 var loginMessage = document.getElementById("loginMessage");
 var loginButton = document.getElementById("loginButton");
@@ -74,6 +75,7 @@ async function init () {
     return;
   }
 
+  loadingStatus.hidden = true;
   form.hidden = false;
   nameInput.value = typeof draft.name === "string" ? draft.name : "";
   urlInput.value = draft.url;
@@ -400,6 +402,7 @@ function showLogin (message) {
 }
 
 function showError (message) {
+  loadingStatus.hidden = true;
   form.hidden = true;
   loginPanel.hidden = true;
   errorMessage.textContent = message;
@@ -408,7 +411,7 @@ function showError (message) {
 
 function setFeedback (message, kind) {
   feedback.textContent = message;
-  feedback.className = "feedback" + (kind ? " " + kind : "");
+  feedback.className = "capture-feedback" + (kind ? " capture-feedback--" + kind : "");
 }
 
 function getSessionDraft (key) {
