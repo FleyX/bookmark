@@ -107,4 +107,22 @@
     </dependencies>
 
 
+
+    <build>
+        <!-- 保留默认资源目录，同时把前端静态版本文件原样打进 classpath:/release/version.json，
+             源文件只在 bookmark_front/public/static 维护，使用相对 common 模块的路径兼容 reactor 与独立构建 -->
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/../../bookmark_front/public/static</directory>
+                <includes>
+                    <include>version.json</include>
+                </includes>
+                <targetPath>release</targetPath>
+            </resource>
+        </resources>
+    </build>
+
 </project>
