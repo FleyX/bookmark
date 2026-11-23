@@ -3,6 +3,9 @@
 set -e
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+LOG_DIR="$ROOT_DIR/.scratch"
+BACKEND_LOG="$LOG_DIR/app.log"
+FRONTEND_LOG="$LOG_DIR/front.log"
 BACKEND_PORT=8088
 FRONTEND_PORT=4531
 BACKEND_URL="http://localhost:${BACKEND_PORT}/bookmark/api"
@@ -61,31 +64,33 @@ wait_http() {
     exit 1
 }
 
+mkdir -p "$LOG_DIR"
+
 echo "==> 1/4 检查端口占用"
 kill_port $BACKEND_PORT
 kill_port $FRONTEND_PORT
 
-echo "==> 2/4 启动后端（端口 $BACKEND_PORT，日志 $ROOT_DIR/app.log）"
+echo "==> 2/4 启动后端（端口 $BACKEND_PORT，日志 $BACKEND_LOG）"
 cd "$ROOT_DIR/bookMarkService"
 if ! ls web/target/*.jar >/dev/null 2>&1; then
     echo "[后端] 首次运行，先执行 mvn install -DskipTests"
     mvn install -DskipTests
 fi
-nohup mvn spring-boot:run -pl web >"$ROOT_DIR/app.log" 2>&1 &
+nohup mvn spring-boot:run -pl web >"$BACKEND_LOG" 2>&1 &
 BACKEND_PID=$!
 echo "[后端] 已启动，pid=$BACKEND_PID"
-wait_http "后端" "$BACKEND_URL" "$ROOT_DIR/app.log" "$BACKEND_PID"
+wait_http "后端" "$BACKEND_URL" "$BACKEND_LOG" "$BACKEND_PID"
 
-echo "==> 3/4 启动前端（端口 $FRONTEND_PORT，日志 $ROOT_DIR/front.log）"
+echo "==> 3/4 启动前端（端口 $FRONTEND_PORT，日志 $FRONTEND_LOG）"
 cd "$ROOT_DIR/bookmark_front"
 if [ ! -d node_modules ]; then
     echo "[前端] node_modules 缺失，先执行 pnpm install"
     pnpm install
 fi
-nohup pnpm dev >"$ROOT_DIR/front.log" 2>&1 &
+nohup pnpm dev >"$FRONTEND_LOG" 2>&1 &
 FRONTEND_PID=$!
 echo "[前端] 已启动，pid=$FRONTEND_PID"
-wait_http "前端" "$FRONTEND_URL" "$ROOT_DIR/front.log" "$FRONTEND_PID"
+wait_http "前端" "$FRONTEND_URL" "$FRONTEND_LOG" "$FRONTEND_PID"
 
 echo "==> 4/4 全部启动完成"
 echo "前端访问地址: $FRONTEND_URL"
@@ -95,5 +100,5 @@ if [ -n "$LAN_IP" ]; then
 else
     echo "未检测到局域网 IP，请通过 ip addr 查看本机地址"
 fi
-echo "查看后端日志: tail -f $ROOT_DIR/app.log"
-echo "查看前端日志: tail -f $ROOT_DIR/front.log"
+echo "查看后端日志: tail -f \"$BACKEND_LOG\""
+echo "查看前端日志: tail -f \"$FRONTEND_LOG\""
