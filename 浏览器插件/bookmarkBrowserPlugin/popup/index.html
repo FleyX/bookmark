@@ -1,35 +1,42 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Document</title>
-    <style>
-      html,
-      body {
-        padding: 0.2em;
-        min-width: 8em;
-      }
-      #content {
-        color: red;
-      }
-    </style>
+    <title>签签世界</title>
+    <link rel="stylesheet" href="/static/css/shared.css" />
+    <link rel="stylesheet" href="/popup/index.css" />
   </head>
   <body>
-    <div><button id="openSidePanel" type="button" disabled>打开书签侧栏</button></div>
-    <div><button id="openBookmarkSync" type="button">书签同步</button></div>
-    <div><a id="openBookmark" target="_blank" rel="noopener">打开签签世界</a></div>
-    <a id="login" href="https://bm.fleyx.com/userSpace/ssoAuth" target="_blank" style="display: none">点击登录</a>
-    <div id="action" style="display: none">
-      <button id="logout">退出登录</button>
-    </div>
-    <p id="content" aria-live="polite">正在读取登录状态...</p>
-    <div class="bottom">
-      <div>插件版本：<span id="version"></span></div>
-      <div id="versionStatus" aria-live="polite">正在查询最新版本...</div>
-      <div><a id="newestVersion" target="_blank" rel="noopener" hidden>下载插件</a></div>
-      <div><a id="about" target="_blank" rel="noopener">关于</a></div>
-    </div>
+    <main class="popup">
+      <header class="popup-header">
+        <img src="/static/icons/favicon.png" alt="" width="22" height="22" />
+        <h1>签签世界</h1>
+      </header>
+      <button id="openSidePanel" class="ext-btn ext-btn--primary popup-primary" type="button" disabled>打开书签侧栏</button>
+      <div class="popup-secondary">
+        <a id="openBookmark" class="ext-btn ext-btn--secondary" target="_blank" rel="noopener">打开签签世界</a>
+        <button id="openBookmarkSync" class="ext-btn ext-btn--secondary" type="button">书签同步</button>
+      </div>
+      <section class="popup-account" aria-label="账号">
+        <p id="sessionStatus" class="ext-status" aria-live="polite">正在读取登录状态...</p>
+        <a id="login" class="ext-link" target="_blank" rel="noopener" hidden>登录签签世界</a>
+        <div id="action" hidden>
+          <button id="logout" class="ext-btn ext-btn--secondary" type="button">退出登录</button>
+        </div>
+      </section>
+      <p id="content" class="ext-status ext-status--error" aria-live="polite" hidden></p>
+      <footer class="popup-footer">
+        <div class="popup-footer-row">
+          <span class="popup-version">插件版本 <span id="version"></span></span>
+          <a id="about" class="ext-link" target="_blank" rel="noopener">关于</a>
+        </div>
+        <div id="updateRow" class="popup-update" hidden>
+          <span id="versionStatus" class="ext-status" aria-live="polite"></span>
+          <a id="newestVersion" class="ext-btn ext-btn--primary" target="_blank" rel="noopener" hidden>下载更新</a>
+        </div>
+      </footer>
+    </main>
     <script type="text/javascript" src="/static/js/config.js"></script>
     <script type="text/javascript" src="/popup/index.js"></script>
   </body>
