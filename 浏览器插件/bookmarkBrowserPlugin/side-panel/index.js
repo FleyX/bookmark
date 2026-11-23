@@ -284,6 +284,7 @@ function renderItems (treeData, parentPath, items, visited) {
 function renderBookmark (bookmark, directory) {
   let listItem = document.createElement("li");
   let link = document.createElement("a");
+  link.className = "bookmark-link";
   link.textContent = typeof bookmark.name === "string" && bookmark.name ? bookmark.name : "未命名书签";
   if (!isSafeBookmarkUrl(bookmark.url)) {
     link.setAttribute("aria-disabled", "true");
