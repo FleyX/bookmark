@@ -31,6 +31,7 @@ export default [
         atob: "readonly",
         Blob: "readonly",
         FormData: "readonly",
+        fetch: "readonly",
         URL: "readonly",
         Image: "readonly",
       },

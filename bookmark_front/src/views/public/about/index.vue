@@ -5,7 +5,7 @@
       源码地址：
       <a href="https://github.com/FleyX/bookmark" target="_blank">github.com/FleyX/bookmark</a>
     </div>
-    <div>
+    <div v-if="appVersion">
       当前版本：{{ appVersion }}&emsp;&emsp;
       <a v-if="showNewVersion" href="https://github.com/FleyX/bookmark/blob/master/DEPLOY.md">最新版本：{{ latestVersion }}</a>
     </div>
@@ -15,7 +15,8 @@
     </div>
     <div>
       浏览器插件：
-      <a href="/static/bookmarkBrowserPlugin.zip" download="浏览器插件.zip" target="_blank">最新版本{{ serverConfig.map.pluginVersion }}(注意更新)</a>
+      <a href="/static/bookmarkBrowserPlugin.zip" download="浏览器插件.zip" target="_blank">下载与本站配套的插件</a>
+      <template v-if="pluginVersion">（当前版本 {{ pluginVersion }}，注意更新）</template>
       ,使用详情请参考使用教程
     </div>
     <div>交流反馈qq群：150056494,邮箱：fleyx20@outlook.com</div>
@@ -37,48 +38,65 @@
 </template>
 
 <script>
-import httpUtil from "@/util/HttpUtil";
-import { useGlobalConfigStore } from "@/store/globalConfig";
+const OFFICIAL_HOST = "bm.fleyx.com";
+const VERSION_FILE = "/static/version.json";
+const versionPattern = /^\d+(\.\d+)*$/;
 
 export default {
   name: "about",
   data() {
     return {
-      appVersion: "1.5", //应用版本
+      appVersion: null, //本站网页版本
+      pluginVersion: null, //本站可下载插件版本
       latestVersion: null,
       showNewVersion: false,
     };
   },
-  computed: {
-    serverConfig() {
-      return useGlobalConfigStore().serverConfig;
-    },
-  },
   async mounted() {
-    //获取最新版本
-    let res = await httpUtil.http.default.get("https://s3.fleyx.com/picbed/bookmark/config.json");
-    console.log(res);
-    this.latestVersion = res.data.latestAppVersion;
-    this.showNewVersion = this.checkVersion(this.appVersion, this.latestVersion);
+    //本站版本与插件下载地址使用同一站点根路径下的静态 JSON
+    const local = await this.fetchVersion(VERSION_FILE);
+    if (local) {
+      this.appVersion = local.appVersion;
+      this.pluginVersion = local.pluginVersion;
+    }
+    //仅部署在非官网域名时查询官网版本；官网与本地开发环境只读本站 JSON
+    if (import.meta.env.PROD && window.location.hostname !== OFFICIAL_HOST) {
+      const official = await this.fetchVersion(`https://${OFFICIAL_HOST}${VERSION_FILE}`);
+      if (official?.appVersion && this.appVersion) {
+        this.latestVersion = official.appVersion;
+        this.showNewVersion = this.isNewerVersion(this.appVersion, official.appVersion);
+      }
+    }
   },
   methods: {
-    checkVersion(version, latestVersion) {
-      if (version === latestVersion) {
-        return false;
-      }
-      let versions = version.split(".");
-      let latestVersions = latestVersion.split(".");
-      for (let i = 0; i < versions.length; i++) {
-        if (i >= latestVersions.length) {
-          return false;
+    //读取失败或内容无效时返回 null，不给出假版本
+    async fetchVersion(url) {
+      try {
+        const res = await fetch(url, { credentials: "omit", cache: "no-store" });
+        if (!res.ok) {
+          return null;
         }
-        let versionNum = parseInt(versions[i]);
-        let latestVersionNum = parseInt(latestVersions[i]);
-        if (versionNum !== latestVersionNum) {
-          return versionNum < latestVersionNum;
+        const data = await res.json();
+        return {
+          appVersion: typeof data?.appVersion === "string" && versionPattern.test(data.appVersion) ? data.appVersion : null,
+          pluginVersion: typeof data?.pluginVersion === "string" && versionPattern.test(data.pluginVersion) ? data.pluginVersion : null,
+        };
+      } catch {
+        return null;
+      }
+    },
+    //数值分段版本比较，仅对已通过校验的版本使用
+    isNewerVersion(version, latestVersion) {
+      const versions = version.split(".").map(BigInt);
+      const latestVersions = latestVersion.split(".").map(BigInt);
+      for (let i = 0; i < Math.max(versions.length, latestVersions.length); i++) {
+        const current = versions[i] ?? 0n;
+        const latest = latestVersions[i] ?? 0n;
+        if (current !== latest) {
+          return current < latest;
         }
       }
-      return true;
+      return false;
     },
   },
 };

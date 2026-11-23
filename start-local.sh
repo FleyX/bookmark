@@ -1,5 +1,6 @@
 #!/bin/bash
 # 本地调试启动脚本：先杀占用端口的进程，再先后启动后端(8088)、前端(4531)
+# 可用 BOOKMARK_PLUGIN_ORIGIN=http://192.168.1.20:4531 指定开发包的站点地址。
 set -e
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -21,6 +22,12 @@ get_lan_ip() {
         ip=$(hostname -I 2>/dev/null | awk '{print $1}')
     fi
     echo "$ip"
+}
+
+# 在临时目录配置开发包，打包成功后再替换前端下载文件。
+package_local_plugin() {
+    bash "$ROOT_DIR/scripts/package-plugin.sh" \
+        "$ROOT_DIR/bookmark_front/public/static/bookmarkBrowserPlugin.zip" "$1"
 }
 
 # 直接杀死占用指定端口的进程
@@ -64,13 +71,18 @@ wait_http() {
     exit 1
 }
 
-mkdir -p "$LOG_DIR"
+mkdir -p "$LOG_DIR/temp"
 
-echo "==> 1/4 检查端口占用"
+echo "==> 1/5 打包本地浏览器插件"
+LAN_IP=$(get_lan_ip)
+PLUGIN_ORIGIN="${BOOKMARK_PLUGIN_ORIGIN:-http://${LAN_IP:-localhost}:${FRONTEND_PORT}}"
+package_local_plugin "$PLUGIN_ORIGIN"
+
+echo "==> 2/5 检查端口占用"
 kill_port $BACKEND_PORT
 kill_port $FRONTEND_PORT
 
-echo "==> 2/4 启动后端（端口 $BACKEND_PORT，日志 $BACKEND_LOG）"
+echo "==> 3/5 启动后端（端口 $BACKEND_PORT，日志 $BACKEND_LOG）"
 cd "$ROOT_DIR/bookMarkService"
 if ! ls web/target/*.jar >/dev/null 2>&1; then
     echo "[后端] 首次运行，先执行 mvn install -DskipTests"
@@ -81,7 +93,7 @@ BACKEND_PID=$!
 echo "[后端] 已启动，pid=$BACKEND_PID"
 wait_http "后端" "$BACKEND_URL" "$BACKEND_LOG" "$BACKEND_PID"
 
-echo "==> 3/4 启动前端（端口 $FRONTEND_PORT，日志 $FRONTEND_LOG）"
+echo "==> 4/5 启动前端（端口 $FRONTEND_PORT，日志 $FRONTEND_LOG）"
 cd "$ROOT_DIR/bookmark_front"
 if [ ! -d node_modules ]; then
     echo "[前端] node_modules 缺失，先执行 pnpm install"
@@ -92,9 +104,8 @@ FRONTEND_PID=$!
 echo "[前端] 已启动，pid=$FRONTEND_PID"
 wait_http "前端" "$FRONTEND_URL" "$FRONTEND_LOG" "$FRONTEND_PID"
 
-echo "==> 4/4 全部启动完成"
+echo "==> 5/5 全部启动完成"
 echo "前端访问地址: $FRONTEND_URL"
-LAN_IP=$(get_lan_ip)
 if [ -n "$LAN_IP" ]; then
     echo "局域网访问地址: http://${LAN_IP}:${FRONTEND_PORT}"
 else
