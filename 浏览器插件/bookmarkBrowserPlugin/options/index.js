@@ -223,35 +223,36 @@ function renderPairCard (pair) {
   if (status === "ready" || status === "running" || status === "retryable" || status === "partial") {
     let syncButton = createPairButton(status === "retryable" || status === "partial" ? "重试同步" : "立即同步",
       "sync", pair.pairId);
-    syncButton.className = "primary";
+    syncButton.className = "ext-btn ext-btn--primary";
     syncButton.disabled = busy;
     actions.appendChild(syncButton);
   }
   if (pair.canResume) {
     let resumeButton = createPairButton("恢复同步", "resume", pair.pairId);
-    resumeButton.className = "primary";
+    resumeButton.className = "ext-btn ext-btn--primary";
     resumeButton.disabled = busy || pair.unpairing;
     actions.appendChild(resumeButton);
   }
   if (pair.replacementPending && pair.canResumeReplacement) {
     let continueButton = createPairButton("继续替换", "resumeReplacement", pair.pairId);
-    continueButton.className = "primary";
+    continueButton.className = "ext-btn ext-btn--primary";
     continueButton.disabled = busy || pair.unpairing;
     actions.appendChild(continueButton);
   }
   if (pair.canReselect) {
     let reselectButton = createPairButton("重新选择目录", "reselect", pair.pairId);
-    reselectButton.className = pair.replacementPending ? "secondary" : "primary";
+    reselectButton.className = pair.replacementPending ? "ext-btn ext-btn--secondary" : "ext-btn ext-btn--primary";
     reselectButton.disabled = busy || pair.unpairing;
     actions.appendChild(reselectButton);
   }
   if (pair.canPause && status !== "unpairing") {
     let pauseButton = createPairButton("暂停同步", "pause", pair.pairId);
+    pauseButton.className = "ext-btn ext-btn--secondary";
     pauseButton.disabled = busy || pair.unpairing;
     actions.appendChild(pauseButton);
   }
   let unpairButton = createPairButton(pair.unpairPending ? "重试解除配对" : "解除配对", "unpair", pair.pairId);
-  unpairButton.className = "danger";
+  unpairButton.className = "ext-btn ext-btn--danger";
   unpairButton.disabled = busy || pair.unpairing;
   actions.appendChild(unpairButton);
 
@@ -417,12 +418,12 @@ function renderPendingCard (pending) {
   let actions = document.createElement("div");
   actions.className = "syncActions";
   let button = createPairButton("重试同步", "retry", pending.pairId);
-  button.className = "primary";
+  button.className = "ext-btn ext-btn--primary";
   button.dataset.paused = String(blocked);
   button.disabled = busy || blocked;
   actions.appendChild(button);
   let unpairButton = createPairButton(pending.unpairPending ? "重试解除配对" : "解除配对", "unpair", pending.pairId);
-  unpairButton.className = "danger";
+  unpairButton.className = "ext-btn ext-btn--danger";
   unpairButton.disabled = busy || pending.unpairing;
   actions.appendChild(unpairButton);
   card.appendChild(actions);
@@ -946,12 +947,17 @@ function showPreview (preview) {
   previewPanel.hidden = false;
   confirmPreviewButton.disabled = busy;
   cancelPreviewButton.disabled = busy;
-  previewPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  previewTitle.focus();
 }
 
 function cancelPreview () {
+  let restoreFocus = previewPanel.contains(document.activeElement);
   currentPreview = null;
   previewPanel.hidden = true;
+  if (restoreFocus) {
+    let focusTarget = !setupForm.hidden && !setupPanel.hidden && !startButton.disabled ? startButton : refreshButton;
+    focusTarget.focus();
+  }
   void cancelReplacementDraftIfNeeded().catch(function () {});
   showStatus("已取消覆盖，两端原有内容保持不变。", "");
 }

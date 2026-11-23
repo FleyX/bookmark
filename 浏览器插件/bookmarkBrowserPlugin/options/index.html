@@ -4,19 +4,20 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>书签同步设置 - 签签世界</title>
+    <link rel="stylesheet" href="../static/css/shared.css" />
     <link rel="stylesheet" href="index.css" />
   </head>
   <body>
     <main class="shell">
       <header class="hero">
-        <div>
-          <p class="eyebrow">签签世界</p>
+        <div class="heroIntro">
+          <p class="eyebrow"><img src="../static/icons/favicon.png" alt="" width="16" height="16" /> 签签世界</p>
           <h1>Chrome 书签同步</h1>
           <p class="lead">在同一 Chrome 配置文件内建立多对互不重叠的目录，并分别同步日常编辑。</p>
         </div>
         <div class="heroActions">
-          <button id="syncAll" class="primary" type="button">立即同步全部</button>
-          <button id="refresh" class="secondary" type="button">刷新状态</button>
+          <button id="syncAll" class="ext-btn ext-btn--primary" type="button">立即同步全部</button>
+          <button id="refresh" class="ext-btn ext-btn--secondary" type="button">刷新状态</button>
         </div>
       </header>
 
@@ -25,27 +26,32 @@
       <section id="loginPanel" class="panel" hidden>
         <h2>登录后设置同步</h2>
         <p>同步配对按账号隔离保存。退出登录后，当前页面不会展示原账号的配对。</p>
-        <button id="login" class="primary" type="button">登录签签世界</button>
+        <button id="login" class="ext-btn ext-btn--primary" type="button">登录签签世界</button>
       </section>
 
       <section id="permissionPanel" class="panel" hidden>
         <h2>授权访问 Chrome 书签</h2>
         <p>仅在建立和首次合并同步目录时读取所选目录。签签世界插件不会上传未选择目录中的内容。</p>
-        <button id="permission" class="primary" type="button">授权书签权限</button>
+        <button id="permission" class="ext-btn ext-btn--primary" type="button">授权书签权限</button>
+      </section>
+
+      <section id="pairsPanel" class="panel" hidden>
+        <div class="panelTitle">
+          <h2>已保存目录对</h2>
+          <span id="pairCount" class="mode">0 对</span>
+        </div>
+        <div id="pairList" class="pairList"></div>
       </section>
 
       <section id="setupPanel" class="panel" hidden>
         <div class="panelTitle">
-          <div>
-            <p class="eyebrow">建立目录对</p>
-            <h2>首次同步</h2>
-          </div>
+          <h2>首次同步</h2>
           <span id="setupMode" class="mode">全部保留</span>
         </div>
         <p class="hint">可继续添加目录对。两端目录名称和位置保持不变；只处理所选目录内部的条目。</p>
         <div id="replacementNotice" class="replacementNotice" role="status" hidden>
           <span id="replacementNoticeText"></span>
-          <button id="cancelReplacementSelection" class="secondary" type="button">取消替换</button>
+          <button id="cancelReplacementSelection" class="ext-btn ext-btn--secondary" type="button">取消替换</button>
         </div>
 
         <form id="setupForm">
@@ -72,17 +78,14 @@
             <span>签签世界目录</span>
             <select id="appDirectory" required></select>
           </label>
-          <button id="start" class="primary" type="submit">开始首次同步</button>
+          <button id="start" class="ext-btn ext-btn--primary" type="submit">开始首次同步</button>
         </form>
 
       </section>
 
-      <section id="previewPanel" class="panel overwritePreview" role="dialog" aria-modal="true" aria-labelledby="previewTitle" hidden>
+      <section id="previewPanel" class="panel overwritePreview" aria-labelledby="previewTitle" hidden>
         <div class="panelTitle">
-          <div>
-            <p class="eyebrow">覆盖前确认</p>
-            <h2 id="previewTitle">首次同步预览</h2>
-          </div>
+          <h2 id="previewTitle" tabindex="-1">首次同步预览</h2>
           <span id="previewDirection" class="mode"></span>
         </div>
         <p id="previewSummary" class="previewSummary"></p>
@@ -94,20 +97,9 @@
         <p id="previewImpact" class="impactNotice" hidden></p>
         <p class="fingerprint">预览指纹：<code id="previewFingerprint"></code></p>
         <div class="previewActions">
-          <button id="cancelPreview" class="secondary" type="button">取消，不修改任何内容</button>
-          <button id="confirmPreview" class="primary" type="button">确认覆盖</button>
+          <button id="cancelPreview" class="ext-btn ext-btn--secondary" type="button">取消，不修改任何内容</button>
+          <button id="confirmPreview" class="ext-btn ext-btn--primary" type="button">确认覆盖</button>
         </div>
-      </section>
-
-      <section id="pairsPanel" class="panel" hidden>
-        <div class="panelTitle">
-          <div>
-            <p class="eyebrow">目录对管理</p>
-            <h2>已保存目录对</h2>
-          </div>
-          <span id="pairCount" class="mode">0 对</span>
-        </div>
-        <div id="pairList" class="pairList"></div>
       </section>
     </main>
 
