@@ -28,15 +28,15 @@ cd bookmark_front && pnpm build
 cd bookmark_front && pnpm lint
 ```
 
-根目录 `build.sh` 是**服务器部署脚本**（docker 内构建 + 插件打 zip），本地开发不要跑它；CI（`.drone.yml`）在 master 推送后到服务器执行它。
+不要运行历史 `build.sh`。本地开发见 [开发指南](docs/development.md)，正式发布见 [发布流程](docs/release-workflow.md)。
 
 ## 部署
 
-`docker-compose.yml` 服务：mysql、redis、front(nginx)、iconserver、backend。敏感配置走根目录 `.env`（**严禁读取、打印或提交其内容**）。后端运行时环境变量在 compose 的 `command` 中逐个 `-D` 传入，新增配置项需同步加在这里。
+`docker-compose.yml` 使用 app（Nginx、网页和 Java）、mysql、redis、iconserver。**严禁读取、打印或提交根目录 `.env` 的内容**，包括 Compose 隐式加载。演练时在项目内独立目录使用 `.env.example` 和隔离数据。新增配置须核对 Compose 的 environment、`deploy/application-prd.properties`、入口脚本、样例和部署文档。
 
 ## 分支与提交
 
-- 分支模型：`dev` 开发 → PR 合入 `master` → drone 自动部署
+- 分支模型：日常 PR 面向 `dev`。仅正式发布时定版，合入 `master` 并创建 `vX.Y.Z` 标签，经 GitHub Actions 发布双仓镜像和 Release。普通推送不发布，官网仅部署已核验的正式版。
 - commit message：中文，前缀类型如 `fix: ` / `deploy: ` / 功能描述，参照 `git log` 现有风格。
 
 ## Agent 工作流约束（必须遵守）
@@ -47,7 +47,7 @@ cd bookmark_front && pnpm lint
 4. **数据库变更必须加 Flyway 迁移**：`web/src/main/resources/db/migration/V{n}__中文描述.sql`，编号顺延，不改已发布的迁移文件。
 5. **跨模块调用必须走 `business/api`**：禁止 business 子模块之间直接依赖实现类。
 6. **不引入新依赖前先确认**：优先使用已有依赖；确需新增时在变更说明中列出理由。
-7. **插件无构建工具**：改完不需要编译，部署时 `build.sh` 会自动重新打 zip。
+7. **插件无构建工具**：改完不需要编译。调用 `scripts/package-plugin.sh` 验证打包，集成镜像启动时按本站地址生成 ZIP。
 8. **临时文件仅在项目内操作**：禁止在项目外目录创建、读取、修改或删除临时文件。默认使用项目根目录下的 `./.scratch/temp/`，也可使用项目内其他目录。调用可配置临时目录的工具时，必须将临时目录设在项目内。工具自动生成且位置不可配置的临时文件除外。
 9. **开发完成后必须启动项目**：完成代码修改并通过相关验证后，在仓库根目录执行 `bash start-local.sh`，确认前后端均已就绪后再交付。
 
@@ -55,4 +55,3 @@ cd bookmark_front && pnpm lint
 
 - ES 检索与独立拼音服务已废弃：compose 中已移除 `es.host`、`pinyin.*` 配置；拼音现用本地库 `houbb pinyin`。代码中残留的 `BookmarkEs`、`EsConstant`、`EsException` 等类暂保留。
 - 后端运行时镜像为 `eclipse-temurin:25-jre`（与代码 Java 25 匹配）。
-- 插件 `background.js` 中 `if (!data.code || !data.receiver == 'background')` 是存量 bug（运算符优先级），如非相关任务不要顺手改。

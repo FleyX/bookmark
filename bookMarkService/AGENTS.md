@@ -80,6 +80,6 @@ PO 写法：`@Data`（按需 `@NoArgsConstructor @AllArgsConstructor @Accessors(
 
 ## 配置
 
-`web/src/main/resources/application.yml`：`server.port=8088`、`context-path=/bookmark/api`。部署期配置经 docker-compose 的 `-D` 参数注入，新增配置项需同步更新 compose。
+`web/src/main/resources/application.yml`：`server.port=8088`、`context-path=/bookmark/api`。集成镜像通过 Compose 环境变量和 `deploy/application-prd.properties` 注入部署配置，后端仅绑定容器回环地址。新增配置项同步核对 Compose、入口脚本、`.env.example` 和部署文档。
 
 `web/src/main/resources/permissions.yml`：公共 URL 与管理员 URL 的唯一定义来源，启动时对缺失、格式非法和冲突配置 fail-fast；管理员拥有相同权限，不再维护角色资源与权限缓存。

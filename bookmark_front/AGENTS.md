@@ -72,4 +72,4 @@ await HttpUtil.post("/common/file", null, formData, true);      // 表单上传 
 
 ## 环境变量
 
-GitHub OAuth 登录的 client id 走 `VITE_GITHUB_CLIENT_ID`，在 `.env.development` / `.env.production` 中配置，代码里用 `import.meta.env.VITE_GITHUB_CLIENT_ID` 读取。
+GitHub OAuth 客户端 ID 优先从本站全局配置的 `map.githubClientId` 读取，仅开发模式回退至 `VITE_GITHUB_CLIENT_ID`。密钥只交给后端。本站版本由 `public/static/version.json` 提供，仅在正式发布时更新。
