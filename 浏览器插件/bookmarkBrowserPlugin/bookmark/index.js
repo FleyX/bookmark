@@ -19,6 +19,7 @@ var cancelButton = document.getElementById("cancel");
 var saveButton = document.getElementById("save");
 
 var loadedToken = null;
+var sessionInvalidated = false;
 var directoriesLoaded = false;
 var saving = false;
 var saved = false;
@@ -32,6 +33,32 @@ loginButton.addEventListener("click", openLoginWindow);
 form.addEventListener("submit", saveBookmark);
 chrome.tabs.onRemoved.addListener(handleLoginTabRemoved);
 chrome.runtime.onMessage.addListener(handleRuntimeMessage);
+chrome.storage.onChanged.addListener(function (changes, area) {
+  // 访客在本窗口发起的首次登录由匹配的登录标签通知继续。
+  if (area === "local" && changes.token && changes.token.oldValue) {
+    invalidateDraft();
+  }
+});
+
+function invalidateDraft () {
+  sessionInvalidated = true;
+  directoriesLoaded = false;
+  loadedToken = null;
+  nameInput.value = "";
+  urlInput.value = "";
+  pathSelect.replaceChildren();
+  pathSelect.disabled = true;
+  saveButton.disabled = true;
+  closeButton.disabled = false;
+  showError("登录状态已变化，本次收藏窗口已失效。请返回网页后重新收藏。");
+}
+
+function reportSessionExpired (sessionId) {
+  invalidateDraft();
+  chrome.runtime.sendMessage({ code: "bookmarkSessionExpired", receiver: "background", data: sessionId }, function () {
+    void chrome.runtime.lastError;
+  });
+}
 
 init();
 
@@ -75,6 +102,7 @@ async function init () {
     return;
   }
 
+  if (sessionInvalidated) return;
   loadingStatus.hidden = true;
   form.hidden = false;
   nameInput.value = typeof draft.name === "string" ? draft.name : "";
@@ -210,7 +238,7 @@ function focusCurrentWindow () {
 }
 
 async function loadDirectories () {
-  if (saving || saved) {
+  if (sessionInvalidated || saving || saved) {
     return;
   }
   directoriesLoaded = false;
@@ -222,9 +250,10 @@ async function loadDirectories () {
   loginPanel.hidden = true;
   setFeedback("正在读取目录...", "");
 
-  let token;
+  let token, sessionId;
   try {
-    token = await getStoredToken();
+    ({ token, sessionId } = await getStoredSession());
+    if (sessionInvalidated) return;
   } catch (err) {
     showDirectoryError("登录状态读取失败，请重试。");
     return;
@@ -244,8 +273,9 @@ async function loadDirectories () {
     showDirectoryError("目录读取失败，请重试。");
     return;
   }
+  if (sessionInvalidated) return;
   if (response.code === -1) {
-    showLogin("登录已失效，请重新登录。");
+    reportSessionExpired(sessionId);
     return;
   }
   if (response.code !== 1 || !response.data || typeof response.data !== "object") {
@@ -281,9 +311,10 @@ async function saveBookmark (event) {
   loginPanel.hidden = true;
   setFeedback("正在保存...", "");
 
-  let token;
+  let token, sessionId;
   try {
-    token = await getStoredToken();
+    ({ token, sessionId } = await getStoredSession());
+    if (sessionInvalidated) return;
   } catch (err) {
     saving = false;
     saveButton.disabled = false;
@@ -293,12 +324,7 @@ async function saveBookmark (event) {
     return;
   }
   if (!token || token !== loadedToken) {
-    saving = false;
-    directoriesLoaded = false;
-    pathSelect.disabled = true;
-    closeButton.disabled = false;
-    cancelButton.disabled = false;
-    showLogin("登录状态已变化，请在登录后重新读取目录。");
+    invalidateDraft();
     return;
   }
 
@@ -325,6 +351,7 @@ async function saveBookmark (event) {
     setFeedback("保存失败，请检查网络后重试。", "error");
     return;
   }
+  if (sessionInvalidated) return;
   if (response.code === 1) {
     saved = true;
     setFeedback("添加成功，窗口即将关闭。", "success");
@@ -332,12 +359,7 @@ async function saveBookmark (event) {
     return;
   }
   if (response.code === -1) {
-    saving = false;
-    directoriesLoaded = false;
-    pathSelect.disabled = true;
-    closeButton.disabled = false;
-    cancelButton.disabled = false;
-    showLogin("登录已失效，请重新登录后重试。");
+    reportSessionExpired(sessionId);
     return;
   }
 
@@ -438,14 +460,14 @@ function removeSessionDraft (key) {
   });
 }
 
-function getStoredToken () {
+function getStoredSession () {
   return new Promise((resolve, reject) => {
-    chrome.storage.local.get(["token"], function (result) {
+    chrome.storage.local.get(["token", "syncSessionUuid"], function (result) {
       if (chrome.runtime.lastError) {
         reject(new Error(chrome.runtime.lastError.message));
         return;
       }
-      resolve(typeof result.token === "string" && result.token ? result.token : null);
+      resolve({ token: result.token, sessionId: result.syncSessionUuid });
     });
   });
 }

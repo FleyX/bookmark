@@ -416,76 +416,27 @@ export const useTreeDataStore = defineStore("treeData", {
       }, delay);
     },
     /**
-     * 移动节点
+     * 使用拖拽时的原始位置计算排序。移动后读取服务端树，失败时保留原树。
      */
-    async moveNode(info) {
-      let data = this.totalTreeData;
+    getMoveRequest(info) {
+      const data = this.totalTreeData;
       const target = findNodeById(data, info.node.dataRef.bookmarkId);
       const current = findNodeById(data, info.dragNode.dataRef.bookmarkId);
-      if (current == null || target == null) {
-        throw new Error("书签节点已被刷新");
+      if (!current || !target || current === target || (!info.dropToGap && target.isLeaf)) {
+        return null;
       }
-      //从原来位置中删除当前节点
-      let currentList = data[current.path];
-      currentList.splice(
-        currentList.findIndex((item) => item.bookmarkId === current.bookmarkId),
-        1,
-      );
-      //请求体
-      const body = {
+      const targetPath = info.dropToGap ? target.path : `${target.path}.${target.bookmarkId}`;
+      const source = `${current.path}.${current.bookmarkId}`;
+      if (targetPath === source || targetPath.startsWith(source + ".")) {
+        return null;
+      }
+      const index = data[target.path].indexOf(target);
+      return {
         bookmarkId: current.bookmarkId,
         sourcePath: current.path,
-        targetPath: "",
-        //-1 表示排在最后
-        sort: -1,
+        targetPath,
+        sort: info.dropToGap ? target.sort + (info.dropPosition > index ? 1 : 0) : -1,
       };
-      if (info.dropToGap) {
-        body.targetPath = target.path;
-        //移动到目标节点的上面或者下面
-        let targetList = data[target.path];
-        //目标节点index
-        let index = targetList.indexOf(target);
-        //移动节点相对于目标节点位置的增量
-        let addIndex = info.dropPosition > index ? 1 : 0;
-        body.sort = target.sort + addIndex;
-        targetList.splice(index + addIndex, 0, current);
-        for (let i = index + 1; i < targetList.length; i++) {
-          targetList[i].sort += 1;
-        }
-      } else {
-        //移动到一个文件夹下面
-        body.targetPath = target.path + "." + target.bookmarkId;
-        let targetList = data[body.targetPath];
-        if (!targetList) {
-          targetList = [];
-          data[body.targetPath] = targetList;
-        }
-        body.sort = targetList.length > 0 ? targetList[targetList.length - 1].sort + 1 : 1;
-        targetList.push(current);
-      }
-      //更新节点的path和对应子节点path
-      current.path = body.targetPath;
-      current.sort = body.sort;
-      //如果为文件夹还要更新所有子书签的path
-      if (body.sourcePath !== body.targetPath) {
-        let keys = Object.keys(data);
-        //旧路径
-        let oldPath = body.sourcePath + "." + current.bookmarkId;
-        //新路径
-        let newPath = body.targetPath + "." + current.bookmarkId;
-        keys.forEach((item) => {
-          if (!item.startsWith(oldPath)) {
-            return;
-          }
-          let newPathStr = item.replace(oldPath, newPath);
-          let list = data[item];
-          delete data[item];
-          data[newPathStr] = list;
-          list.forEach((item1) => (item1.path = newPathStr));
-        });
-      }
-      this.markLocalChange();
-      return body;
     },
     /**
      * 新增书签、文件夹

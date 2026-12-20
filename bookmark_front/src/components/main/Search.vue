@@ -1,11 +1,14 @@
 <template>
   <div class="search">
-    <div :class="{ listShow: focused && list.length > 0 }" class="newSearch">
+    <div :class="{ listShow: showResults }" class="newSearch">
       <input ref="searchInput" class="input" type="text" v-model="value" @keydown="keyPress" @focus="inputFocus" @blur="inputBlur" />
       <div class="action">
         <a-dropdown :trigger="['click']">
           <a-tooltip title="点击切换网页搜索">
-            <my-icon class="icon" style="margin-right: 0.5em" :type="checkedSearchEngine.icon" @click="searchIconClick" />
+            <button type="button" class="engine" :title="checkedSearchEngine.name" @click="searchIconClick">
+              <my-icon :type="checkedSearchEngine.icon" />
+              <span>{{ checkedSearchEngine.name }}</span>
+            </button>
           </a-tooltip>
           <template #overlay>
             <a-menu @click="searchEngineChange">
@@ -16,7 +19,8 @@
         <SearchOutlined class="icon" @click="submit(true)" />
       </div>
     </div>
-    <div v-if="focused && list.length > 0" class="searchContent">
+    <div v-if="showResults" class="searchContent">
+      <div v-if="!list.length" class="noMatches" role="status">未找到匹配的书签</div>
       <div
         class="listItem"
         :class="{ itemActive: index == selectIndex }"
@@ -24,12 +28,12 @@
         :key="item.bookmarkId"
         @mousedown="itemClick(index)"
         :id="'bookmark:' + item.bookmarkId">
-        <div class="name" target="_blank" :title="item.url.substr(0, 50)">
+        <div class="name" target="_blank" :title="item.url">
           {{ item.name }}
         </div>
         <div class="icons">
           <a-tooltip title="定位到书签树中" v-if="showLocation">
-            <my-icon style="color: white; font-size: 1.3em" type="icon-et-location" @mousedown="location($event, item)" />
+            <AimOutlined style="color: white; font-size: 1.3em" @mousedown="location($event, item)" />
           </a-tooltip>
           <a-tooltip title="复制链接">
             <CopyOutlined
@@ -51,7 +55,7 @@
 
 <script>
 import { mapState } from "pinia";
-import { CopyOutlined, PushpinOutlined, SearchOutlined } from "@ant-design/icons-vue";
+import { AimOutlined, CopyOutlined, PushpinOutlined, SearchOutlined } from "@ant-design/icons-vue";
 import HttpUtil from "@/util/HttpUtil";
 import { useGlobalConfigStore } from "@/store/globalConfig";
 import { useTreeDataStore } from "@/store/treeData";
@@ -62,7 +66,7 @@ const searchCache = createBookmarkSearchCache();
 
 export default {
   name: "MainSearch",
-  components: { CopyOutlined, PushpinOutlined, SearchOutlined },
+  components: { AimOutlined, CopyOutlined, PushpinOutlined, SearchOutlined },
   props: {
     showLocation: Boolean, //是否显示定位等按钮
   },
@@ -75,12 +79,16 @@ export default {
       selectIndex: null,
       searchEngineList: [],
       checkedSearchEngine: DEFAULT_SEARCH_ENGINE,
+      changingEngine: false,
     };
   },
   mounted() {
     this.loadSearchEngine().catch(() => {});
   },
   computed: {
+    showResults() {
+      return this.focused && this.userInfo != null && this.value.trim().length > 0;
+    },
     ...mapState(useTreeDataStore, ["totalTreeData", "homePinBookmarkIdMap", "localChangeSequence"]),
     ...mapState(useGlobalConfigStore, ["userInfo"]),
   },
@@ -126,10 +134,11 @@ export default {
       if (this.userInfo == null) {
         this.searchEngineList = [];
         this.$message.warning("未登录，请登录后操作");
+      } else if (!this.searchEngineList.length) {
+        this.loadSearchEngine().catch(() => {});
       }
     },
     search(content) {
-      console.log(content);
       let val = content.toLocaleLowerCase().trim();
       if (val === "" || this.userInfo == null) {
         this.list = [];
@@ -148,7 +157,25 @@ export default {
       let url;
       if (forceSearch || this.selectIndex == null) {
         //说明使用网页搜索
-        url = this.checkedSearchEngine.url.replace("%s", encodeURIComponent(this.value));
+        if (!this.userInfo && useGlobalConfigStore().token) {
+          this.$message.info("尚未加载个人设置，请稍后重试或刷新页面");
+          return;
+        }
+        if (this.changingEngine) {
+          this.$message.info("正在切换搜索引擎，请稍候");
+          return;
+        }
+        if (this.userInfo && !this.searchEngineList.length) {
+          this.loadSearchEngine().catch(() => {});
+          this.$message.info("正在加载搜索引擎，请稍后重试");
+          return;
+        }
+        const template = this.checkedSearchEngine.url;
+        if (!/^https?:\/\//i.test(template) || !template.includes("%s")) {
+          this.$message.error("请在个人中心检查搜索引擎地址");
+          return;
+        }
+        url = template.replaceAll("%s", encodeURIComponent(this.value));
       } else {
         //说明跳转到书签
         let bookmark = this.list[this.selectIndex];
@@ -174,24 +201,34 @@ export default {
      * 键盘事件处理
      */
     keyPress(e) {
+      if (e.isComposing) return;
       if (e.key === "Enter") {
         this.submit();
-        return this.stopDefault();
+        return this.stopDefault(e);
       } else if (this.list.length > 0) {
         if (e.key === "ArrowUp") {
           this.selectIndex = this.selectIndex == null ? this.list.length - 1 : this.selectIndex == 0 ? null : this.selectIndex - 1;
-          return this.stopDefault();
+          return this.stopDefault(e);
         } else if (e.key === "ArrowDown" || e.key === "Tab") {
           this.selectIndex = this.selectIndex == null ? 0 : this.selectIndex == this.list.length - 1 ? null : this.selectIndex + 1;
-          return this.stopDefault();
+          return this.stopDefault(e);
         }
       }
     },
     //修改默认搜索引擎
     async searchEngineChange(item) {
-      let target = this.searchEngineList.find((one) => one.id === item.key);
-      await HttpUtil.post("/searchEngine/setChecked", null, { id: item.key });
-      this.checkedSearchEngine = target;
+      const target = this.searchEngineList.find((one) => one.id === item.key);
+      if (!target || this.changingEngine) return;
+      this.changingEngine = true;
+      try {
+        await HttpUtil.post("/searchEngine/setChecked", null, { id: item.key });
+        this.checkedSearchEngine = target;
+      } catch {
+        // 其他标签页可能已删除该引擎。
+        await this.loadSearchEngine().catch(() => {});
+      } finally {
+        this.changingEngine = false;
+      }
     },
     //固定书签到首页
     async pinBookmark(event, { bookmarkId }) {
@@ -217,14 +254,8 @@ export default {
      * 阻止默认事件
      */
     stopDefault(e) {
-      //阻止默认浏览器动作(W3C)
-      if (e && e.preventDefault) {
-        e.preventDefault();
-        e.stopPropagation();
-      } else {
-        window.event.returnValue = false;
-      }
-      console.log("阻止成功");
+      e.preventDefault();
+      e.stopPropagation();
       return false;
     },
   },
@@ -254,6 +285,7 @@ export default {
     color: @textColor;
 
     .input {
+      min-width: 0;
       flex: 1;
       border: 0;
       background-color: @inputBgColor;
@@ -267,6 +299,26 @@ export default {
       padding-right: 0.19rem;
       display: flex;
       align-items: center;
+
+      .engine {
+        display: flex;
+        align-items: center;
+        gap: 0.04rem;
+        background: none;
+        border: 0;
+        padding: 0;
+        margin-right: 0.1rem;
+        color: inherit;
+        cursor: pointer;
+        font-size: 0.14rem;
+
+        span:last-child {
+          max-width: 5em;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+      }
 
       .icon {
         color: @textColor;
@@ -286,6 +338,12 @@ export default {
     border-bottom-right-radius: 0.18rem;
     overflow: hidden;
 
+    .noMatches {
+      padding: 0.1rem 0.19rem;
+      font-size: 0.14rem;
+      color: @textColor;
+    }
+
     .listItem {
       font-size: 0.16rem;
       display: flex;
@@ -299,13 +357,14 @@ export default {
 
       .name {
         padding-right: 1em;
-        max-width: calc(100% - 2em);
+        min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
 
       .icons {
+        flex-shrink: 0;
         display: none;
         align-items: center;
       }
@@ -317,6 +376,12 @@ export default {
 
     .itemActive {
       background-color: @listActiveBgColor;
+    }
+
+    @media (hover: none), (max-width: 500px) {
+      .listItem .icons {
+        display: flex;
+      }
     }
 
     .listItem:hover .icons {

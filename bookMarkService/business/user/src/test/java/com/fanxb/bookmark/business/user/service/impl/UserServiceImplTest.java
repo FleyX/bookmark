@@ -6,7 +6,14 @@ import com.fanxb.bookmark.business.user.service.SearchEngineService;
 import com.fanxb.bookmark.business.user.vo.LoginBody;
 import com.fanxb.bookmark.business.user.vo.RegisterBody;
 import com.fanxb.bookmark.common.constant.RedisConstant;
+import com.fanxb.bookmark.common.constant.CommonConstant;
+import com.fanxb.bookmark.common.entity.UserContext;
+import com.fanxb.bookmark.common.util.UserContextHolder;
+import org.springframework.data.redis.core.script.RedisScript;
+import java.util.List;
+import java.util.Date;
 import com.fanxb.bookmark.common.entity.po.User;
+import com.fanxb.bookmark.common.service.UserStateService;
 import com.fanxb.bookmark.common.exception.FormDataException;
 import com.fanxb.bookmark.common.util.HashUtil;
 import com.fanxb.bookmark.common.util.JwtUtil;
@@ -30,6 +37,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -57,13 +65,16 @@ class UserServiceImplTest {
     private BookmarkApi bookmarkApi;
 
     @Mock
+    private UserStateService userStateService;
+
+    @Mock
     private SearchEngineService searchEngineService;
 
     private UserServiceImpl userService;
 
     @BeforeEach
     void setUp() {
-        userService = new UserServiceImpl(userDao, redisTemplate, bookmarkApi);
+        userService = new UserServiceImpl(userDao, redisTemplate, bookmarkApi, userStateService);
         ReflectionTestUtils.setField(userService, "searchEngineService", searchEngineService);
     }
 
@@ -117,6 +128,60 @@ class UserServiceImplTest {
 
         assertTrue(res.getIsAdmin());
         assertFalse(res.getNoPassword());
+    }
+
+    @Test
+    void testDuplicateNameIgnoringCaseRejectsRegistration() {
+        User existing = new User();
+        existing.setUsername("USER1");
+        when(userDao.selectByUsernameOrEmail("user1", "user1@test.com")).thenReturn(existing);
+        assertThrows(FormDataException.class, () -> userService.register(buildBody()));
+        verify(userDao, never()).addOne(any());
+    }
+
+    @Test
+    void testResetConsumesCodeOnceAndInvalidatesOldSessions() {
+        RegisterBody body = buildBody();
+        body.setAuthCode("654321");
+        User user = new User();
+        user.setUserId(7);
+        user.setUsername(body.getUsername());
+        user.setEmail(body.getEmail());
+        when(userDao.selectByUsernameOrEmail(null, body.getEmail())).thenReturn(user);
+        when(redisTemplate.execute(any(RedisScript.class), eq(List.of(CommonConstant.authCodeKey(body.getEmail()))),
+                eq(body.getAuthCode()))).thenReturn(1L, 0L);
+
+        userService.resetPassword(body);
+        assertThrows(FormDataException.class, () -> userService.resetPassword(body));
+        verify(userDao).resetPassword(HashUtil.getPassword(body.getPassword()), body.getEmail());
+        verify(userStateService).markPasswordReset(7);
+        verify(redisTemplate).delete(List.of(RedisConstant.getUserFailCountKey(body.getUsername()), RedisConstant.getUserFailCountKey(body.getEmail())));
+    }
+
+    @Test
+    void testInvalidResetNeverUpdatesPassword() {
+        RegisterBody body = buildBody();
+        body.setPassword("");
+        assertThrows(FormDataException.class, () -> userService.resetPassword(body));
+        verify(userDao, never()).resetPassword(any(), any());
+        verify(userStateService, never()).markPasswordReset(anyInt());
+    }
+
+    @Test
+    void testLogoutRevokesOnlyWebSession() {
+        UserContext context = new UserContext();
+        context.setUserId(9);
+        context.setSessionId("web");
+        context.setJwtExpiresAt(new Date(System.currentTimeMillis() + 60000));
+        UserContextHolder.set(context);
+        try (MockedStatic<JwtUtil> jwtUtil = mockStatic(JwtUtil.class)) {
+            jwtUtil.when(() -> JwtUtil.encode(anyMap(), anyString(), anyLong())).thenReturn("plugin");
+            assertEquals("plugin", userService.pluginSession());
+            userService.logout();
+            verify(userStateService).revokeSession("web", context.getJwtExpiresAt());
+        } finally {
+            UserContextHolder.remove();
+        }
     }
 
     private void mockUserInsert() {

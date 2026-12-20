@@ -9,6 +9,27 @@ let loginPromise = null;
 let loginPromiseSessionId = null;
 let tokenStorageQueue = Promise.resolve();
 
+// 同一站点多个标签页的“比较后删除”与写入串行执行，避免旧会话误删新登录。
+function queueTokenWrite(task) {
+  tokenStorageQueue = tokenStorageQueue.catch(() => {}).then(() => (navigator.locks ? navigator.locks.request("bookmark:token", task) : task()));
+  return tokenStorageQueue;
+}
+
+export async function readToken() {
+  await tokenStorageQueue.catch(() => {});
+  return localforage.getItem(TOKEN);
+}
+
+export const SESSION_CHANGE = "bookmark:sessionChange";
+
+function notifySessionChange() {
+  try {
+    window.localStorage.setItem(SESSION_CHANGE, String(Math.random()));
+  } catch {
+    // 禁用本地存储时仍可在页面重新可见时核对令牌。
+  }
+}
+
 export const useGlobalConfigStore = defineStore("globalConfig", {
   state: () => ({
     /**
@@ -46,7 +67,7 @@ export const useGlobalConfigStore = defineStore("globalConfig", {
       const startSessionId = this.sessionId;
       let token;
       try {
-        token = await localforage.getItem(TOKEN);
+        token = await readToken();
       } catch {
         //令牌读取失败也允许页面继续渲染，受保护路由会按未登录处理。
       }
@@ -117,41 +138,37 @@ export const useGlobalConfigStore = defineStore("globalConfig", {
     },
     storeToken(token) {
       const sessionId = this.sessionId;
-      tokenStorageQueue = tokenStorageQueue
-        .catch(() => {})
-        .then(async () => {
-          if (!this.isSessionActive(sessionId)) {
-            return false;
+      return queueTokenWrite(async () => {
+        if (!this.isSessionActive(sessionId)) {
+          return false;
+        }
+        await localforage.setItem(TOKEN, token);
+        if (!this.isSessionActive(sessionId)) {
+          const storedToken = await localforage.getItem(TOKEN);
+          if (storedToken === token) {
+            await localforage.removeItem(TOKEN);
           }
-          await localforage.setItem(TOKEN, token);
-          if (!this.isSessionActive(sessionId)) {
-            const storedToken = await localforage.getItem(TOKEN);
-            if (storedToken === token) {
-              await localforage.removeItem(TOKEN);
-            }
-            return false;
-          }
-          this.token = token;
-          window.jwtToken = token;
-          return true;
-        });
-      return tokenStorageQueue;
+          return false;
+        }
+        this.token = token;
+        window.jwtToken = token;
+        notifySessionChange();
+        return true;
+      });
     },
     removeToken(sessionId, expectedToken) {
-      tokenStorageQueue = tokenStorageQueue
-        .catch(() => {})
-        .then(async () => {
-          if (!this.isSessionActive(sessionId)) {
-            return false;
-          }
-          const storedToken = await localforage.getItem(TOKEN);
-          if (!this.isSessionActive(sessionId) || storedToken !== expectedToken) {
-            return false;
-          }
-          await localforage.removeItem(TOKEN);
-          return this.isSessionActive(sessionId);
-        });
-      return tokenStorageQueue;
+      return queueTokenWrite(async () => {
+        if (!this.isSessionActive(sessionId)) {
+          return false;
+        }
+        const storedToken = await localforage.getItem(TOKEN);
+        if (!this.isSessionActive(sessionId) || storedToken !== expectedToken) {
+          return false;
+        }
+        await localforage.removeItem(TOKEN);
+        notifySessionChange();
+        return this.isSessionActive(sessionId);
+      });
     },
   },
 });

@@ -1,7 +1,7 @@
 <template>
   <div class="pinBookmark">
     <div class="oneLine">
-      <pin-bookmark-item v-for="(item, index) in lineOne" :key="index" :pinObj="item" />
+      <pin-bookmark-item v-for="item in lineOne" :key="item?.bookmarkId ?? 'add'" :pinObj="item" />
     </div>
   </div>
 </template>

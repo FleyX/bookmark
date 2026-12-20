@@ -34,7 +34,7 @@
 
         <a-form-item>
           <div class="btns">
-            <a-button type="primary" block @click="submit">注册</a-button>
+            <a-button type="primary" block :loading="loading" @click="submit">注册</a-button>
           </div>
         </a-form-item>
       </a-form>
@@ -66,6 +66,7 @@ export default {
       }
     };
     return {
+      loading: false,
       form: {
         username: "",
         email: "",
@@ -75,9 +76,11 @@ export default {
       rules: {
         username: [
           { required: true, message: "请输入用户名", trigger: "blur" },
-          { min: 1, max: 50, message: "最短1，最长50", trigger: "blur" },
+          { pattern: /^\w{1,20}$/, message: "用户名为1-20位数字、字母或下划线", trigger: "blur" },
         ],
         email: [
+          { required: true, message: "请输入邮箱", trigger: "blur" },
+          { max: 40, message: "邮箱最长40位", trigger: "change" },
           {
             pattern:
               /^(([^<>()[\]\\.,;:\s@"]+(\.[^<>()[\]\\.,;:\s@"]+)*)|(".+"))@((\[[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\])|(([a-zA-Z\-0-9]+\.)+[a-zA-Z]{2,}))$/,
@@ -95,14 +98,18 @@ export default {
   },
   methods: {
     async submit() {
+      if (this.loading) return;
+      this.loading = true;
       try {
         await this.$refs.registerForm.validate();
+        const token = await httpUtil.put("/user", null, this.form);
+        await replaceSession(token);
+        await this.$router.replace("/");
       } catch {
-        return;
+        // 校验和请求错误由表单及 HttpUtil 展示。
+      } finally {
+        this.loading = false;
       }
-      let res = await httpUtil.put("/user", null, this.form);
-      await replaceSession(res);
-      this.$router.replace("/");
     },
   },
 };

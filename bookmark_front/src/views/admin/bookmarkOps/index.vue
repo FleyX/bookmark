@@ -9,7 +9,7 @@
         <div class="operationHeader">
           <div class="operationTitle">
             <h2>全量图标更新</h2>
-            <p>提交所有用户的书签图标刷新任务，接口接受后将在后台异步执行。</p>
+            <p>后台将为所有用户补全缺失的书签图标，已有图标保持不变。</p>
           </div>
           <a-tag :color="iconStatusMeta.color">{{ iconStatusMeta.text }}</a-tag>
         </div>

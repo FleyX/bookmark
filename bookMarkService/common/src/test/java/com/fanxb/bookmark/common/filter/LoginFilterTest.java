@@ -251,6 +251,27 @@ class LoginFilterTest {
         assertTrue(responseWriter.toString().isEmpty());
     }
 
+    @Test
+    void testRevokedSessionCannotReadProtectedDataOrPrivatePins() throws Exception {
+        String token = jwt(1);
+        String session = JwtUtil.decode(token, SECRET).get("jti").asString();
+        when(userStateService.isSessionRevoked(session)).thenReturn(true);
+        when(commonUserDao.selectAdminStatusByUserId(1)).thenReturn(0);
+        when(permissionRegistry.getPublicPatterns()).thenReturn(List.of("GET:/home/pin"));
+        mockRequest("GET", "/bookmark/currentUser/snapshot", token);
+        loginFilter.doFilter(request, response, filterChain);
+        verifyNoInteractions(filterChain);
+        assertTrue(responseWriter.toString().contains("-1"));
+
+        mockRequest("GET", "/home/pin", token);
+        doAnswer(invocation -> {
+            assertNull(UserContextHolder.get());
+            return null;
+        }).when(filterChain).doFilter(request, response);
+        loginFilter.doFilter(request, response, filterChain);
+        verify(filterChain).doFilter(request, response);
+    }
+
     private void mockRequest(String method, String uri, String jwt) {
         when(request.getMethod()).thenReturn(method);
         when(request.getContextPath()).thenReturn(URL_PREFIX);

@@ -19,6 +19,10 @@ public interface UserStateService {
      */
     boolean checkUserState(int userId, Date jwtIssuedAt);
 
+    boolean isSessionRevoked(String sessionId);
+
+    void revokeSession(String sessionId, Date expiresAt);
+
     /**
      * Description: 禁用用户
      *
@@ -36,7 +40,7 @@ public interface UserStateService {
     void enable(int userId);
 
     /**
-     * Description: 记录密码被管理员重置
+     * Description: 记录密码被重置
      *
      * @param userId 用户id
      * @author fanxb

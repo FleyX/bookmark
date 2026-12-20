@@ -89,10 +89,22 @@ class UserStateServiceImplTest {
     void testNewJwtSameSecondAfterPasswordResetPass() {
         when(redisTemplate.hasKey(DISABLED_KEY)).thenReturn(false);
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        //重置发生于2500ms，新token签发于同秒2999ms，iat秒级截断为2000，不得误判失效
+        // 同秒内重置前的令牌失效，重置后签发的令牌仍然可用
         when(valueOperations.get(PWD_RESET_KEY)).thenReturn("2500");
 
-        assertTrue(userStateService.checkUserState(USER_ID, new Date(2000)));
+        assertFalse(userStateService.checkUserState(USER_ID, new Date(2499)));
+        assertTrue(userStateService.checkUserState(USER_ID, new Date(2999)));
+    }
+
+    @Test
+    void testRevocationIsSessionScopedAndExpires() {
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(redisTemplate.hasKey("REVOKED_SESSION:first")).thenReturn(true);
+        userStateService.revokeSession("first", new Date(System.currentTimeMillis() + 60000));
+        verify(valueOperations).set(eq("REVOKED_SESSION:first"), eq("1"),
+                org.mockito.ArgumentMatchers.longThat(ttl -> ttl > 0 && ttl <= 60000), eq(java.util.concurrent.TimeUnit.MILLISECONDS));
+        assertTrue(userStateService.isSessionRevoked("first"));
+        assertFalse(userStateService.isSessionRevoked("second"));
     }
 
     @Test

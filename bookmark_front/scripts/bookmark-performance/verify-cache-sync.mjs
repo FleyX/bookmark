@@ -72,7 +72,13 @@ const httpState = {
 globalThis.__ticket07Stores = globalStores;
 globalThis.__ticket07Http = httpState;
 globalThis.__ticket07Storage = storage;
-globalThis.window = { jwtToken: null, BroadcastChannel: FakeBroadcastChannel };
+let reloads = 0;
+globalThis.window = Object.assign(new EventTarget(), {
+  jwtToken: null,
+  BroadcastChannel: FakeBroadcastChannel,
+  location: { reload: () => reloads++ },
+});
+globalThis.document = Object.assign(new EventTarget(), { body: { hidden: false } });
 Object.defineProperty(globalThis, "navigator", { value: { userAgent: "" }, configurable: true });
 
 const mockSources = {
@@ -100,7 +106,10 @@ const mockSources = {
       delete: async () => { throw new Error("unexpected DELETE"); },
     };
   `,
-  "ticket07:antd": `export const Modal = { confirm: () => ({ destroy() {} }) };`,
+  "ticket07:antd": `
+    export const Modal = { confirm: () => ({ destroy() {} }) };
+    export const message = { warning() { throw new Error("unexpected warning"); } };
+  `,
   "ticket07:user": `export function checkJwtValid(token) { return Boolean(token); }`,
 };
 
@@ -123,7 +132,7 @@ registerHooks({
 });
 
 const { pinia, waitForNoLogin } = await import("../../src/store/index.js");
-const { useGlobalConfigStore } = await import("../../src/store/globalConfig.js");
+const { useGlobalConfigStore, SESSION_CHANGE } = await import("../../src/store/globalConfig.js");
 const { useTreeDataStore } = await import("../../src/store/treeData.js");
 const { saveSnapshot } = await import("../../src/store/bookmarkSnapshot.js");
 const { BOOKMARK_SNAPSHOT_MESSAGE } = await import("../../src/store/bookmarkSnapshotSync.js");
@@ -271,6 +280,15 @@ try {
   const readsBeforeFallbackPoll = storage.reads;
   await new Promise((resolve) => setTimeout(resolve, 2200));
   assert.ok(storage.reads > readsBeforeFallbackPoll, "browsers without BroadcastChannel must retain the 2-second full-snapshot compatibility check");
+
+  storage.failWrites = false;
+  await storage.setItem("token", "other-tab-token");
+  window.dispatchEvent(Object.assign(new Event("storage"), { key: SESSION_CHANGE }));
+  await waitFor(() => reloads === 1, "a session change in another tab must reload this tab");
+  assert.equal(document.body.hidden, true, "the previous account must be hidden before reload");
+  assert.equal(window.jwtToken, null);
+  assert.equal(treeData.owner, null);
+  assert.deepEqual(treeData.totalTreeData, {});
 
   console.log(
     "ticket07 cache sync checks passed: no idle polling with BroadcastChannel, fallback polling, metadata-only adoption, stale/foreign/session guards, pending changes, success-only publish",

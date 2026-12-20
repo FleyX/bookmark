@@ -71,7 +71,9 @@ async function request(url, method, params, body, isForm, redirect) {
     }
     if (globalConfig.isSessionActive(clearedSessionId)) {
       message.error("您尚未登陆，请先登陆");
-      await router.replace(`/public/login?redirect=${encodeURIComponent(router.currentRoute.value.fullPath)}`);
+      const route = router.currentRoute.value;
+      const redirect = route.path === "/noHead/addBookmark" ? route.path : route.fullPath;
+      await router.replace({ path: "/public/login", query: { redirect } });
     }
     throw new Error(msg);
   } else if (code === 0) {

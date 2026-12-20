@@ -1,5 +1,7 @@
 import { createPinia } from "pinia";
-import { useGlobalConfigStore } from "./globalConfig";
+import { useGlobalConfigStore, readToken, SESSION_CHANGE } from "./globalConfig";
+import HttpUtil from "@/util/HttpUtil";
+import { message } from "ant-design-vue";
 import { useTreeDataStore } from "./treeData";
 import { checkJwtValid } from "@/util/UserUtil";
 
@@ -57,12 +59,69 @@ export async function loginInit() {
   }
 }
 
+// 旧版插件的右键收藏在 iframe 独立使用插件令牌，不覆盖网页会话。
+export function usePluginSession(token) {
+  const globalConfig = useGlobalConfigStore(pinia);
+  globalConfig.invalidateSession();
+  useTreeDataStore(pinia).resetSession();
+  globalConfig.token = token;
+  window.jwtToken = token;
+}
+
+async function syncSession() {
+  await waitForNoLogin();
+  if (window.self !== window.top && window.location.pathname === "/noHead/addBookmark") {
+    return;
+  }
+  const globalConfig = useGlobalConfigStore(pinia);
+  const sessionId = globalConfig.sessionId;
+  const storedToken = await readToken().catch(() => globalConfig.token);
+  if (!globalConfig.isSessionActive(sessionId) || storedToken === globalConfig.token) {
+    return;
+  }
+  globalConfig.invalidateSession();
+  useTreeDataStore(pinia).resetSession();
+  // 旧页面可能还保留组件私有数据和弹窗。从已写入的共享会话重新进入原路由。
+  document.body.hidden = true;
+  window.location.reload();
+}
+
+window.addEventListener("storage", (event) => {
+  if (event.key === SESSION_CHANGE) syncSession();
+});
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) syncSession();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) syncSession();
+});
+
+async function revokeCurrentSession() {
+  const globalConfig = useGlobalConfigStore(pinia);
+  if (checkJwtValid(globalConfig.token)) {
+    try {
+      await HttpUtil.post("/user/logout", null, null, false, false);
+    } catch {
+      message.warning("未能通知服务器退出，已在本机清除会话");
+    }
+  }
+}
+
+export async function logout() {
+  const sessionId = useGlobalConfigStore(pinia).sessionId;
+  await revokeCurrentSession();
+  return logoutClear(sessionId);
+}
+
 /**
- * 登录或插件 token 替换：先同步失效旧会话和旧树，再持久化新 token。
+ * 登录成功后只撤销当前网页会话，其他设备不受影响。
  */
 export async function replaceSession(token) {
   const globalConfig = useGlobalConfigStore(pinia);
   const treeData = useTreeDataStore(pinia);
+  const sessionId = globalConfig.sessionId;
+  await revokeCurrentSession();
+  if (!globalConfig.isSessionActive(sessionId)) return;
   globalConfig.invalidateSession();
   treeData.resetSession();
   await globalConfig.storeToken(token);

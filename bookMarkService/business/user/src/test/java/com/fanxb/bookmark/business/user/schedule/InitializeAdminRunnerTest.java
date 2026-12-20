@@ -7,6 +7,7 @@ import com.fanxb.bookmark.business.user.service.UserService;
 import com.fanxb.bookmark.business.user.service.impl.UserServiceImpl;
 import com.fanxb.bookmark.common.constant.CommonConstant;
 import com.fanxb.bookmark.common.entity.po.User;
+import com.fanxb.bookmark.common.service.UserStateService;
 import com.fanxb.bookmark.common.exception.CustomException;
 import com.fanxb.bookmark.common.util.HashUtil;
 import org.junit.jupiter.api.AfterEach;
@@ -57,6 +58,9 @@ class InitializeAdminRunnerTest {
     private BookmarkApi bookmarkApi;
 
     @Mock
+    private UserStateService userStateService;
+
+    @Mock
     private SearchEngineService searchEngineService;
 
     private InitializeAdminRunner runner;
@@ -66,7 +70,7 @@ class InitializeAdminRunnerTest {
     @BeforeEach
     void setUp() {
         originalIsDev = CommonConstant.isDev;
-        UserServiceImpl userService = new UserServiceImpl(userDao, redisTemplate, bookmarkApi);
+        UserServiceImpl userService = new UserServiceImpl(userDao, redisTemplate, bookmarkApi, userStateService);
         ReflectionTestUtils.setField(userService, "searchEngineService", searchEngineService);
         runner = new InitializeAdminRunner(userService);
     }

@@ -2,6 +2,7 @@ package com.fanxb.bookmark.business.user.vo;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import lombok.Data;
 
 /**
@@ -16,5 +17,6 @@ public class UserResetPasswordBody {
     private Integer userId;
 
     @NotBlank(message = "密码不能为空")
+    @Pattern(regexp = "^\\w{6,18}$", message = "密码为6-18位数字、字母或下划线")
     private String password;
 }

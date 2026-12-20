@@ -4,6 +4,7 @@ var ADD_BOOKMARK_MENU_ID = "addBookmark";
 var BOOKMARK_DRAFT_PREFIX = "bookmarkDraft:";
 var SYNC_PROFILE_KEY = "syncProfileUuid";
 var SYNC_SESSION_KEY = "syncSessionUuid";
+var SESSION_EXPIRY_ALARM = "bookmarkSessionExpiry";
 var SYNC_PAIR_PREFIX = "syncPair:";
 var SYNC_PENDING_PREFIX = "syncPending:";
 var UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -127,6 +128,9 @@ chrome.runtime.onMessage.addListener(function (data, sender, sendResponse) {
     trusted = isTrustedLoginContentSender(sender);
   } else if (data.code == 'getToken' || data.code == "clearToken") {
     trusted = isTrustedPopupSender(sender);
+  } else if (data.code === "bookmarkSessionExpired") {
+    trusted = sender.id === chrome.runtime.id && sender.frameId === 0 && typeof sender.url === "string"
+      && sender.url.startsWith(chrome.runtime.getURL("bookmark/index.html") + "#draft=");
   } else if (data.code == "getSidePanelBookmarks") {
     trusted = isTrustedSidePanelSender(sender);
   } else if (syncMessage) {
@@ -170,19 +174,40 @@ async function handleSessionMessage (code, data, sender) {
     let token = await getVal("token");
     return { ok: true, authenticated: Boolean(token) };
   } else if (code == "clearToken") {
-    return runSerializedTokenMutation(async function () {
-      await clearVal("token");
-      await setVal(SYNC_SESSION_KEY, crypto.randomUUID());
-      await clearSyncAlarm();
-      return { ok: true, authenticated: false };
+    let token = await runSerializedTokenMutation(async function () {
+      let current = await getVal("token");
+      await clearSession();
+      return current;
     });
+    let revoked = true;
+    if (token) {
+      try {
+        let result = await requestJson(bookmarkHost + "/bookmark/api/user/logout", {
+          method: "POST", headers: { "jwt-token": token }
+        });
+        revoked = result.code === 1 || result.code === -1;
+      } catch (err) {
+        revoked = false;
+      }
+    }
+    return { ok: true, authenticated: false, revoked };
+  } else if (code === "bookmarkSessionExpired") {
+    let session = await getSessionAccount();
+    if (session && session.sessionId === data) {
+      await clearTokenIfCurrent(session);
+    }
+    return { ok: true };
   } else if (code == "getSidePanelBookmarks") {
-    let token = await getVal("token");
-    if (!token) {
+    let session = await getSessionAccount();
+    if (!session) {
       return { ok: true, authenticated: false };
     }
-    let snapshot = await getCurrentSnapshot(token);
-    if (!snapshot || token !== await getVal("token")) {
+    let snapshot = await getCurrentSnapshot(session.token);
+    if (!snapshot) {
+      await clearTokenIfCurrent(session);
+      return { ok: true, authenticated: false };
+    }
+    if (session.token !== await getVal("token")) {
       return { ok: true, authenticated: false };
     }
     return { ok: true, authenticated: true, treeData: snapshot.treeData };
@@ -1707,15 +1732,13 @@ async function acceptStableAppPlan (session, pair, chromeRoot) {
     let appState = await readAppSyncState(session, pair,
       operation && operation.phase === "app" ? operation.operationId : null);
     let accepted = acceptedOperationFor(appState, operation);
-    if (operation && !accepted && appState.revision !== operation.inputRevision) {
-      // 未提交的旧输入已过时，明确丢弃后按当前两端状态重新计算。
-      operation = null;
-      pair.operation = null;
-    }
-    if (!operation) {
-      let appBaseline = cloneJson(pair.appBaseline);
-      let chromeBaseline = cloneJson(pair.chromeBaseline);
-      let chromeBaselineCompatibility = Boolean(pair.chromeBaselineCompatibility);
+    if (!operation || (!accepted && appState.revision !== operation.inputRevision)) {
+      // 只丢弃过时的写入计划。重算时沿用上次已接受的基线，不能回退到整轮同步前，
+      // 否则已经提交的本地编辑会再次覆盖后来接受的应用修改。
+      let baseline = operation || pair;
+      let appBaseline = cloneJson(baseline.appBaseline);
+      let chromeBaseline = cloneJson(baseline.chromeBaseline);
+      let chromeBaselineCompatibility = Boolean(baseline.chromeBaselineCompatibility);
       let mapping = buildMappingState(pair, appState.tree, chromeRoot);
       seedCopyAssociations(pair, chromeRoot, mapping);
       let desiredTree = reconcileSyncTrees(pair, appBaseline, chromeBaseline,
@@ -1881,7 +1904,7 @@ function isolateUnrepresentableLeaves (desiredTree, appCurrentTree, chromeRoot, 
   let frozenAppLeaves = [];
   let outputByAppId = new Map();
 
-  function protectChromeSubtree (chromeId) {
+  function protectChromeSubtree (chromeId, unmappedParent) {
     let node = chromeIndex.nodes.get(String(chromeId));
     if (!node) {
       protectedChromeIds.add(String(chromeId));
@@ -1889,7 +1912,11 @@ function isolateUnrepresentableLeaves (desiredTree, appCurrentTree, chromeRoot, 
     }
     protectedChromeIds.add(String(node.id));
     (Array.isArray(node.children) ? node.children : []).forEach(function (child) {
-      protectChromeSubtree(child.id);
+      // 整棵跳过未配对的新目录时，遗漏已有映射的子项会被服务端当作删除。
+      if (unmappedParent && mapping.chromeToApp[String(child.id)]) {
+        throw new Error("超长标题的新目录中含已同步条目，请缩短目录名称或移出这些条目后重试");
+      }
+      protectChromeSubtree(child.id, unmappedParent);
     });
   }
 
@@ -1929,29 +1956,31 @@ function isolateUnrepresentableLeaves (desiredTree, appCurrentTree, chromeRoot, 
         : appId != null ? "a:" + appId : "";
       let appNode = appCurrent[key] || null;
       let chromeNode = chromeCurrent[key] || null;
-      let titleTooLong = typeof node.title === "string"
-        && countCodePoints(node.title) > APP_MAX_TITLE_CODE_POINTS;
-      let urlTooLarge = typeof node.url === "string" && utf8ByteLength(node.url) > APP_MAX_URL_BYTES;
+      // 失败项也出现在上次 Chrome 快照中，重试时合并结果可能已选用应用旧值。
+      // 按 Chrome 实际内容判断是否仍超限，避免用旧值覆盖尚未修正的本地输入。
+      let titleTooLong = chromeNode && countCodePoints(chromeNode.title) > APP_MAX_TITLE_CODE_POINTS;
+      let urlTooLarge = chromeNode && typeof chromeNode.url === "string"
+        && utf8ByteLength(chromeNode.url) > APP_MAX_URL_BYTES;
       let chromeBadValue = titleTooLong || urlTooLarge;
 
       if (chromeNode && chromeBadValue && !appNode) {
         addFailure("chrome", key || ("c:" + chromeNode.chromeId), null, chromeNode,
           titleTooLong ? "书签标题超过签签世界 2000 字符限制" : "书签网址超过签签世界存储限制",
           titleTooLong ? "app_title_too_long" : "app_url_too_large");
-        protectChromeSubtree(chromeNode.chromeId);
+        protectChromeSubtree(chromeNode.chromeId, true);
         return;
       }
 
       let output = Object.assign({}, node);
       if (chromeNode && chromeBadValue && appNode) {
-        output.title = appNode.title;
-        if (appNode.url == null) {
-          delete output.url;
-          output.children = visit(Array.isArray(node.children) ? node.children : []);
-        } else {
+        if (titleTooLong) {
+          output.title = appNode.title;
+        }
+        if (urlTooLarge) {
           output.url = appNode.url;
-          delete output.children;
-          frozenAppLeaves.push({ node: appNode, output, parent: result });
+        }
+        if (Array.isArray(output.children)) {
+          output.children = visit(output.children);
         }
         addFailure("chrome", key, appNode, chromeNode,
           titleTooLong ? "书签标题超过签签世界 2000 字符限制" : "书签网址超过签签世界存储限制",
@@ -2116,22 +2145,30 @@ async function beginChromeWrite (session, pair, operation, intent) {
 }
 
 async function finishChromeWrite (session, pair, operation, intent) {
-  let checkpoint = requireChromeCheckpoint(operation);
-  let liveRoot = await getChromeDirectory(pair.chromeRootId);
-  if (!liveRoot) {
-    throw new Error("Chrome 同步目录已不存在");
+  // 原生回调已确认写入。只把本次写入记入检查点，随后读到的差异属于并发修改。
+  let expected = expectedChromeAfterIntent(requireChromeCheckpoint(operation), intent, pair);
+  if (intent.kind === "create") {
+    // 条目可能在回读前就被删除。即使清除了复制记录，也要保留对应关系以传播删除。
+    pair.items[String(intent.appId)] = String(intent.chromeId);
+    pair.inFlight = null;
   }
-  let expected = expectedChromeAfterIntent(checkpoint, intent, pair);
-  if (!sameChromeSubtrees(expected.children || [], liveRoot.children || [])) {
-    let difference = firstChromeTreeDifference(expected.children || [], liveRoot.children || []);
-    throw new Error("Chrome 写入期间出现新的书签修改（" + intent.kind
-      + (difference ? "：" + difference : "") + "），已保留两端内容，请重试");
-  }
-  operation.chromeCheckpoint = cloneJson(liveRoot);
+  operation.chromeCheckpoint = expected;
   operation.chromeWriteIntent = null;
   pair.operation = operation;
   pair.updatedAt = Date.now();
   await persistActiveSync(session, pair);
+
+  let liveRoot = await getChromeDirectory(pair.chromeRootId);
+  if (!liveRoot) {
+    throw new Error("Chrome 同步目录已不存在");
+  }
+  if (!sameChromeSubtrees(expected.children || [], liveRoot.children || [])) {
+    let difference = firstChromeTreeDifference(expected.children || [], liveRoot.children || []);
+    let err = createRetryableSyncError("Chrome 写入期间出现新的书签修改（" + intent.kind
+      + (difference ? "：" + difference : "") + "），已保留两端内容，请重试", "chrome_changed");
+    err.requiresFreshOverwritePreview = Boolean(pair.firstSyncPending);
+    throw err;
+  }
   return liveRoot;
 }
 
@@ -2271,14 +2308,17 @@ function expectedChromeAfterIntent (checkpoint, intent, pair) {
   if (!intent || typeof intent.kind !== "string") {
     throw new Error("Chrome 同步写入检查点无效，已保留两端内容，请重试");
   }
+  // Chrome 会将裸域名补成以 / 结尾的网址。检查点也要使用浏览器表示，
+  // 否则重算时会把这处格式差异当成本地编辑。
+  let url = typeof intent.url === "string" ? normalizedBrowserUrl(intent.url) : null;
   if (intent.kind === "update") {
     let found = findChromeNode(root.children || [], intent.chromeId);
     if (!found) {
       throw new Error("Chrome 待更新条目已不存在，请重试");
     }
     found.node.title = typeof intent.title === "string" ? intent.title : "";
-    if (typeof intent.url === "string") {
-      found.node.url = intent.url;
+    if (url !== null) {
+      found.node.url = url;
       delete found.node.children;
     }
     return root;
@@ -2305,8 +2345,8 @@ function expectedChromeAfterIntent (checkpoint, intent, pair) {
       throw new Error("Chrome 新建条目对应关系尚未确认，请重试");
     }
     let node = { id: String(chromeId), title: typeof intent.title === "string" ? intent.title : "" };
-    if (typeof intent.url === "string") {
-      node.url = intent.url;
+    if (url !== null) {
+      node.url = url;
     } else {
       node.children = [];
     }
@@ -2509,7 +2549,9 @@ async function finalizeChromePlan (session, pair, finalChrome) {
 }
 
 async function replanAfterFinalizeStale (session, pair, state, accepted) {
-  let appBaseline = accepted ? accepted.tree : pair.operation.acceptedTree;
+  // 最终登记尚未提交时，首次回执还不含新副本的 Chrome id。使用待登记的树，
+  // 这样即使本地已删除副本，重算时也能识别它和应用书签的对应关系。
+  let appBaseline = accepted ? accepted.tree : pair.operation.finalizeTree || pair.operation.acceptedTree;
   let checkpoint = requireChromeCheckpoint(pair.operation);
   pair.appBaseline = cloneJson(appBaseline);
   pair.chromeBaseline = cloneJson(checkpoint.children || []);
@@ -3580,7 +3622,10 @@ async function mergePair (session, pending) {
 
     await assertActiveSession(session);
     let items = {};
-    await createMissingChromeNodes(session, pending, pending.chromeRootId, response.data.tree, items);
+    // 只把已提交的 Chrome 输入和本次创建的副本纳入基线。复制期间的用户编辑
+    // 属于下一次增量，若直接取完成时的实况作为基线，这些编辑会被旧快照覆盖。
+    let chromeBaseline = toChromeSyncTree(chromeRoot.children || []);
+    await createMissingChromeNodes(session, pending, pending.chromeRootId, response.data.tree, items, chromeBaseline);
     await assertActiveSession(session);
     let liveChromeRoot = await getChromeDirectory(pending.chromeRootId);
     if (!liveChromeRoot) {
@@ -3590,7 +3635,7 @@ async function mergePair (session, pending) {
     let pair = Object.assign({}, pending, {
       items,
       appBaseline,
-      chromeBaseline: cloneJson(liveChromeRoot.children || []),
+      chromeBaseline,
       chromeBaselineCompatibility: false,
       tree: appBaseline,
       createdAt: pending.createdAt || Date.now(),
@@ -3613,6 +3658,11 @@ async function mergePair (session, pending) {
     await finishReplacement(session, pair);
     notifySyncStateChanged(pending.pairId);
     await ensureSyncAlarm(session);
+    if (!sameChromeSubtrees(chromeBaseline, liveChromeRoot.children)
+        || !verifyChromeProjection(liveChromeRoot, appBaseline)) {
+      // 沿用增量同步的顺序和冲突规则，先完成对齐再向设置页报告结果。
+      return syncOnePair(session, pair, true);
+    }
     return {
       ok: true,
       pair: sanitizePair(pair)
@@ -3625,21 +3675,29 @@ async function mergePair (session, pending) {
   }
 }
 
-async function createMissingChromeNodes (session, pending, parentId, nodes, items) {
+async function createMissingChromeNodes (session, pending, parentId, nodes, items, baseline) {
+  let byId = new Map(baseline.map(function (node) { return [node.id, node]; }));
   for (let node of nodes) {
     await assertActiveSession(session);
     let chromeId = typeof node.chromeId === "string" && node.chromeId ? node.chromeId : null;
     if (chromeId) {
       await assertChromeNodeAtPosition(chromeId, parentId, pending.chromeRootId, node.url == null);
     } else {
-      await assertChromeParentChain(parentId, pending.chromeRootId);
       chromeId = await createChromeCopyWithIntent(session, pending, parentId, node);
+      let copy = { id: chromeId, title: node.title };
+      if (typeof node.url === "string") {
+        copy.url = normalizedBrowserUrl(node.url);
+      } else {
+        copy.children = [];
+      }
+      baseline.push(copy);
+      byId.set(chromeId, copy);
     }
     items[String(node.appId)] = chromeId;
     if (Array.isArray(node.children) && node.children.length > 0) {
       await assertActiveSession(session);
       await assertChromeNodeAtPosition(chromeId, parentId, pending.chromeRootId, true);
-      await createMissingChromeNodes(session, pending, chromeId, node.children, items);
+      await createMissingChromeNodes(session, pending, chromeId, node.children, items, byId.get(chromeId).children);
     }
   }
 }
@@ -3672,8 +3730,6 @@ async function createChromeCopyWithIntent (session, pending, parentId, node, ope
     await persistSyncState(session, pending);
   }
   await assertChromeParentChain(parentId, pending.chromeRootId);
-  await assertActiveSession(session);
-
   let created = await createChromeBookmark(session, parentId, node);
   intent.chromeId = String(created.id);
   if (Number.isInteger(created.index)) {
@@ -3684,15 +3740,14 @@ async function createChromeCopyWithIntent (session, pending, parentId, node, ope
     chromeParentId: parentId
   };
   pending.updatedAt = Date.now();
-  // 即使创建后立即退出或切换账号，也先保存已创建条目的对应关系。
-  await persistSyncState(session, pending);
-  await assertChromeNodeAtPosition(String(created.id), parentId, pending.chromeRootId, node.url == null);
+  // 对应关系和写入结果一起落盘，退出或切换账号后仍能识别已创建的条目。
   if (operation) {
     await finishChromeWrite(session, pending, operation, intent);
+  } else {
+    pending.inFlight = null;
+    await persistSyncState(session, pending);
   }
-  pending.inFlight = null;
-  pending.updatedAt = Date.now();
-  await persistSyncState(session, pending);
+  await assertChromeNodeAtPosition(String(created.id), parentId, pending.chromeRootId, node.url == null);
   return String(created.id);
 }
 
@@ -4160,7 +4215,7 @@ async function requestJson (url, options) {
         signal: controller.signal
       }));
     } catch (err) {
-      throw createRetryableSyncError("网络连接失败，正在等待自动重试", "network");
+      throw createRetryableSyncError("网络连接失败，请检查网络后重试", "network");
     }
     if (!response.ok) {
       let responseMessage = "";
@@ -4183,7 +4238,7 @@ async function requestJson (url, options) {
       result = await response.json();
     } catch (err) {
       if (err && (err.name === "AbortError" || err.name === "TypeError")) {
-        throw createRetryableSyncError("读取同步响应时连接中断，正在等待自动重试", "network");
+        throw createRetryableSyncError("读取同步响应时连接中断，请重试", "network");
       }
       throw new Error("服务端响应格式无效");
     }
@@ -4497,15 +4552,36 @@ async function assertActiveSession (session) {
   }
 }
 
+async function clearSession () {
+  await clearVal("token");
+  await setVal(SYNC_SESSION_KEY, crypto.randomUUID());
+  await clearSyncAlarm();
+}
+
+// 即使没有配对和同步权限，已打开的界面也要在到期时清除私人数据。
+// worker 可能休眠。唤醒后重新读取并串行处理，防止旧会话闹钟清除新登录。
+function scheduleSessionExpiry () {
+  runSerializedTokenMutation(async function () {
+    let stored = await readSyncSessionStorage();
+    if (!stored.token) {
+      await chrome.alarms.clear(SESSION_EXPIRY_ALARM);
+    } else if (!checkTokenValid(stored.token)) {
+      await clearSession();
+    } else {
+      await chrome.alarms.create(SESSION_EXPIRY_ALARM, { when: getTokenPayload(stored.token).exp * 1000 });
+    }
+  }).catch(function () {
+    // 会话操作仍逐次校验有效期。
+  });
+}
+
 function clearTokenIfCurrent (session) {
   return runSerializedTokenMutation(async function () {
     let stored = await readSyncSessionStorage();
     if (stored.token !== session.token || stored[SYNC_SESSION_KEY] !== session.sessionId) {
       return false;
     }
-    await clearVal("token");
-    await setVal(SYNC_SESSION_KEY, crypto.randomUUID());
-    await clearSyncAlarm();
+    await clearSession();
     return true;
   });
 }
@@ -4711,4 +4787,15 @@ function getTokenPayload (token) {
   }
 }
 
+chrome.alarms.onAlarm.addListener(function (alarm) {
+  if (alarm.name === SESSION_EXPIRY_ALARM) {
+    scheduleSessionExpiry();
+  }
+});
+chrome.storage.onChanged.addListener(function (changes, area) {
+  if (area === "local" && changes.token) {
+    scheduleSessionExpiry();
+  }
+});
+scheduleSessionExpiry();
 initializeSyncScheduling();

@@ -128,6 +128,17 @@ public class UserController {
         return Result.success(userServiceImpl.checkPassword(obj.get("password").asText()));
     }
 
+    @PostMapping("/logout")
+    public Result logout() {
+        userServiceImpl.logout();
+        return Result.success();
+    }
+
+    @PostMapping("/pluginSession")
+    public Result pluginSession() {
+        return Result.success(userServiceImpl.pluginSession());
+    }
+
     @GetMapping("/loginStatus")
     public Result checkLoginStatus() {
         return Result.success(null);

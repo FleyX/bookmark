@@ -93,7 +93,7 @@ export default {
 <style lang="less" scoped>
 .main {
   width: 100%;
-  height: 100vh;
+  min-height: 100vh;
   background-repeat: no-repeat;
   background-size: cover;
 
@@ -104,10 +104,16 @@ export default {
   }
 
   .content {
-    height: calc(~"100vh" - 1.21rem);
+    min-height: calc(~"100vh" - 1.21rem);
     display: flex;
     flex-direction: column;
     justify-content: space-around;
+    gap: 0.2rem;
+    @media (max-width: 768px) {
+      > div {
+        width: 96% !important;
+      }
+    }
     align-items: center;
   }
 }

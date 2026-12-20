@@ -161,6 +161,9 @@ function showMainPanels (appDirectories, chromeDirectories, pairs, pendings) {
   pairsPanel.hidden = false;
   renderDirectoryOptions(chromeDirectorySelect, chromeDirectories);
   renderDirectoryOptions(appDirectorySelect, appDirectories);
+  if (currentPreview && !matchesPreviewSelection()) {
+    cancelPreview();
+  }
   renderSavedPairs(pairs, pendings);
   syncAllButton.disabled = busy || pairs.length === 0;
 
@@ -395,8 +398,9 @@ function renderPendingCard (pending) {
   title.textContent = (pending.chromeRootTitle || pending.chromeRootId) + " ↔ " + (pending.appRootTitle || pending.appRootBookmarkId);
   let status = normalizeStatus(pending);
   let badge = document.createElement("span");
-  badge.className = "statusBadge " + status;
-  badge.textContent = pairStatusLabel(pending, status);
+  let incomplete = status === "ready" || status === "retryable" || status === "running";
+  badge.className = "statusBadge " + (incomplete ? "retryable" : status);
+  badge.textContent = incomplete ? "首次同步未完成" : pairStatusLabel(pending, status);
   titleRow.appendChild(title);
   titleRow.appendChild(badge);
   card.appendChild(titleRow);
@@ -629,7 +633,10 @@ async function cancelReplacementDraftIfNeeded () {
     return;
   }
   try {
-    await sendToBackground("cancelSyncReplacement", { pairId: pairId });
+    let result = await sendToBackground("cancelSyncReplacement", { pairId: pairId });
+    if (!result || !result.ok) {
+      throw new Error(result && result.message ? result.message : "取消目录替换失败");
+    }
   } catch (err) {
     // 替换交接已经开始时不能取消；保留草稿并让用户继续完成或解除。
     showStatus(err.message || "目录替换已经开始，无法取消。", "error");
@@ -880,9 +887,15 @@ function handleSetupModeChange () {
   let mode = getSelectedSetupMode();
   setupMode.textContent = mode === "KEEP_APP" ? "保留应用侧"
     : mode === "KEEP_BROWSER" ? "保留浏览器侧" : "全部保留";
-  if (currentPreview && currentPreview.mode !== mode) {
+  if (currentPreview && !matchesPreviewSelection()) {
     cancelPreview();
   }
+}
+
+function matchesPreviewSelection () {
+  return getSelectedSetupMode() === currentPreview.mode
+    && chromeDirectorySelect.value === currentPreview.chromeRootId
+    && Number(appDirectorySelect.value) === currentPreview.appRootBookmarkId;
 }
 
 function getSelectedSetupMode () {
@@ -921,7 +934,17 @@ function normalizePreview (preview, mode) {
 }
 
 function showPreview (preview) {
+  // “重试同步”和“继续替换”也可能返回新预览，此时表单可能仍选着别的目录。
+  currentPreview = null;
+  selectDirectoryValue(chromeDirectorySelect, preview.chromeRootId);
+  selectDirectoryValue(appDirectorySelect, preview.appRootBookmarkId);
+  setSetupMode(preview.mode);
   currentPreview = preview;
+  if (!matchesPreviewSelection()) {
+    currentPreview = null;
+    previewPanel.hidden = true;
+    throw new Error("所选目录已变化，请刷新状态后重新预览。");
+  }
   let keepApp = preview.mode === "KEEP_APP";
   previewTitle.textContent = (preview.replacementPairId || replacementPairId ? "目录替换：" : "")
     + (keepApp ? "确认覆盖 Chrome 目录" : "确认覆盖签签世界目录");
@@ -935,10 +958,11 @@ function showPreview (preview) {
   let affected = Array.from(new Set((preview.affectedProfiles || []).map(function (item) {
     return item.profileUuid;
   })));
-  if (!keepApp && affected.length > 0) {
+  if (!keepApp) {
     previewImpact.hidden = false;
-    previewImpact.textContent = "该覆盖会影响另外 " + affected.length
-      + " 个已配对同一应用目录的 Chrome 配置文件；它们下次同步时会收到这些变更。";
+    previewImpact.textContent = affected.length > 0
+      ? "该覆盖会影响另外 " + affected.length + " 个同步范围重叠的 Chrome 配置文件。它们下次同步时会收到这些变更。"
+      : "覆盖后的变更也会同步到与该目录配对的其他浏览器。";
   } else {
     previewImpact.hidden = true;
     previewImpact.textContent = "";
@@ -967,7 +991,15 @@ async function confirmPreview () {
     return;
   }
   let actionSessionId = captureActionSession();
+  if (!matchesPreviewSelection()) {
+    cancelPreview();
+    showStatus("所选目录已变化，请重新预览。", "error");
+    return;
+  }
   let preview = currentPreview;
+  // 一旦发出确认，失败时只能核实结果或重试。不能再承诺取消后没有改动。
+  currentPreview = null;
+  previewPanel.hidden = true;
   setBusy(true);
   showStatus("正在重新核对两端内容并执行覆盖...", "");
   try {
@@ -981,8 +1013,6 @@ async function confirmPreview () {
       showStatus("内容在预览后发生变化，删除数量和影响已刷新，请重新确认。", "error");
       return;
     }
-    currentPreview = null;
-    previewPanel.hidden = true;
     let replaced = Boolean(replacementPairId);
     if (replaced) {
       clearReplacementSelection();
@@ -1029,7 +1059,11 @@ async function runMergeAction (code, data, successMessage) {
       clearReplacementSelection();
     }
     await refreshStateWithoutBusy();
-    showStatus(successMessage, "success");
+    if (result.skipped || result.partial) {
+      showStatus(result.message || "首次同步尚未全部完成，请查看目录对状态。", "error");
+    } else {
+      showStatus(successMessage, "success");
+    }
   } catch (err) {
     try {
       await refreshStateWithoutBusy();
@@ -1218,6 +1252,9 @@ function setBusy (value) {
   syncAllButton.disabled = value || !hasSyncPairs;
   loginButton.disabled = value;
   permissionButton.disabled = value;
+  setupForm.querySelectorAll("select, input").forEach(function (control) {
+    control.disabled = value;
+  });
   startButton.disabled = value || !setupAvailable;
   cancelPreviewButton.disabled = value;
   confirmPreviewButton.disabled = value || !currentPreview;

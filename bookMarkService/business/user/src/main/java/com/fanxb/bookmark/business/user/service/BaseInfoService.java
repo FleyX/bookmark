@@ -2,7 +2,6 @@ package com.fanxb.bookmark.business.user.service;
 
 import com.fanxb.bookmark.business.user.vo.EmailUpdateBody;
 import com.fanxb.bookmark.business.user.vo.UpdatePasswordBody;
-import com.fanxb.bookmark.common.entity.po.User;
 
 /**
  * 个人信息修改
@@ -51,9 +50,9 @@ public interface BaseInfoService {
     /**
      * 修改用户默认搜索引擎
      *
-     * @param user user
+     * @param name 搜索引擎名称
      * @author fanxb
      * @date 2021/3/14
      **/
-    void changeDefaultSearchEngine(User user);
+    void changeDefaultSearchEngine(String name);
 }

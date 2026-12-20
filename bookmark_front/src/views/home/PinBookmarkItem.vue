@@ -1,7 +1,8 @@
 <template>
   <div>
     <a :href="pinObj.url" v-if="pinObj" class="pinBookmarkItem">
-      <img :src="pinObj.icon.length > 0 ? pinObj.icon : '/favicon.ico'" class="icon" />
+      <img :src="pinObj.icon || '/favicon.ico'" class="icon" />
+      <PushpinFilled v-if="pinObj.id" class="pinned wallpaperOverlay" title="已固定" />
       <span class="text wallpaperOverlay" :title="pinObj.name">{{ pinObj.name }}</span>
       <a-dropdown :trigger="['click']">
         <span class="action actionShow wallpaperOverlay" title="操作" @click="(e) => e.preventDefault()">...</span>
@@ -14,10 +15,10 @@
         </template>
       </a-dropdown>
     </a>
-    <div v-else class="pinBookmarkItem" @click="showAddBlock = !showAddBlock" title="新增书签并固定到首页">
+    <div v-else class="pinBookmarkItem" @click="openAdd" title="新增书签并固定到首页">
       <span class="addIcon wallpaperOverlay"><PlusOutlined style="font-size: 1.5em" /></span>
     </div>
-    <a-modal v-model:open="showAddBlock" title="新增" :footer="null" @afterClose="targetNode = null">
+    <a-modal v-model:open="showAddBlock" :title="targetNode ? '修改书签' : '新增书签并固定到首页'" :footer="null" @afterClose="targetNode = null">
       <add-bookmark v-if="showAddBlock" :isAdd="targetNode == null" :targetNode="targetNode" addType="bookmark" @close="addBlockClose" />
     </a-modal>
   </div>
@@ -25,12 +26,13 @@
 
 <script>
 import AddBookmark from "@/components/main/things/AddBookmark.vue";
-import { PlusOutlined } from "@ant-design/icons-vue";
+import { useGlobalConfigStore } from "@/store/globalConfig";
+import { PlusOutlined, PushpinFilled } from "@ant-design/icons-vue";
 import { useTreeDataStore } from "@/store/treeData";
 import HttpUtil from "@/util/HttpUtil";
 export default {
   name: "pinBookmarkItem",
-  components: { AddBookmark, PlusOutlined },
+  components: { AddBookmark, PlusOutlined, PushpinFilled },
   props: {
     pinObj: Object,
   },
@@ -41,15 +43,25 @@ export default {
     };
   },
   methods: {
+    openAdd() {
+      if (!useGlobalConfigStore().userInfo) {
+        this.$message.info("请登录后添加书签");
+        this.$router.push("/public/login");
+        return;
+      }
+      this.showAddBlock = true;
+    },
     //关闭新增
     async addBlockClose(type, obj) {
-      console.log(type, obj);
-      if (type == "bookmark" && this.targetNode == null) {
-        //说明为新增书签
-        await HttpUtil.put("/home/pin", null, { bookmarkId: obj.bookmarkId });
+      this.showAddBlock = false;
+      if (type === "bookmark" && obj) {
+        try {
+          await HttpUtil.put("/home/pin", null, { bookmarkId: obj.bookmarkId });
+        } catch {
+          this.$message.warning("书签已保存，请检查首页固定状态，无需重复添加");
+        }
       }
       await useTreeDataStore().refreshHomePinList();
-      this.showAddBlock = false;
     },
     //下拉菜单点击处理
     async objAction({ key }) {
@@ -57,16 +69,33 @@ export default {
       let treeData = useTreeDataStore();
       if (key == "pinOrNot") {
         //已固定的取消固定，否则新增固定
-        await (id ? HttpUtil.delete("/home/pin?id=" + id) : HttpUtil.put("/home/pin", null, { bookmarkId }));
-        await treeData.refreshHomePinList();
+        try {
+          await (id ? HttpUtil.delete("/home/pin", { id }) : HttpUtil.put("/home/pin", null, { bookmarkId }));
+        } finally {
+          await treeData.refreshHomePinList();
+        }
       } else if (key == "editBookmark") {
         this.targetNode = treeData.getById(bookmarkId);
+        if (!this.targetNode) {
+          this.$message.warning("未找到书签，请刷新后重试");
+          return;
+        }
         this.showAddBlock = true;
       } else if (key == "delete") {
-        let body = { pathList: [], bookmarkIdList: [bookmarkId] };
-        await HttpUtil.post("/bookmark/batchDelete", null, body);
-        await treeData.deleteData(body);
-        await treeData.refreshHomePinList();
+        const sessionId = useGlobalConfigStore().sessionId;
+        this.$confirm({
+          title: "删除书签？",
+          content: "这也会删除书签树中的这条书签，且不可恢复。",
+          okText: "删除",
+          cancelText: "取消",
+          onOk: async () => {
+            if (!useGlobalConfigStore().isSessionActive(sessionId)) return;
+            const body = { pathList: [], bookmarkIdList: [bookmarkId] };
+            await HttpUtil.post("/bookmark/batchDelete", null, body);
+            await treeData.deleteData(body);
+            await treeData.refreshHomePinList();
+          },
+        });
       }
     },
   },
@@ -111,11 +140,23 @@ export default {
     padding: 0.35em;
   }
 
+  .pinned {
+    position: absolute;
+    top: 0.05em;
+    left: 0.3em;
+    padding: 0.2em;
+    font-size: 0.12rem;
+  }
+
   .action {
     position: absolute;
     top: 0.05em;
     right: 0.2em;
     visibility: hidden;
+    @media (hover: none), (max-width: 768px) {
+      visibility: visible;
+      padding: 0.08rem;
+    }
     padding: 0.06em 0.34em;
     line-height: 1;
   }

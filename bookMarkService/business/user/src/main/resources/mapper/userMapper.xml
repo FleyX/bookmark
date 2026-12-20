@@ -4,9 +4,9 @@
 
 
     <insert id="addOne" useGeneratedKeys="true" keyColumn="userId" keyProperty="userId">
-        insert into user (username, email, icon, password, createTime, lastLoginTime, version, isAdmin)
+        insert into user (username, email, icon, password, createTime, lastLoginTime, version, isAdmin, githubId)
         value
-        (#{username}, #{email}, #{icon}, #{password}, #{createTime}, #{lastLoginTime}, #{version}, #{isAdmin})
+        (#{username}, #{email}, #{icon}, #{password}, #{createTime}, #{lastLoginTime}, #{version}, #{isAdmin}, coalesce(#{githubId}, -1))
     </insert>
 
     <select id="selectByUsernameOrEmail" resultType="com.fanxb.bookmark.common.entity.po.User">
@@ -38,7 +38,7 @@
 
     <sql id="userKeywordCondition">
         <if test="keyword != null and keyword != ''">
-            and (username like concat('%', #{keyword}, '%') or email like concat('%', #{keyword}, '%'))
+            and (instr(username, #{keyword}) > 0 or instr(email, #{keyword}) > 0)
         </if>
     </sql>
 

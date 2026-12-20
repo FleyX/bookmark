@@ -3,7 +3,9 @@ package com.fanxb.bookmark.business.bookmark.dao;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.fanxb.bookmark.business.bookmark.entity.po.PInBookmarkPo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.HomePinItemVo;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
 import java.util.List;
@@ -21,8 +23,16 @@ public interface PinBookmarkDao extends BaseMapper<PInBookmarkPo> {
      *  @return {@link List<HomePinItemVo>}
      * @author fanxb
      */
-    @Select("select a.id,b.bookmarkId,b.name,b.url,b.icon from pin_bookmark a inner join bookmark b on a.bookmarkId=b.bookmarkId where a.userId=#{userId}")
-    List<HomePinItemVo> selectUserPin(int userId);
+    @Select("select a.id,b.bookmarkId,b.name,b.url,b.icon from pin_bookmark a inner join bookmark b "
+            + "on a.bookmarkId=b.bookmarkId and a.userId=b.userId where a.userId=#{userId} and b.type=0 order by a.sort, a.id")
+    List<HomePinItemVo> selectUserPin(@Param("userId") int userId);
+
+    /** 按用户串行检查 Pin 数量和分配排序。 */
+    @Select("select userId from user where userId=#{userId} for update")
+    Integer lockOwner(@Param("userId") int userId);
+
+    @Delete("delete from pin_bookmark where id=#{id} and userId=#{userId}")
+    void deleteOwned(@Param("userId") int userId, @Param("id") int id);
 
     /**
      * 获取当前最大的序列号

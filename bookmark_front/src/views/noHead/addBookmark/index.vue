@@ -2,8 +2,9 @@
   <div class="ssoAddBookmark">
     <div class="body">
       <div>
-        <a-input placeholder="标题" v-model:value="form.name" @pressEnter="addBookmark" ref="nameInput" />
-        <a-input placeholder="网址" v-model:value="form.url" @pressEnter="addBookmark" />
+        <div role="status" v-if="missingPageData">旧版插件未提供完整的网页信息，请手动填写标题和网址。</div>
+        <a-input :disabled="busy" placeholder="标题" v-model:value="form.name" @pressEnter="addBookmark" ref="nameInput" />
+        <a-input :disabled="busy" placeholder="网址" v-model:value="form.url" @pressEnter="addBookmark" />
       </div>
       <div class="list">
         <div class="path">
@@ -15,10 +16,23 @@
             </a-breadcrumb-item>
           </a-breadcrumb>
         </div>
-        <div class="folderList">
+        <div v-if="loadFailed" role="alert">
+          目录读取失败，
+          <a-button type="link" @click="retry">重试</a-button>
+        </div>
+        <div v-else-if="!isInit" role="status">正在读取目录...</div>
+        <div v-else-if="!dataList.length">当前目录为空</div>
+        <div v-else class="folderList">
           <div :class="{ item: true, bg: item.type == 1 }" v-for="item in dataList" :key="item.bookmarkId" :title="item.url">
             <span class="text" @click="folderClick(item)">{{ item.name }}</span>
-            <a-popconfirm class="actionBar" placement="left" title="确认删除?" ok-text="是" cancel-text="否" @confirm="deleteOne(item, $event)">
+            <a-popconfirm
+              :disabled="busy"
+              class="actionBar"
+              placement="left"
+              title="确认删除?"
+              ok-text="是"
+              cancel-text="否"
+              @confirm="deleteOne(item, $event)">
               <DeleteOutlined />
             </a-popconfirm>
           </div>
@@ -30,18 +44,19 @@
       <div v-if="showAddInput" style="display: flex">
         <a-input v-model:value="addFolderName" style="width: 8em" @pressEnter="addFolder" ref="folderInput" />
         <a-button shape="circle" @click="showAddInput = false"><CloseOutlined /></a-button>
-        <a-button type="primary" shape="circle" @click="addFolder"><CheckOutlined /></a-button>
+        <a-button :loading="busy" type="primary" shape="circle" @click="addFolder"><CheckOutlined /></a-button>
       </div>
-      <a-button v-else type="link" @click="showFolderInput">新建文件夹</a-button>
+      <a-button v-else :disabled="busy || !isInit" type="link" @click="showFolderInput">新建文件夹</a-button>
       <div>
-        <a-button style="marging-right: 1em" type="" @click="closeIframe">取消</a-button>
-        <a-button type="primary" @click="addBookmark">{{ breadList.length === 0 ? "保存到根" : "保存" }}</a-button>
+        <a-button :disabled="busy" @click="closeIframe">取消</a-button>
+        <a-button :disabled="busy || !isInit" type="primary" @click="addBookmark">{{ breadList.length === 0 ? "保存到根" : "保存" }}</a-button>
       </div>
     </div>
   </div>
 </template>
 
 <script>
+import { loginInit } from "@/store";
 import HttpUtil from "@/util/HttpUtil";
 import { mapState } from "pinia";
 import { CheckOutlined, CloseOutlined, DeleteOutlined } from "@ant-design/icons-vue";
@@ -55,6 +70,9 @@ export default {
   },
   data() {
     return {
+      loadFailed: false,
+      busy: false,
+      missingPageData: false,
       breadList: [],
       showAddInput: false,
       addFolderName: "",
@@ -69,49 +87,71 @@ export default {
     };
   },
   computed: {
-    ...mapState(useTreeDataStore, ["totalTreeData"]),
+    ...mapState(useTreeDataStore, ["totalTreeData", "isInit"]),
     dataList() {
       let path = this.getCurrentPath();
       return this.totalTreeData[path] ? this.totalTreeData[path] : [];
     },
   },
   mounted() {
-    //接受父节点传递的书签信息
-    window.addEventListener("message", (event) => {
-      if (!event.data.code) {
-        return;
-      }
-      console.log("收到content消息", event);
-      if (event.data.code == "addBookmarkAction") {
-        console.log("新增书签");
-        this.form.name = event.data.data.name;
-        this.form.url = event.data.data.url;
-        this.form.icon = event.data.data.icon;
-        this.form.iconUrl = event.data.data.iconUrl;
-      }
-    });
-    console.log("向父节点获取数据");
+    window.addEventListener("message", this.receiveBookmark);
     window.parent.postMessage({ code: "getBookmarkData", receiver: "content" }, "*");
     this.$refs.nameInput.focus();
+    this.retry();
+  },
+  unmounted() {
+    window.removeEventListener("message", this.receiveBookmark);
   },
   methods: {
+    retry() {
+      this.loadFailed = false;
+      loginInit().catch(() => {
+        this.loadFailed = true;
+      });
+    },
+    receiveBookmark(event) {
+      if (event.source !== window.parent || event.data?.code !== "addBookmarkAction" || !event.data.data) return;
+      window.removeEventListener("message", this.receiveBookmark);
+      const data = event.data.data;
+      let { name, url } = data;
+      // Chrome 可能不向旧插件提供 tab.title 和 tab.url。跨源时 referrer 可能仅有站点地址，不能据此收藏。
+      if (window.parent !== window && (!name || !url)) {
+        try {
+          name ||= window.parent.document.title;
+          url ||= window.parent.location.href;
+        } catch {
+          // 无法读取跨源主页面，保留手动输入。
+        }
+      }
+      this.missingPageData = !name || !url;
+      this.form.name ||= name;
+      this.form.url ||= url;
+      this.form.icon = data.icon;
+      this.form.iconUrl = data.iconUrl;
+    },
     closeIframe() {
       window.parent.postMessage({ code: "closeIframe", receiver: "content" }, "*");
     },
-    //新增书签
     async addBookmark() {
+      if (this.busy || !this.isInit) return;
+      if (!this.form.name?.trim() || !this.form.url?.trim()) {
+        this.$message.error("请填写标题和网址");
+        return;
+      }
+      this.busy = true;
       this.form.path = this.getCurrentPath();
-      let res = await HttpUtil.put("/bookmark", null, this.form);
-      this.$message.success("添加成功");
-      await useTreeDataStore().addNode({
-        sourceNode: this.breadList.length == 0 ? null : this.breadList[this.breadList.length - 1],
-        targetNode: res,
-      });
-      setTimeout(this.closeIframe, 500);
+      try {
+        const res = await HttpUtil.put("/bookmark", null, this.form);
+        this.$message.success("添加成功");
+        setTimeout(this.closeIframe, 500);
+        await useTreeDataStore().addNode({ sourceNode: this.breadList.at(-1) ?? null, targetNode: res });
+      } catch {
+        this.busy = false;
+      }
     },
     //面包屑点击
     async breadClick(item) {
-      console.log(item);
+      if (this.busy) return;
       //点击最后一个无效
       if (item == null && this.breadList.length == 0) {
         return;
@@ -128,11 +168,13 @@ export default {
     },
     //点击文件夹
     folderClick(item) {
+      if (item.type !== 1 || this.busy) return;
       this.form.path = item.path + "." + item.bookmarkId;
       this.breadList.push(item);
     },
     //新增文件夹
     async addFolder() {
+      if (this.busy || !this.isInit) return;
       let length = this.addFolderName.trim().length;
       if (length == 0) {
         this.$message.error("文件夹名称不为空");
@@ -148,15 +190,16 @@ export default {
         type: 1,
         url: "",
       };
-      let res = await HttpUtil.put("/bookmark", null, form);
-      await useTreeDataStore().addNode({
-        sourceNode: this.breadList.length == 0 ? null : this.breadList[this.breadList.length - 1],
-        targetNode: res,
-      });
-      this.addFolderName = "";
-      this.showAddInput = false;
-      this.breadList = [...this.breadList];
-      this.$message.success("新增成功");
+      this.busy = true;
+      try {
+        const res = await HttpUtil.put("/bookmark", null, form);
+        await useTreeDataStore().addNode({ sourceNode: this.breadList.at(-1) ?? null, targetNode: res });
+        this.addFolderName = "";
+        this.showAddInput = false;
+        this.$message.success("新增成功");
+      } finally {
+        this.busy = false;
+      }
     },
     //获取当前文件夹路径
     getCurrentPath() {
@@ -171,14 +214,19 @@ export default {
     async deleteOne(item) {
       let body = { pathList: [], bookmarkIdList: [] };
       item.type == 0 ? body.bookmarkIdList.push(item.bookmarkId) : body.pathList.push(item.path + "." + item.bookmarkId);
-      await HttpUtil.post("/bookmark/batchDelete", null, body);
-      await useTreeDataStore().deleteData(body);
-      this.$message.success("删除成功");
+      if (this.busy) return;
+      this.busy = true;
+      try {
+        await HttpUtil.post("/bookmark/batchDelete", null, body);
+        await useTreeDataStore().deleteData(body);
+        this.$message.success("删除成功");
+      } finally {
+        this.busy = false;
+      }
     },
     //显示输入框
     showFolderInput() {
       this.showAddInput = true;
-      console.log(this.$refs);
       this.$nextTick(() => this.$refs.folderInput.focus());
     },
   },
@@ -267,7 +315,14 @@ export default {
   .action {
     padding-top: 1em;
     display: flex;
+    flex-wrap: wrap;
+    gap: 0.5em;
     justify-content: space-between;
+
+    > div {
+      display: flex;
+      gap: 0.5em;
+    }
   }
 }
 </style>

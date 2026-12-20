@@ -129,8 +129,8 @@ public interface UserDao extends BaseMapper<User> {
      *
      * @param userId userId
      */
-    @Update("update user set email=newEmail,newEmail='' where userId=#{userId}")
-    void updateEmailByUserId(int userId);
+    @Update("update user set email=newEmail,newEmail='' where userId=#{userId} and email=#{email} and newEmail=#{newEmail}")
+    int updateEmailByUserId(@Param("userId") int userId, @Param("email") String email, @Param("newEmail") String newEmail);
 
     /**
      * 功能描述: 更新用户上次更新书签时间

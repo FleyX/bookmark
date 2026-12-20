@@ -10,6 +10,7 @@ import com.fanxb.bookmark.common.exception.CustomException;
 
 import java.util.Date;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 类功能简述：
@@ -25,7 +26,7 @@ public class JwtUtil {
      *
      * @param map     data携带数据
      * @param secret  秘钥
-     * @param timeOut 超时时间（单位s）
+     * @param timeOut 超时时间（单位ms）
      * @return java.lang.String
      * @author fanxb
      * @date 2019/3/4 17:26
@@ -34,7 +35,8 @@ public class JwtUtil {
         Algorithm algorithm = Algorithm.HMAC256(secret);
         Date now = new Date();
         //签发时间用于禁用/重置密码后的 JWT 吊销判断，无 iat 的旧 token 视为签发于 0
-        JWTCreator.Builder builder = JWT.create().withIssuedAt(now).withExpiresAt(new Date(now.getTime() + timeOut));
+        JWTCreator.Builder builder = JWT.create().withJWTId(UUID.randomUUID().toString())
+                .withIssuedAt(now).withClaim("iatMs", now.getTime()).withExpiresAt(new Date(now.getTime() + timeOut));
         //设置负载
         map.forEach(builder::withClaim);
         return builder.sign(algorithm);

@@ -5,6 +5,7 @@
         <a-button type="primary" @click="retryLoad">重试</a-button>
       </template>
     </a-result>
+    <div v-else-if="!initialized" style="min-height: 1.5rem"></div>
     <template v-else>
       <div class="search">
         <main-search :showLocation="true" @location="location" />
@@ -66,6 +67,8 @@
       <a-empty v-if="treeData.length == 0" description="无数据，点击上方 + 新增"></a-empty>
       <a-tree
         v-else
+        ref="tree"
+        :height="treeHeight"
         :tree-data="treeData"
         :loaded-keys="loadedKeys"
         :selected-keys="currentSelect ? [currentSelect.bookmarkId] : []"
@@ -83,11 +86,11 @@
         @drop="onDrop">
         <template #title="rec">
           <a-dropdown :trigger="['contextmenu']">
-            <div class="titleContext" :title="rec.dataRef.url">
+            <div class="titleContext" :title="rec.dataRef.url || rec.dataRef.name">
               <FolderOutlined v-if="!rec.dataRef.isLeaf" />
               <img v-else-if="rec.dataRef.icon.length > 0" :src="rec.dataRef.icon" style="width: 16px" />
               <BookOutlined v-else />
-              <span @click.prevent style="display: inline-block; min-width: 50%; padding-left: 0.4em">
+              <span class="nodeName" @click.prevent>
                 {{ rec.dataRef.name }}
               </span>
             </div>
@@ -134,7 +137,7 @@ import { downloadFile } from "@/util/FileUtil";
 import { useGlobalConfigStore } from "@/store/globalConfig";
 import { useTreeDataStore } from "@/store/treeData";
 import { loginInit } from "@/store/index";
-import { dealList, exportFileHead } from "@/views/manage/bookmarkTree/helper";
+import { exportBookmarkHtml } from "@/views/manage/bookmarkTree/helper";
 export default {
   name: "BookmarkTree",
   components: {
@@ -153,6 +156,7 @@ export default {
   data() {
     return {
       treeData: [],
+      treeHeight: Math.max(180, window.innerHeight - 190),
       expandedKeys: [], // 已展开的keys
       checkedKeys: [], // 已选择的keys，多选框优先级高于树节点选择
       checkedNodes: [], // 选中的节点数据
@@ -165,6 +169,7 @@ export default {
       currentSelect: null, // 当前树的选择项
       loading: true, // 是否显示loading
       loadFailed: false,
+      initialized: false,
       moveShow: false, // 是否显示移动节点
       // 新增书签弹窗相关
       addModal: {
@@ -182,29 +187,39 @@ export default {
   },
   watch: {
     sessionId() {
+      this.initialized = false;
       this.addModal = { show: false, targetNode: null, isAdd: false };
       this.resetData();
     },
     totalTreeData() {
-      this.syncTreeView();
+      if (this.initialized) {
+        this.syncTreeView();
+      }
     },
   },
   async mounted() {
+    window.addEventListener("resize", this.resizeTree);
     useTreeDataStore().showRefreshToast = true;
     await this.loadBookmarkData();
   },
   beforeUnmount() {
+    window.removeEventListener("resize", this.resizeTree);
     useTreeDataStore().showRefreshToast = false;
   },
   methods: {
+    resizeTree() {
+      this.treeHeight = Math.max(180, window.innerHeight - 190);
+    },
     async loadBookmarkData() {
       this.loading = true;
       this.loadFailed = false;
+      this.initialized = false;
       try {
         await loginInit();
         const globalConfig = useGlobalConfigStore();
         await useTreeDataStore().ensureDataOk(globalConfig.sessionId, globalConfig.userInfo?.userId);
         this.resetData();
+        this.initialized = true;
       } catch {
         this.loadFailed = true;
         this.loading = false;
@@ -217,7 +232,6 @@ export default {
      * 加载数据，兼容treeNode为id
      */
     loadData(treeNode) {
-      console.log("加载数据", treeNode);
       return new Promise((resolve) => {
         const data = typeof treeNode === "number" ? useTreeDataStore().getById(treeNode) : treeNode.dataRef;
         let newPath = data.path + "." + data.bookmarkId;
@@ -237,6 +251,8 @@ export default {
         this.loading = true;
         try {
           await useTreeDataStore().refresh();
+        } catch {
+          return;
         } finally {
           this.loading = false;
         }
@@ -247,13 +263,13 @@ export default {
      * 重置当前data中书签相关数据
      */
     resetData() {
-      console.log("重置数据");
       this.treeData = this.totalTreeData[""] || [];
       this.expandedKeys = [];
       this.checkedKeys = [];
       this.checkedNodes = [];
       this.loadedKeys = [];
       this.currentSelect = null;
+      this.mulSelect = false;
       this.loading = false;
     },
     syncTreeView() {
@@ -277,19 +293,8 @@ export default {
     /**
      * 树节点展开
      */
-    expand(expandedKeys, { expanded, node }) {
-      if (expanded) {
-        const item = node.dataRef;
-        this.expandedKeys = [
-          ...item.path
-            .split(".")
-            .filter((item) => item.length > 0)
-            .map((item) => parseInt(item)),
-          item.bookmarkId,
-        ];
-      } else {
-        this.expandedKeys.pop();
-      }
+    expand(expandedKeys) {
+      this.expandedKeys = expandedKeys;
     },
     check(checkedObj, { checked, node }) {
       const item = node.dataRef;
@@ -312,17 +317,10 @@ export default {
         } else {
           this.currentSelect = null;
         }
-        const index = this.expandedKeys.indexOf(item.bookmarkId);
-        if (index > -1) {
-          this.expandedKeys.splice(index, 1);
+        if (this.expandedKeys.includes(item.bookmarkId)) {
+          this.expandedKeys = this.expandedKeys.filter((id) => id !== item.bookmarkId);
         } else {
-          this.expandedKeys = [
-            ...item.path
-              .split(".")
-              .filter((item) => item.length > 0)
-              .map((item) => parseInt(item)),
-            item.bookmarkId,
-          ];
+          this.expandedKeys = [...this.expandedKeys, item.bookmarkId];
         }
       } else {
         HttpUtil.post("/bookmark/visitNum", { id: item.bookmarkId }, null);
@@ -334,49 +332,44 @@ export default {
       if (this.mulSelect) {
         this.mulSelect = false;
         this.checkedKeys = [];
+        this.checkedNodes = [];
       } else {
         this.mulSelect = true;
         this.currentSelect = null;
       }
     },
     async deleteBookmarks() {
-      // 删除，如果有多选，删除多选，否则删除树节点选中项
+      if (this.loading) {
+        return;
+      }
       const bookmarkIdList = [];
       const pathList = [];
-      if (this.checkedNodes) {
-        this.checkedNodes.forEach((item) =>
-          item.type === 1 ? pathList.push(item.path + "." + item.bookmarkId) : bookmarkIdList.push(item.bookmarkId),
-        );
+      const nodes = this.mulSelect ? this.checkedNodes : [this.currentSelect].filter(Boolean);
+      for (const item of nodes) {
+        if (item.type === 1) {
+          pathList.push(item.path + "." + item.bookmarkId);
+        } else {
+          bookmarkIdList.push(item.bookmarkId);
+        }
       }
-      if (this.currentSelect) {
-        this.currentSelect.type === 1
-          ? pathList.push(this.currentSelect.path + "." + this.currentSelect.bookmarkId)
-          : bookmarkIdList.push(this.currentSelect.bookmarkId);
-      }
-      if (pathList.length === 0 && bookmarkIdList.length === 0) {
-        this.$message.warn("请选择后再进行操作");
+      if (nodes.length === 0) {
+        this.$message.warning("请选择后再进行操作");
         return;
       }
       this.loading = true;
-      await HttpUtil.post("/bookmark/batchDelete", null, { pathList, bookmarkIdList });
-      await useTreeDataStore().deleteData({ pathList, bookmarkIdList });
-      //删除已经被删除的数据
-      pathList.forEach((item) => {
-        const id = parseInt(item.split(".").reverse()[0]);
-        let index = this.loadedKeys.indexOf(id);
-        if (index > -1) {
-          this.loadedKeys.splice(index, 1);
-        }
-        index = this.expandedKeys.indexOf(id);
-        if (index > -1) {
-          this.expandedKeys.splice(index, 1);
-        }
-      });
-      this.checkedNodes = [];
-      this.checkedKeys = [];
-      this.currentSelect = null;
-      this.loading = false;
-      this.mulSelect = false;
+      try {
+        await HttpUtil.post("/bookmark/batchDelete", null, { pathList, bookmarkIdList });
+        await useTreeDataStore().deleteData({ pathList, bookmarkIdList });
+        this.checkedNodes = [];
+        this.checkedKeys = [];
+        this.currentSelect = null;
+        this.mulSelect = false;
+        this.syncTreeView();
+      } catch {
+        // HttpUtil 已显示错误，保留选择供重试。
+      } finally {
+        this.loading = false;
+      }
     },
     async editData() {
       this.addModal.show = true;
@@ -389,18 +382,14 @@ export default {
       this.addModal.targetNode = this.currentSelect || (this.checkedNodes.length > 0 ? this.checkedNodes[0] : null);
     },
     async location(item) {
-      console.log(item);
-      this.refresh(false);
-      this.expandedKeys = item.path
-        .split(".")
-        .filter((one) => one.length > 0)
-        .map((one) => parseInt(one));
-      this.loadedKeys = item.path
-        .split(".")
-        .filter((one) => one.length > 0)
-        .map((one) => parseInt(one));
-      this.expandedKeys.forEach(async (one) => await this.loadData(one));
+      this.resetData();
+      this.expandedKeys = item.path.split(".").filter(Boolean).map(Number);
+      for (const id of this.expandedKeys) {
+        this.loadData(id);
+      }
       this.currentSelect = item;
+      await this.$nextTick();
+      this.$refs.tree?.scrollTo({ key: item.bookmarkId });
     },
     /**
      * 关闭弹窗
@@ -417,33 +406,36 @@ export default {
       };
     },
     async onDrop(info) {
-      const globalConfig = useGlobalConfigStore();
-      const sessionId = globalConfig.sessionId;
-      const owner = globalConfig.userInfo?.userId;
-      const target = info.node.dataRef;
-      if (!info.dropToGap && target.type === 0) {
-        this.$message.error("无法移动到书签内部");
+      const sessionId = this.sessionId;
+      if (this.loading) {
+        return;
+      }
+      const treeData = useTreeDataStore();
+      const body = treeData.getMoveRequest(info);
+      if (!body) {
+        this.$message.warning("无法移动到该位置");
         return;
       }
       this.loading = true;
-      const treeData = useTreeDataStore();
       treeData.beginMutation();
       try {
-        const body = await treeData.moveNode(info);
-        if (!globalConfig.isSessionActive(sessionId)) {
-          return;
+        try {
+          await HttpUtil.post("/bookmark/moveNode", null, body);
+        } finally {
+          if (this.sessionId === sessionId) {
+            treeData.endMutation();
+          }
         }
-        await HttpUtil.post("/bookmark/moveNode", null, body);
-        this.$message.success("移动完成");
+        if (this.sessionId === sessionId) {
+          this.$message.success("移动完成");
+          await treeData.refresh();
+        }
       } catch (error) {
-        console.error(error);
-        if (!isStaleHttpError(error)) {
-          this.$message.error("后台移动失败，将自动刷新书签数据");
+        if (this.sessionId === sessionId && !isStaleHttpError(error)) {
+          treeData.scheduleSnapshotRefresh();
         }
       } finally {
-        if (globalConfig.isSessionActive(sessionId) && globalConfig.userInfo?.userId === owner) {
-          treeData.endMutation();
-          treeData.scheduleSnapshotRefresh();
+        if (this.sessionId === sessionId) {
           this.loading = false;
         }
       }
@@ -491,10 +483,7 @@ export default {
      * 书签文件导出
      */
     exportBookmark() {
-      let map = this.totalTreeData;
-      let root = document.createElement("DL");
-      dealList(root, map[""], map);
-      let content = exportFileHead + root.outerHTML;
+      const content = exportBookmarkHtml(this.totalTreeData);
       downloadFile(dayjs().format("YYYY-MM-DD") + "导出书签.html", content);
     },
   },
@@ -503,7 +492,8 @@ export default {
 
 <style lang="less" scoped>
 .actions {
-  height: 0.42rem;
+  min-height: 0.42rem;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -517,8 +507,25 @@ export default {
   font-size: 0.25rem;
   font-weight: 600;
 }
+:deep(.ant-tree-node-content-wrapper) {
+  min-width: 0;
+}
 .titleContext {
   display: flex;
   align-items: center;
+  .nodeName {
+    padding-left: 0.4em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+@media (max-width: 500px) {
+  .myBookmark {
+    font-size: 0.18rem;
+  }
+  :deep(.ant-tree-indent-unit) {
+    width: 0.12rem;
+  }
 }
 </style>

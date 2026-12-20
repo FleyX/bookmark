@@ -5,12 +5,11 @@ import com.fanxb.bookmark.business.user.vo.EmailUpdateBody;
 import com.fanxb.bookmark.business.user.vo.UpdatePasswordBody;
 import com.fanxb.bookmark.business.user.vo.UsernameBody;
 import com.fanxb.bookmark.common.entity.Result;
-import com.fanxb.bookmark.common.entity.po.User;
-import com.fanxb.bookmark.common.util.UserContextHolder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Map;
 
 /**
  * 类功能简述：用户基本信息相关功能
@@ -94,9 +93,8 @@ public class BaseInfoController {
      * @date 2021/3/14
      **/
     @PostMapping("/updateSearchEngine")
-    public Result updateSearchEngine(@RequestBody User user) {
-        user.setUserId(UserContextHolder.get().getUserId());
-        baseInfoService.changeDefaultSearchEngine(user);
+    public Result updateSearchEngine(@RequestBody Map<String, String> body) {
+        baseInfoService.changeDefaultSearchEngine(body.get("defaultSearchEngine"));
         return Result.success(null);
     }
 }

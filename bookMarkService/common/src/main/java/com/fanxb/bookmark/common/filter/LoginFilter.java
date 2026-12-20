@@ -10,6 +10,7 @@ import com.fanxb.bookmark.common.permission.PermissionRegistry;
 import com.fanxb.bookmark.common.service.LoginUserLogService;
 import com.fanxb.bookmark.common.service.UserStateService;
 import com.fanxb.bookmark.common.util.JsonUtil;
+import com.fanxb.bookmark.common.util.HashUtil;
 import com.fanxb.bookmark.common.util.JwtUtil;
 import com.fanxb.bookmark.common.util.StringUtil;
 import com.fanxb.bookmark.common.util.UserContextHolder;
@@ -29,6 +30,7 @@ import org.springframework.web.util.UrlPathHelper;
 
 import java.io.IOException;
 import java.util.Locale;
+import java.util.Date;
 import java.util.Map;
 
 /**
@@ -107,7 +109,9 @@ public class LoginFilter implements Filter {
                 UserContext userContext = UserContextHolder.get();
                 //一次实时查询同时确认账号存在与管理员身份，不使用进程内缓存
                 adminStatus = commonUserDao.selectAdminStatusByUserId(userContext.getUserId());
-                if (adminStatus == null) {
+                // 公共 URL（如首页 Pin）也会使用身份，失效会话仅可访问访客数据。
+                if (adminStatus == null || userStateService.isSessionRevoked(userContext.getSessionId())
+                        || !userStateService.checkUserState(userContext.getUserId(), userContext.getJwtIssuedAt())) {
                     UserContextHolder.remove();
                     login = false;
                 }
@@ -118,12 +122,6 @@ public class LoginFilter implements Filter {
                 return;
             }
             if (!login) {
-                this.writeResult(response, new Result(NoLoginException.CODE, NoLoginException.MESSAGE, null));
-                return;
-            }
-            //禁用账号、管理员重置密码后，旧 JWT 按未登录处理
-            UserContext userContext = UserContextHolder.get();
-            if (!userStateService.checkUserState(userContext.getUserId(), userContext.getJwtIssuedAt())) {
                 this.writeResult(response, new Result(NoLoginException.CODE, NoLoginException.MESSAGE, null));
                 return;
             }
@@ -166,11 +164,16 @@ public class LoginFilter implements Filter {
             context.setJwt(jwt);
             context.setUserId(userId);
             Claim issuedAt = map.get("iat");
-            context.setJwtIssuedAt(issuedAt == null ? null : issuedAt.asDate());
+            Date issuedDate = issuedAt == null ? null : issuedAt.asDate();
+            context.setJwtIssuedAt(map.containsKey("iatMs") ? new Date(map.get("iatMs").asLong()) : issuedDate);
+            context.setJwtExpiresAt(map.get("exp").asDate());
+            // 兼容没有 jti 的旧版令牌，不在 Redis 中保存凭据。
+            context.setSessionId(map.containsKey("jti") ? map.get("jti").asString()
+                    : HashUtil.hash(jwt.substring(0, jwt.lastIndexOf('.')), "SHA-256"));
             UserContextHolder.set(context);
             return true;
         } catch (Exception e) {
-            log.info("jwt解密失败：{},原因：{}", jwt, e.getMessage());
+            log.debug("JWT 校验失败：{}", e.getClass().getSimpleName());
             return false;
         }
     }

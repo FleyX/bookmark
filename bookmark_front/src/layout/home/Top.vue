@@ -35,7 +35,7 @@
 <script>
 import { mapState } from "pinia";
 import { useGlobalConfigStore } from "@/store/globalConfig";
-import { logoutClear } from "@/store/index";
+import { logout } from "@/store/index";
 export default {
   name: "homeTop",
   computed: {
@@ -44,7 +44,7 @@ export default {
   methods: {
     async menuClick(item) {
       if (item.key == "logout") {
-        await logoutClear();
+        await logout();
       }
     },
   },

@@ -31,6 +31,7 @@ chrome.runtime.onMessage.addListener(function (data, sender) {
 
 chrome.storage.onChanged.addListener(function (changes, areaName) {
   if (areaName === "local" && Object.prototype.hasOwnProperty.call(changes, "token")) {
+    searchInput.value = "";
     loadBookmarks();
   }
 });

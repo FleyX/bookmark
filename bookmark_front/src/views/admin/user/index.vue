@@ -116,6 +116,10 @@
       :title="`重置密码 - ${currentUser.username || ''}`"
       :width="480"
       :confirm-loading="passwordSaving"
+      :cancel-button-props="{ disabled: passwordSaving }"
+      :closable="!passwordSaving"
+      :keyboard="!passwordSaving"
+      :mask-closable="!passwordSaving"
       ok-text="重置密码"
       cancel-text="取消"
       destroy-on-close
@@ -129,10 +133,10 @@
         :label-col="{ span: 5 }"
         :wrapper-col="{ span: 18 }">
         <a-form-item label="新密码" name="password">
-          <a-input-password v-model:value="passwordForm.password" placeholder="请输入新密码" />
+          <a-input-password :disabled="passwordSaving" v-model:value="passwordForm.password" placeholder="请输入新密码" />
         </a-form-item>
         <a-form-item label="确认密码" name="confirm">
-          <a-input-password v-model:value="passwordForm.confirm" placeholder="请再次输入新密码" />
+          <a-input-password :disabled="passwordSaving" v-model:value="passwordForm.confirm" placeholder="请再次输入新密码" />
         </a-form-item>
       </a-form>
     </a-modal>
@@ -172,6 +176,8 @@ export default {
       keyword: "",
       searchedKeyword: "",
       list: [],
+      listRequest: 0,
+      listFailed: false,
       loading: false,
       pagination: {
         current: 1,
@@ -219,13 +225,17 @@ export default {
       passwordSaving: false,
       passwordForm: { password: "", confirm: "" },
       passwordRules: {
-        password: [{ required: true, whitespace: true, message: "请输入新密码", trigger: "blur" }],
+        password: [
+          { required: true, whitespace: true, message: "请输入新密码", trigger: "blur" },
+          { pattern: /^\w{6,18}$/, message: "密码为6-18位数字、字母或下划线", trigger: "blur" },
+        ],
         confirm: [{ validator: validatePasswordConfirm, trigger: "blur" }],
       },
     };
   },
   computed: {
     emptyText() {
+      if (this.listFailed) return "用户列表加载失败，请重新搜索";
       return this.searchedKeyword ? "未找到匹配结果，请调整关键词" : "暂无用户数据";
     },
     detailTitle() {
@@ -240,19 +250,26 @@ export default {
   },
   methods: {
     async loadList() {
+      const request = ++this.listRequest;
       this.loading = true;
+      this.listFailed = false;
       try {
         const data = await HttpUtil.get("/user/manage/page", {
           pageNum: this.pagination.current,
           pageSize: this.pagination.pageSize,
-          keyword: this.keyword.trim(),
+          keyword: this.searchedKeyword,
         });
+        if (request !== this.listRequest) return;
         this.list = data.list || [];
         this.pagination.total = data.total || 0;
       } catch (err) {
+        if (request !== this.listRequest) return;
+        this.list = [];
+        this.pagination.total = 0;
+        this.listFailed = true;
         console.error(err);
       } finally {
-        this.loading = false;
+        if (request === this.listRequest) this.loading = false;
       }
     },
     search() {
@@ -300,12 +317,14 @@ export default {
       this.$nextTick(() => this.$refs.profileFormRef?.clearValidate());
     },
     async saveProfile() {
+      if (this.profileSaving) return;
+      this.profileSaving = true;
       try {
         await this.$refs.profileFormRef.validate();
       } catch {
+        this.profileSaving = false;
         return;
       }
-      this.profileSaving = true;
       const { username, email, password } = this.profileForm;
       try {
         if (this.profileMode === "create") {
@@ -351,17 +370,19 @@ export default {
       this.detailVisible = true;
       this.detailLoading = true;
       try {
-        this.detail = await HttpUtil.get("/user/manage/detail", { userId: record.userId });
+        const detail = await HttpUtil.get("/user/manage/detail", { userId: record.userId });
+        if (this.currentUser.userId === record.userId) this.detail = detail;
       } catch (err) {
+        if (this.currentUser.userId === record.userId) this.detailVisible = false;
         console.error(err);
       } finally {
-        this.detailLoading = false;
+        if (this.currentUser.userId === record.userId) this.detailLoading = false;
       }
     },
     toggleStatus(record) {
       const status = record.status === 1 ? 0 : 1;
       this.$confirm({
-        title: status === 0 ? "确认禁用该用户？" : "确认启用该用户？",
+        title: `确认${status === 0 ? "禁用" : "启用"}用户 ${record.username}（ID ${record.userId}）？`,
         content: status === 0 ? "禁用后该用户将立即无法使用，已登录状态最长 60 秒内失效" : "",
         onOk: async () => {
           await HttpUtil.post("/user/manage/status", null, { userId: record.userId, status });
@@ -373,17 +394,14 @@ export default {
     toggleAdmin(record) {
       const isAdmin = !record.isAdmin;
       this.$confirm({
-        title: isAdmin ? "确认授予管理员身份？" : "确认撤销管理员身份？",
+        title: `确认${isAdmin ? "授予" : "撤销"} ${record.username}（ID ${record.userId}）的管理员身份？`,
         content: isAdmin ? "授予后该账号将拥有全部管理后台权限。" : "撤销后该账号将无法访问管理后台；最后一名可登录管理员不能被撤销。",
         onOk: async () => {
           await HttpUtil.post("/user/manage/admin", null, { userId: record.userId, isAdmin });
           const globalConfig = useGlobalConfigStore();
           if (globalConfig.userInfo && globalConfig.userInfo.userId === record.userId) {
             globalConfig.userInfo.isAdmin = isAdmin;
-            record.isAdmin = isAdmin;
-            if (this.detail.userId === record.userId) {
-              this.detail.isAdmin = isAdmin;
-            }
+            if (!isAdmin) await this.$router.replace("/");
             this.$message.success("操作成功");
             return;
           }
@@ -401,7 +419,7 @@ export default {
       const globalConfig = useGlobalConfigStore();
       const deletingSelf = globalConfig.userInfo?.userId === record.userId;
       this.$confirm({
-        title: "确认永久删除该用户？",
+        title: `确认永久删除用户 ${record.username}（ID ${record.userId}）？`,
         content: "账号、书签、目录、首页 Pin、个人搜索引擎设置和通知记录将永久删除，反馈内容保留但解除账号关联。此操作不可恢复。",
         okText: "永久删除",
         okType: "danger",
@@ -437,12 +455,14 @@ export default {
       });
     },
     async savePassword() {
+      if (this.passwordSaving) return;
+      this.passwordSaving = true;
       try {
         await this.$refs.passwordFormRef.validate();
       } catch {
+        this.passwordSaving = false;
         return;
       }
-      this.passwordSaving = true;
       try {
         await HttpUtil.post("/user/manage/resetPassword", null, { userId: this.currentUser.userId, password: this.passwordForm.password });
         this.$message.success("重置成功");

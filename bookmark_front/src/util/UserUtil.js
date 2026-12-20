@@ -1,17 +1,14 @@
-/**
- * 检查jwt是否有效
- */
-export function checkJwtValid(token) {
+/** 仅用于浏览器界面判断到期时间，身份始终由服务器校验。 */
+export function jwtExpiresAt(token) {
   try {
-    if (token && token.trim().length > 0) {
-      //检查token是否还有效
-      let content = JSON.parse(window.atob(token.split(".")[1]));
-      if (content.exp > Date.now() / 1000) {
-        return true;
-      }
-    }
-  } catch (err) {
-    console.error(err);
+    const payload = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const expiry = JSON.parse(window.atob(payload)).exp;
+    return Number.isFinite(expiry) ? expiry * 1000 : 0;
+  } catch {
+    return 0;
   }
-  return false;
+}
+
+export function checkJwtValid(token) {
+  return !!token && jwtExpiresAt(token) > Date.now();
 }

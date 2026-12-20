@@ -18,18 +18,19 @@ export default {
 @import (reference) "../../assets/global.less";
 .main {
   width: 100%;
-  height: 100vh;
+  min-height: 100vh;
+  flex-direction: column;
+  gap: 0.12rem;
+  padding: 0.12rem 0;
   display: flex;
   justify-content: center;
   align-items: center;
 
   .ico {
-    position: fixed;
-    left: 5%;
-    top: 5%;
-    width: 2rem;
+    display: block;
+    width: min(2rem, 52vw);
   }
-  @media screen and (max-width: 500px) {
+  @media screen and (max-width: 499px) {
     .main-body {
       min-width: 100%;
     }
@@ -42,7 +43,8 @@ export default {
   }
 
   .main-body {
-    // min-height: 3.5rem;
+    max-width: 100%;
+    overflow-wrap: anywhere;
     background-color: @publicBgColor;
     border-radius: 5px;
     padding: 0.1rem;

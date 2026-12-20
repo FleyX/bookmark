@@ -6,6 +6,7 @@ import com.fanxb.bookmark.business.user.service.UserService;
 import com.fanxb.bookmark.business.user.vo.OauthBody;
 import com.fanxb.bookmark.common.entity.po.User;
 import com.fanxb.bookmark.common.exception.FormDataException;
+import com.fanxb.bookmark.common.exception.CustomException;
 import com.fanxb.bookmark.common.util.HttpUtil;
 import com.fanxb.bookmark.common.util.JwtUtil;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,6 +30,8 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -93,7 +96,42 @@ class OauthServiceImplTest {
         ArgumentCaptor<User> captor = ArgumentCaptor.forClass(User.class);
         verify(userDao).addOne(captor.capture());
         assertFalse(captor.getValue().getIsAdmin());
+        assertEquals(123L, captor.getValue().getGithubId());
         verify(searchEngineService).newUserInit(1);
+    }
+
+    @Test
+    void testPrivateEmailCannotMatchUnrelatedAccount() {
+        try (MockedStatic<HttpUtil> httpUtil = mockStatic(HttpUtil.class)) {
+            httpUtil.when(() -> HttpUtil.getObj(anyString(), anyMap(), anyBoolean())).thenReturn(
+                    MAPPER.createObjectNode().put("access_token", "test"), MAPPER.createObjectNode().put("id", 123L).putNull("email"));
+            assertThrows(FormDataException.class, () -> oauthService.oAuthCheck(buildBody()));
+            verify(userDao, never()).selectByUsernameOrEmail(any(), any());
+            verify(userDao, never()).addOne(any());
+        }
+    }
+
+    @Test
+    void testMissingTokenFailsBeforeDatabaseLookup() {
+        try (MockedStatic<HttpUtil> httpUtil = mockStatic(HttpUtil.class)) {
+            httpUtil.when(() -> HttpUtil.getObj(anyString(), anyMap(), anyBoolean())).thenReturn(MAPPER.createObjectNode());
+            assertThrows(CustomException.class, () -> oauthService.oAuthCheck(buildBody()));
+            verifyNoInteractions(userDao);
+        }
+    }
+
+    @Test
+    void testLinkedAccountKeepsLocalEmail() {
+        User existing = buildGithubUser(1);
+        existing.setEmail("local@example.invalid");
+        when(userDao.selectByUserIdOrGithubId(null, 123L)).thenReturn(existing);
+        try (MockedStatic<HttpUtil> httpUtil = mockStatic(HttpUtil.class);
+             MockedStatic<JwtUtil> jwtUtil = mockStatic(JwtUtil.class)) {
+            mockGithub(httpUtil);
+            jwtUtil.when(() -> JwtUtil.encode(anyMap(), anyString(), anyLong())).thenReturn("token");
+            assertEquals("token", oauthService.oAuthCheck(buildBody()));
+            verify(userDao, never()).updateEmailAndGithubId(any());
+        }
     }
 
     private void mockGithub(MockedStatic<HttpUtil> httpUtil) {

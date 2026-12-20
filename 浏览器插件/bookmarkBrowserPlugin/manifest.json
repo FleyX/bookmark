@@ -37,6 +37,7 @@
   "content_scripts": [
     {
       "matches": ["https://bm.fleyx.com/*"],
+      "run_at": "document_start",
       "js": ["static/js/config.js", "static/js/content.js"]
     }
   ]

@@ -30,6 +30,9 @@ public interface BookmarkDao extends BaseMapper<Bookmark> {
      */
     void insertOne(Bookmark node);
 
+    /** 批量写入已生成检索字段的导入书签 */
+    void insertImportedLinks(@Param("links") List<Bookmark> links);
+
     /**
      * Description: 根据用户名和name获取节点id
      *
@@ -121,6 +124,9 @@ public interface BookmarkDao extends BaseMapper<Bookmark> {
      * @date 2019/7/12 14:13
      */
     void deleteUserFolder(@Param("userId") int userId, @Param("path") String path);
+
+    /** 锁定批量删除列表中的普通书签，目录须单独验证路径。 */
+    List<Integer> getLeafIdsForUpdate(@Param("userId") int userId, @Param("bookmarkIds") List<Integer> bookmarkIds);
 
     /**
      * Description: 删除用户书签
@@ -268,14 +274,15 @@ public interface BookmarkDao extends BaseMapper<Bookmark> {
      * 获取某用户无icon的条目
      *
      * @param userId userId
-     * @param start  开始
+     * @param lastId 上一批末条书签 ID
      * @param size   数量
-     * @return java.util.List<com.fanxb.bookmark.common.entity.po.Bookmark>
      * @author fanxb
-     * @date 2021/8/20 下午12:02
      */
-    @Select("select userId,bookmarkId,url,icon from bookmark where userId=#{userId} and icon='' order by bookmarkId asc limit #{start},#{size}")
-    List<Bookmark> selectUserNoIcon(@Param("userId") int userId, @Param("start") int start, @Param("size") int size);
+    @Select("select bookmarkId,url from bookmark where userId=#{userId} and type=0 and icon='' " +
+            "and bookmarkId>#{lastId} order by bookmarkId asc limit #{size}")
+    List<Bookmark> selectUserNoIcon(@Param("userId") int userId, @Param("lastId") int lastId, @Param("size") int size);
+
+    int fillMissingIcons(@Param("userId") int userId, @Param("list") List<Bookmark> list);
 
     /**
      * 更新icon
@@ -296,8 +303,7 @@ public interface BookmarkDao extends BaseMapper<Bookmark> {
      * @author fanxb
      * @date 2021/8/20 上午11:58
      */
-    @Select("select bookmarkId,path from bookmark where userId=#{userId}")
-    List<Bookmark> selectBookmarkIdPathByUserId(int userId);
+    List<Bookmark> selectBookmarkIdPathByUserId(@Param("userId") int userId, @Param("lock") boolean lock);
 
     /**
      * 统计某个用户的书签数量（不含文件夹）

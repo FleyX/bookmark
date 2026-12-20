@@ -12,6 +12,7 @@ export default {
     let body = {
       type: "github",
       code: this.$route.query.code,
+      state: this.$route.query.state,
     };
     window.localStorage.setItem("oauthMessage", JSON.stringify(body));
   },

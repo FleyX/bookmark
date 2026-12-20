@@ -33,7 +33,7 @@
 
         <a-form-item>
           <div class="btns">
-            <a-button type="primary" block @click="submit">重置</a-button>
+            <a-button type="primary" block :loading="loading" @click="submit">重置</a-button>
             <router-link to="login" replace>返回登陆</router-link>
           </div>
         </a-form-item>
@@ -43,6 +43,7 @@
 </template>
 
 <script>
+import { logoutClear } from "@/store/index";
 import PublicSwitch from "@/components/public/Switch.vue";
 import httpUtil from "@/util/HttpUtil.js";
 import { LockOutlined, MailOutlined } from "@ant-design/icons-vue";
@@ -67,6 +68,7 @@ export default {
     return {
       countDown: 0, //小于等于0说明可点击获取验证码
       timer: null,
+      loading: false,
       form: {
         email: "",
         password: "",
@@ -76,6 +78,8 @@ export default {
       rules: {
         authCode: [{ required: true, min: 6, max: 6, message: "请输入6位验证码", trigger: "change" }],
         email: [
+          { required: true, message: "请输入邮箱", trigger: "blur" },
+          { max: 40, message: "邮箱最长40位", trigger: "change" },
           {
             pattern:
               /^(([^<>()[\]\\.,;:\s@"]+(\.[^<>()[\]\\.,;:\s@"]+)*)|(".+"))@((\[[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\])|(([a-zA-Z\-0-9]+\.)+[a-zA-Z]{2,}))$/,
@@ -91,6 +95,9 @@ export default {
       },
     };
   },
+  beforeUnmount() {
+    clearInterval(this.timer);
+  },
   methods: {
     async getAuthCode() {
       try {
@@ -98,6 +105,7 @@ export default {
       } catch {
         return;
       }
+      if (this.countDown > 0) return;
       try {
         this.countDown = 60;
         if (this.timer != null) {
@@ -117,14 +125,23 @@ export default {
       }
     },
     async submit() {
+      if (this.loading) return;
+      this.loading = true;
       try {
         await this.$refs.resetPassword.validate();
+        await httpUtil.post("/user/resetPassword", null, this.form);
+        if (window.jwtToken) {
+          // 仅重置了当前账号时才会失效，通知其他标签页同步清理。
+          const current = await httpUtil.get("/user/currentUserInfo", null, false).catch(() => null);
+          if (current === undefined) await logoutClear();
+        }
+        this.$message.success("重置成功");
+        await this.$router.replace("login");
       } catch {
-        return;
+        // 失败后保留输入，允许直接重试。
+      } finally {
+        this.loading = false;
       }
-      await httpUtil.post("/user/resetPassword", null, this.form);
-      this.$message.success("重置成功");
-      this.$router.replace("login");
     },
   },
 };
@@ -140,6 +157,9 @@ export default {
   .authCodeGroup {
     display: flex;
     justify-content: space-between;
+    input {
+      min-width: 0;
+    }
   }
   .btns {
     display: flex;

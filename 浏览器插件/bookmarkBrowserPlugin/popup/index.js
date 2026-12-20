@@ -10,12 +10,18 @@ var VERSION_QUERY_TIMEOUT_MS = 8000;
 var installedVersion = chrome.runtime.getManifest().version;
 var sidePanelWindowId = null;
 var sidePanelOpening = false;
+var sessionRequestId = 0;
 
 login.href = bookmarkHost + "/manage/sso/auth";
 document.getElementById("version").textContent = installedVersion;
 document.getElementById("about").href = bookmarkHost + "/public/about";
 document.getElementById("openBookmark").href = bookmarkHost + "/";
 newestVersion.href = bookmarkHost + "/static/bookmarkBrowserPlugin.zip";
+chrome.storage.onChanged.addListener(function (changes, area) {
+  if (area === "local" && changes.token && (changes.token.newValue || !logout.disabled)) {
+    refreshSession();
+  }
+});
 refreshSession();
 refreshLatestVersion();
 resolveSidePanelWindow();
@@ -142,9 +148,11 @@ function compareVersion (a, b) {
  * 读取后台登录状态
  */
 async function refreshSession () {
+  let requestId = ++sessionRequestId;
   hideSessionActions();
   setSessionStatus("正在读取登录状态...");
   let res = await sendToBg("getToken");
+  if (requestId !== sessionRequestId) return;
   if (res && res.ok) {
     renderSession(res.authenticated);
     setSessionStatus("");
@@ -158,13 +166,15 @@ async function refreshSession () {
  * 退出登录
  */
 logout.addEventListener("click", async () => {
+  let requestId = ++sessionRequestId;
   logout.disabled = true;
   setSessionStatus("正在退出登录...");
   let res = await sendToBg("clearToken");
   logout.disabled = false;
+  if (requestId !== sessionRequestId) return;
   if (res && res.ok && !res.authenticated) {
     renderSession(false);
-    setSessionStatus("已退出登录");
+    setSessionStatus(res.revoked ? "已退出登录" : "已在本机退出，未能通知服务器");
   } else {
     renderSession(true);
     setSessionStatus("退出失败，请重试", true);

@@ -13,6 +13,10 @@ import com.fanxb.bookmark.common.constant.CommonConstant;
 import com.fanxb.bookmark.common.constant.NumberConstant;
 import com.fanxb.bookmark.common.constant.RedisConstant;
 import com.fanxb.bookmark.common.entity.MailInfo;
+import com.fanxb.bookmark.common.entity.UserContext;
+import com.fanxb.bookmark.common.service.UserStateService;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.dao.DuplicateKeyException;
 import com.fanxb.bookmark.common.entity.po.User;
 import com.fanxb.bookmark.common.exception.FormDataException;
 import com.fanxb.bookmark.common.util.*;
@@ -23,7 +27,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.File;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
@@ -53,12 +56,16 @@ public class UserServiceImpl implements UserService {
     private final UserDao userDao;
     private final StringRedisTemplate redisTemplate;
     private final BookmarkApi bookmarkApi;
+    private final UserStateService userStateService;
+    private static final DefaultRedisScript<Long> CONSUME_CODE = new DefaultRedisScript<>(
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end", Long.class);
 
     @Autowired
-    public UserServiceImpl(UserDao userDao, StringRedisTemplate redisTemplate, BookmarkApi bookmarkApi) {
+    public UserServiceImpl(UserDao userDao, StringRedisTemplate redisTemplate, BookmarkApi bookmarkApi, UserStateService userStateService) {
         this.userDao = userDao;
         this.redisTemplate = redisTemplate;
         this.bookmarkApi = bookmarkApi;
+        this.userStateService = userStateService;
     }
 
     /**
@@ -70,9 +77,8 @@ public class UserServiceImpl implements UserService {
      */
     public void sendAuthCode(String email) {
         MailInfo info = new MailInfo();
-        info.setSubject("签签世界注册验证码");
+        info.setSubject("签签世界重置密码验证码");
         String code = StringUtil.getRandomString(6, 2);
-        info.setContent("欢迎注册 签签世界 ，本次验证码");
         info.setContent(code + " 是您的验证码，注意验证码有效期为15分钟哦！");
         info.setReceiver(email);
         if (CommonConstant.isDev) {
@@ -94,12 +100,7 @@ public class UserServiceImpl implements UserService {
     public String register(RegisterBody body) {
         User user = userDao.selectByUsernameOrEmail(body.getUsername(), body.getEmail());
         if (user != null) {
-            if (user.getUsername().equals(body.getUsername())) {
-                throw new FormDataException("用户名已经被注册");
-            }
-            if (user.getEmail().equals(body.getEmail())) {
-                throw new FormDataException("邮箱已经被注册");
-            }
+            throw new FormDataException(user.getUsername().equalsIgnoreCase(body.getUsername()) ? "用户名已经被注册" : "邮箱已经被注册");
         }
         user = new User();
         user.setUsername(body.getUsername());
@@ -110,7 +111,11 @@ public class UserServiceImpl implements UserService {
         user.setLastLoginTime(System.currentTimeMillis());
         user.setVersion(0);
         user.setIsAdmin(false);
-        userDao.addOne(user);
+        try {
+            userDao.addOne(user);
+        } catch (DuplicateKeyException e) {
+            throw new FormDataException("用户名或邮箱已经被注册");
+        }
         searchEngineService.newUserInit(user.getUserId());
         Map<String, String> data = new HashMap<>(1);
         data.put("userId", String.valueOf(user.getUserId()));
@@ -181,19 +186,35 @@ public class UserServiceImpl implements UserService {
      * @author fanxb
      * @date 2019/7/9 19:59
      */
+    @Transactional(rollbackFor = Exception.class)
     public void resetPassword(RegisterBody body) {
-        User user = userDao.selectByUsernameOrEmail(body.getEmail(), body.getEmail());
+        if (body.getPassword() == null || !body.getPassword().matches("\\w{6,18}")) {
+            throw new FormDataException("密码为6-18位数字、字母或下划线");
+        }
+        User user = userDao.selectByUsernameOrEmail(null, body.getEmail());
         if (user == null) {
             throw new FormDataException("用户不存在");
         }
         String codeKey = CommonConstant.authCodeKey(body.getEmail());
-        String realCode = RedisUtil.get(codeKey, String.class);
-        if (StringUtil.isEmpty(realCode) || (!realCode.equals(body.getAuthCode()))) {
+        if (StringUtil.isEmpty(body.getAuthCode()) || !Long.valueOf(1).equals(
+                redisTemplate.execute(CONSUME_CODE, List.of(codeKey), body.getAuthCode()))) {
             throw new FormDataException("验证码错误");
         }
-        RedisUtil.delete(codeKey);
-        String newPassword = HashUtil.getPassword(body.getPassword());
-        userDao.resetPassword(newPassword, body.getEmail());
+        userDao.resetPassword(HashUtil.getPassword(body.getPassword()), body.getEmail());
+        userStateService.markPasswordReset(user.getUserId());
+        redisTemplate.delete(List.of(RedisConstant.getUserFailCountKey(user.getUsername()), RedisConstant.getUserFailCountKey(user.getEmail())));
+    }
+
+    public void logout() {
+        UserContext context = UserContextHolder.get();
+        userStateService.revokeSession(context.getSessionId(), context.getJwtExpiresAt());
+    }
+
+    // 插件与网页独立退出，插件登录不延长已有会话的有效期。
+    public String pluginSession() {
+        UserContext context = UserContextHolder.get();
+        long ttl = context.getJwtExpiresAt().getTime() - System.currentTimeMillis();
+        return JwtUtil.encode(Map.of("userId", String.valueOf(context.getUserId())), CommonConstant.jwtSecret, ttl);
     }
 
     /**
@@ -216,18 +237,21 @@ public class UserServiceImpl implements UserService {
      * @param file file
      * @return 访问路径
      */
+    @Transactional(rollbackFor = Exception.class)
     public String updateIcon(MultipartFile file) throws Exception {
-        if (file.getSize() / NumberConstant.K_SIZE > ICON_SIZE) {
+        if (file.getSize() > ICON_SIZE * NumberConstant.K_SIZE) {
             throw new FormDataException("文件大小超过限制");
         }
         int userId = UserContextHolder.get().getUserId();
         String fileName = file.getOriginalFilename();
-        assert fileName != null;
-        String path = Paths.get(FileConstant.iconPath, userId + "." + System.currentTimeMillis() + fileName.substring(fileName.lastIndexOf("."))).toString();
+        if (file.isEmpty() || fileName == null || !fileName.matches("(?i).+\\.(png|jpe?g|gif|webp|bmp|ico|avif)")) {
+            throw new FormDataException("请选择有效的头像图片");
+        }
+        String path = FileConstant.ICON_PATH + "/" + userId + "." + System.currentTimeMillis() + fileName.substring(fileName.lastIndexOf("."));
         Path realPath = Paths.get(CommonConstant.fileSavePath, path);
         FileUtil.ensurePathExist(realPath.getParent().toString());
         file.transferTo(realPath);
-        path = File.separator + path;
+        path = "/" + path;
         userDao.updateUserIcon(userId, path);
         return path;
     }

@@ -26,7 +26,7 @@
 <script>
 import { mapState } from "pinia";
 import { useGlobalConfigStore } from "@/store/globalConfig";
-import { logoutClear } from "@/store/index";
+import { logout } from "@/store/index";
 export default {
   name: "manageTop",
   computed: {
@@ -35,7 +35,7 @@ export default {
   methods: {
     async menuClick({ key }) {
       if (key === "logout") {
-        await logoutClear();
+        await logout();
         this.$router.replace("/public/login");
       } else if (key === "personSpace") {
         this.$router.push("/manage/personSpace/userInfo");

@@ -3,6 +3,7 @@ package com.fanxb.bookmark.business.user.vo;
 import com.fanxb.bookmark.business.user.constant.ValidatedConstant;
 import lombok.Data;
 
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 
 /**
@@ -16,6 +17,7 @@ import jakarta.validation.constraints.Pattern;
 public class UpdatePasswordBody {
 
     private String oldPassword;
+    @NotBlank(message = "不能为空")
     @Pattern(regexp = ValidatedConstant.PASSWORD_REG, message = ValidatedConstant.PASSWORD_MESSAGE)
     private String password;
 }

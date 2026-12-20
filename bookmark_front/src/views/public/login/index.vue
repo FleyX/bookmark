@@ -24,7 +24,7 @@
 
         <a-form-item>
           <div class="btns">
-            <a-button type="primary" block @click="submit">登录</a-button>
+            <a-button type="primary" block :loading="loading" @click="submit">登录</a-button>
           </div>
           <div class="thirdPart">
             <span>第三方登陆</span>
@@ -40,7 +40,6 @@
 
 <script>
 import PublicSwitch from "@/components/public/Switch.vue";
-import httpUtil from "@/util/HttpUtil.js";
 import HttpUtil from "@/util/HttpUtil.js";
 import { replaceSession } from "@/store/index";
 import { GithubOutlined, LockOutlined, UserOutlined } from "@ant-design/icons-vue";
@@ -71,67 +70,80 @@ export default {
         ],
       },
       loading: false, //是否加载中
-      oauthLogining: false, //true:正在进行oauth后台操作
+      oauthState: null,
       page: null, //oauth打开的页面实例
-      redirect: null,
     };
   },
-  async created() {
-    window.addEventListener("storage", this.storageDeal.bind(this));
-    if (this.$route.query.to) {
-      this.redirect = atob(this.$route.query.to);
-    }
+  created() {
+    window.addEventListener("storage", this.storageDeal);
   },
   unmounted() {
     window.removeEventListener("storage", this.storageDeal);
+    this.page?.close();
   },
   methods: {
+    async completeLogin(token) {
+      await replaceSession(token);
+      const { redirect, to } = this.$route.query;
+      let target = redirect;
+      if (!target && to) {
+        try {
+          target = atob(to);
+        } catch {
+          target = "/";
+        }
+      }
+      await this.$router.replace(typeof target === "string" && /^\/(?![/\\])/.test(target) ? target : "/");
+    },
     async submit() {
+      if (this.loading) return;
+      this.loading = true;
       try {
         await this.$refs.loginForm.validate();
+        const token = await HttpUtil.post("/user/login", null, this.form);
+        await this.completeLogin(token);
       } catch {
-        return;
-      }
-      try {
-        this.loading = true;
-        let token = await httpUtil.post("/user/login", null, this.form);
-        await replaceSession(token);
-        this.$router.replace(this.redirect ? this.redirect : "/");
+        // 表单及 HttpUtil 已展示具体错误。
       } finally {
         this.loading = false;
       }
     },
     toGithub() {
-      let redirect = window.location.origin + "/public/oauth/github";
-      let clientId = import.meta.env.VITE_GITHUB_CLIENT_ID || "";
-      this.page = window.open(`https://github.com/login/oauth/authorize?client_id=${clientId}&redirect_uri=${redirect}`);
+      if (this.loading) return;
+      this.page?.close();
+      this.oauthState = window.crypto.getRandomValues(new Uint32Array(4)).join("-");
+      const query = new window.URLSearchParams({
+        client_id: import.meta.env.VITE_GITHUB_CLIENT_ID || "",
+        redirect_uri: window.location.origin + "/public/oauth/github",
+        state: this.oauthState,
+      });
+      this.page = window.open("https://github.com/login/oauth/authorize?" + query);
+      if (!this.page) this.$message.error("无法打开 GitHub，请允许弹窗后重试");
     },
-    async storageDeal(e) {
-      console.log(e);
-      if (e.key === "oauthMessage") {
-        if (this.page != null) {
-          this.page.close();
-        }
-        window.localStorage.removeItem("oauthMessage");
-        await this.oauthLogin(e.newValue);
-      }
-    },
-    async oauthLogin(form) {
-      if (this.loading) {
-        console.error("正在请求中", form);
+    async storageDeal(event) {
+      if (event.key !== "oauthMessage" || !event.newValue || !this.oauthState) return;
+      let form;
+      try {
+        form = JSON.parse(event.newValue);
+      } catch {
         return;
       }
-      form = JSON.parse(form);
+      if (form?.state !== this.oauthState) return;
+      this.oauthState = null;
+      this.page?.close();
+      window.localStorage.removeItem("oauthMessage");
       if (!form.code) {
-        this.$message.error("您已拒绝，无法继续登陆");
+        this.$message.error("已取消 GitHub 授权，可重新登录");
         return;
       }
+      if (this.loading) return;
       try {
         this.loading = true;
         form.rememberMe = this.form.rememberMe;
-        let token = await HttpUtil.post("/user/oAuthLogin", null, form);
-        await replaceSession(token);
-        this.$router.replace("/");
+        const token = await HttpUtil.post("/user/oAuthLogin", null, form);
+        await this.completeLogin(token);
+      } catch {
+        // 失败后保留登录表单，可重新授权。
       } finally {
         this.loading = false;
       }

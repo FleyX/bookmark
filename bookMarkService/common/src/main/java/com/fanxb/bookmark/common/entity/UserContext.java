@@ -20,4 +20,6 @@ public class UserContext {
      * jwt 签发时间，旧 token 无该声明时为 null
      */
     private Date jwtIssuedAt;
+    private Date jwtExpiresAt;
+    private String sessionId;
 }

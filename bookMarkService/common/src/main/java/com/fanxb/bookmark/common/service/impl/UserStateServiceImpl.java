@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 import java.util.Date;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 类功能简述：用户状态服务实现，标记写 Redis，读取结果进程内缓存
@@ -42,9 +43,21 @@ public class UserStateServiceImpl implements UserStateService {
             return false;
         }
         Long pwdResetTime = state.getPwdResetTime();
-        //无 iat 的旧 token 按签发时间 0 处理，重置过密码即失效；
-        //iat 为秒级精度，所在秒区间完全早于重置时刻才判失效，避免同秒签发的新 token 被误杀
-        return pwdResetTime == null || (jwtIssuedAt != null && (jwtIssuedAt.getTime() / 1000 + 1) * 1000 > pwdResetTime);
+        // 新令牌保留毫秒精度。旧版令牌只能判断到秒，重置同秒内的旧令牌一律失效。
+        return pwdResetTime == null || (jwtIssuedAt != null && jwtIssuedAt.getTime() >= pwdResetTime);
+    }
+
+    @Override
+    public boolean isSessionRevoked(String sessionId) {
+        return Boolean.TRUE.equals(redisTemplate.hasKey("REVOKED_SESSION:" + sessionId));
+    }
+
+    @Override
+    public void revokeSession(String sessionId, Date expiresAt) {
+        long ttl = expiresAt.getTime() - System.currentTimeMillis();
+        if (ttl > 0) {
+            redisTemplate.opsForValue().set("REVOKED_SESSION:" + sessionId, "1", ttl, TimeUnit.MILLISECONDS);
+        }
     }
 
     @Override
