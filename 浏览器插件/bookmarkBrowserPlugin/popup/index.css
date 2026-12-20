@@ -1,96 +1,146 @@
-/* 弹窗页面样式：宽度 320–344px，紧凑纵向布局，尺寸不进全局共享样式 */
-html,
+/* Chrome 根据内容确定弹窗宽度，不能再用初始视口宽度限制内容。 */
+:root {
+  width: 336px;
+  color-scheme: light dark;
+  --ext-accent: var(--popup-primary);
+  --popup-primary: #165fea;
+  --popup-primary-hover: #104fc9;
+  --popup-divider: #e6e9ef;
+  background: var(--ext-surface);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ext-bg: #293448;
+    --ext-surface: #181e29;
+    --ext-ink: #f2f5fa;
+    --ext-ink-muted: #b4bfd0;
+    --ext-border: #536179;
+    --ext-accent: #89baff;
+    --ext-danger: #ff9999;
+    --popup-divider: #394457;
+  }
+}
+
 body {
   background: var(--ext-surface);
 }
 
 .popup {
-  box-sizing: border-box;
-  width: 336px;
-  max-width: 100vw;
-  padding: 14px;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  background: var(--ext-surface);
+  padding: 16px;
+}
+
+.popup svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .popup-header {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin-bottom: 6px;
 }
 
 .popup-header img {
-  width: 22px;
-  height: 22px;
-  flex: none;
+  border-radius: 6px;
 }
 
 .popup-header h1 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--ext-ink);
+  margin: 0 auto 0 0;
+  font-size: 16px;
+  white-space: nowrap;
 }
 
-.popup-primary {
-  width: 100%;
+.popup-account {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.popup .ext-btn,
+.popup-account {
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.popup .popup-primary {
+  min-height: 46px;
+  border-radius: 9px;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.popup-primary svg {
+  width: 19px;
+  height: 19px;
+}
+
+.ext-btn--primary {
+  border-color: var(--popup-primary);
+  background: var(--popup-primary);
+}
+
+.ext-btn--primary:hover {
+  border-color: var(--popup-primary-hover);
+  background: var(--popup-primary-hover);
 }
 
 .popup-secondary {
   display: flex;
-  gap: 8px;
+  gap: 10px;
 }
 
 .popup-secondary .ext-btn {
   flex: 1;
-  min-width: 0;
-  padding-left: 6px;
-  padding-right: 6px;
-  white-space: nowrap;
+  min-height: 40px;
 }
 
-/* 账号区：视觉区隔的次级区域 */
-.popup-account {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 0 2px;
-  border-top: 1px solid var(--ext-border);
+.popup button:disabled {
+  cursor: not-allowed;
+  opacity: 1;
+  color: var(--ext-ink-muted);
+  background: var(--ext-bg);
+  border-color: var(--ext-border);
+  text-decoration: none;
 }
 
-.popup-account #logout {
-  padding: 4px 12px;
-  font-size: 13px;
-}
-
-/* 底部：版本 / 关于 / 更新入口 */
 .popup-footer {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--ext-border);
-}
-
-.popup-footer-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 8px;
-}
-
-.popup-version {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--popup-divider);
   font-size: 12px;
   color: var(--ext-ink-muted);
 }
 
+.popup-footer-row,
 .popup-update {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.popup-footer-row .ext-link {
+  color: inherit;
 }
 
 .popup-update--available .ext-status {
@@ -99,11 +149,9 @@ body {
 }
 
 .popup-update .ext-btn {
-  flex: none;
   padding: 4px 12px;
-  font-size: 13px;
 }
 
-#content {
-  margin: 0;
+.ext-status {
+  overflow-wrap: anywhere;
 }

@@ -1,5 +1,5 @@
 var login = document.getElementById("login");
-var action = document.getElementById("action");
+var logout = document.getElementById("logout");
 var feedback = document.getElementById("content");
 var sessionStatus = document.getElementById("sessionStatus");
 var updateRow = document.getElementById("updateRow");
@@ -150,15 +150,14 @@ async function refreshSession () {
     setSessionStatus("");
   } else {
     renderSession(false);
-    setSessionStatus("登录状态读取失败，请重新打开插件");
+    setSessionStatus("登录状态读取失败，请重新打开插件", true);
   }
 }
 
 /**
  * 退出登录
  */
-document.getElementById("logout").addEventListener("click", async () => {
-  let logout = document.getElementById("logout");
+logout.addEventListener("click", async () => {
   logout.disabled = true;
   setSessionStatus("正在退出登录...");
   let res = await sendToBg("clearToken");
@@ -168,7 +167,7 @@ document.getElementById("logout").addEventListener("click", async () => {
     setSessionStatus("已退出登录");
   } else {
     renderSession(true);
-    setSessionStatus("退出失败，请重试");
+    setSessionStatus("退出失败，请重试", true);
   }
 });
 
@@ -177,20 +176,22 @@ document.getElementById("logout").addEventListener("click", async () => {
  * @param {*} authenticated
  */
 function renderSession (authenticated) {
-  action.hidden = !authenticated;
+  logout.hidden = !authenticated;
   login.hidden = authenticated;
 }
 
 function hideSessionActions () {
-  action.hidden = true;
+  logout.hidden = true;
   login.hidden = true;
 }
 
 /**
  * 显示账号区状态，与会话加载/读取失败/退出反馈共用，不影响操作反馈区
- * @param {*} message
+ * @param {string} message
+ * @param {boolean} isError
  */
-function setSessionStatus (message) {
+function setSessionStatus (message, isError = false) {
+  sessionStatus.classList.toggle("ext-status--error", isError);
   sessionStatus.textContent = message;
   sessionStatus.hidden = message === "";
 }
