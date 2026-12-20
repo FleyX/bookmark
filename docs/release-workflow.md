@@ -8,9 +8,17 @@
 - 配置 Actions secrets `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`（可写 `docker.io/fleyx/bookmark`）和 `ACR_USERNAME`、`ACR_PASSWORD`（可写 `registry.cn-hangzhou.aliyuncs.com/az3/bookmark`）。允许工作流的 `GITHUB_TOKEN` 写入 Release。
 - 发布工具 `regctl` 用于在本地 OCI 目录和两个仓库之间保留原始多架构清单及所有层。工作流通过 `go install github.com/regclient/regclient/cmd/regctl@v0.8.3` 安装。离线逻辑测试使用 Node.js 24、Bash 和该命令，运行 `node --test scripts/release.test.mjs`，不需要仓库凭据。
 
+## 定版与确认
+
+以 Gitea 上数值最大的正式标签为基线，兼容历史两段式和无 `v` 前缀的标签。缺少的末段按零比较。先将 master 合入 dev 并处理冲突，再审核基线到目标 dev 提交的提交记录、代码差异、插件内容和数据库迁移。开发期间不提前改版。
+
+- 网页版采用三段式版本，严格高于基线和现存 `appVersion`。例如首次基线 `1.4`，现存网页版 `1.5`，因此 `1.5.0` 仍不足以升级。
+- 插件独立定版。检查插件目录和打包时注入的内容，未变则原样保留 `pluginVersion`。有变更时提升为三段式，每段 0 到 65535，无多余前导零且不能全为零。首次现存插件版本为 `1.1`。
+- 确认前列出基线、目标提交、两个版本的现值和建议值、理由、更新日志、Release 正文、兼容性及升级提示。分支、基线或文案在确认前后有变时重新审核。
+
 ## 提交确认文案
 
-本地发布脚本在确认后，将更新日志、`bookmark_front/public/static/version.json` 和 `docs/releases/vX.Y.Z.md` 一并纳入发布提交。`appVersion` 必须是去掉标签前缀 `v` 的值，插件版本独立。后一个文件只放审核过的公开 Markdown 正文，UTF-8、LF，示例如下。
+确认后，将 `CHANGELOG.md`、`bookmark_front/public/static/version.json` 和 `docs/releases/vX.Y.Z.md` 一并纳入发布提交。更新日志在一级标题后添加 `## X.Y.Z` 小节。`appVersion` 必须是去掉标签前缀 `v` 的值，插件版本独立。最后一个文件只放审核过的公开 Markdown 正文，UTF-8、LF，示例如下。
 
 ```md
 ## 变更摘要
@@ -24,6 +32,8 @@
 
 两节均须非空。正文按 Git 对象读取，CRLF 转 LF，删除文件末尾一个换行，其余内容原样传给 GitHub。Release 的名称和 `tag_name` 均为 `vX.Y.Z`，`target_commitish` 为完整发布提交 SHA，`draft` 和 `prerelease` 均为 `false`。无需额外触发请求或传递私有参数。
 
+只合入审核过的 dev 提交。在 Gitea 原子推送 master 和指向发布提交的正式标签，再将发布提交合回最新 dev，保留并行开发提交。发生冲突时停止并人工合并，禁止强制覆盖。等待 Gitea 将标签和提交同步到 GitHub。
+
 ## 本地脚本如何放行官网部署
 
 1. 保存确认的标签、发布提交 SHA 和规范化正文。先核对 GitHub 同步后的标签解引用为该 SHA，且提交中的文案与确认记录一致。读取目标仓库 `actions/workflows/release.yml` 得到工作流 ID。
@@ -36,6 +46,8 @@ GITHUB_REPOSITORY="$owner_repo" GITHUB_REF="refs/tags/$tag" GITHUB_SHA="$release
 ```
 
 ## 失败与重试
+
+从确认到核验完成，保留原计划、标签、发布提交、Actions 运行 ID 和尝试次数。中断后先核对远程引用，已推送的标签必须指向原提交。只补未完成的步骤，重复核验时沿用原记录。不要把中途生成的标签当成下一轮定版的起点。
 
 查看 Actions 失败步骤和摘要中已核对的提交、版本、镜像摘要及 Release ID。排除故障后对原运行执行 **Re-run all jobs**，沿用原标签、提交及文案。不要删除标签、覆盖已有版本或重新定版。
 
