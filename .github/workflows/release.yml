@@ -1,0 +1,96 @@
+name: Release
+run-name: Release ${{ github.ref_name }} @ ${{ github.sha }}
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+# 所有版本共用写锁。开始顺序无保证，仍须读取两仓 latest 防止倒退。
+concurrency:
+  group: bookmark-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/.env
+            !/data/
+      - name: 创建构建临时目录
+        run: |
+          mkdir -p .scratch/temp
+          echo "TMPDIR=$PWD/.scratch/temp" >> "$GITHUB_ENV"
+          echo "REGCTL_CONFIG=$PWD/.scratch/temp/registry.json" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: 核对正式标签、提交、网页版版本号及确认文案
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release.mjs check
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: 后端编译及单测
+        working-directory: bookMarkService
+        run: mvn -B -Djava.io.tmpdir="$TMPDIR" clean install
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+      - name: 前端构建
+        working-directory: bookmark_front
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: 前端 lint
+        working-directory: bookmark_front
+        run: pnpm lint
+      - name: 插件打包
+        run: bash scripts/package-plugin.sh "$TMPDIR/plugin.zip" https://ci.example.org:9443
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: 安装 OCI 镜像复制工具并测试发布逻辑
+        run: |
+          GOBIN="$TMPDIR/bin" go install github.com/regclient/regclient/cmd/regctl@v0.8.3
+          echo "$TMPDIR/bin" >> "$GITHUB_PATH"
+          export PATH="$TMPDIR/bin:$PATH"
+          node --test scripts/release.test.mjs
+      - name: 登录两仓
+        env:
+          HUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          HUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          ACR_USER: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        run: |
+          printf '%s' "${HUB_TOKEN:?}" | regctl registry login docker.io -u "${HUB_USER:?}" --pass-stdin
+          printf '%s' "${ACR_PASSWORD:?}" | regctl registry login registry.cn-hangzhou.aliyuncs.com -u "${ACR_USER:?}" --pass-stdin
+      - name: 核对两仓并复用或构建集成镜像
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release.mjs prepare
+      - name: 验证 Linux AMD64 集成站点
+        run: bash scripts/verify-release-image.sh amd64
+      - name: 验证 Linux ARM64 集成站点
+        run: bash scripts/verify-release-image.sh arm64
+      - name: 发布版本与 latest，匿名拉取核验后创建并核对 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release.mjs publish
+      - name: 恢复说明
+        if: failure()
+        run: |
+          echo '检查失败步骤及已完成的镜像摘要和 Release。排除故障后对原标签和提交重新运行全部作业，勿改标签或推进官网。冲突须先人工核对。' >> "$GITHUB_STEP_SUMMARY"
