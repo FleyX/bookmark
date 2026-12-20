@@ -22,6 +22,7 @@ import com.fanxb.bookmark.common.exception.FormDataException;
 import com.fanxb.bookmark.common.util.*;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -52,6 +53,9 @@ public class UserServiceImpl implements UserService {
     private static final int DISABLE_STATUS = 0;
     @Autowired
     private SearchEngineService searchEngineService;
+
+    @Value("${INITIAL_ADMIN_PASSWORD:#{null}}")
+    private String initialAdminPassword;
 
     private final UserDao userDao;
     private final StringRedisTemplate redisTemplate;
@@ -123,9 +127,9 @@ public class UserServiceImpl implements UserService {
     }
 
     /**
-     * 用户表为空时创建初始化管理员，绑定超级管理员并初始化默认数据
+     * 用户表为空时创建初始化管理员并初始化默认数据
      *
-     * @return 非dev环境返回本次明文随机密码；dev环境或用户表非空返回null
+     * @return 仅旧部署自动生成随机密码时返回明文
      * @author fanxb
      */
     @Override
@@ -134,8 +138,14 @@ public class UserServiceImpl implements UserService {
         if (userDao.countUser(null) > 0) {
             return null;
         }
+        // 旧部署未传此变量时沿用随机密码；集成镜像显式传入，空库必须设置。
         boolean dev = CommonConstant.isDev;
-        String password = dev ? "123456" : RandomUtil.randomString(8);
+        String password = dev ? "123456" : initialAdminPassword;
+        if (password == null) {
+            password = RandomUtil.randomString(8);
+        } else if (!password.matches("[a-zA-Z0-9_]{6,18}")) {
+            throw new IllegalStateException("首次启动请设置 INITIAL_ADMIN_PASSWORD（6 到 18 位字母、数字或下划线）");
+        }
         User user = new User();
         user.setUsername("admin");
         user.setEmail("admin@example.com");
@@ -147,7 +157,7 @@ public class UserServiceImpl implements UserService {
         user.setIsAdmin(true);
         userDao.addOne(user);
         searchEngineService.newUserInit(user.getUserId());
-        return dev ? null : password;
+        return dev || initialAdminPassword != null ? null : password;
     }
 
     /**

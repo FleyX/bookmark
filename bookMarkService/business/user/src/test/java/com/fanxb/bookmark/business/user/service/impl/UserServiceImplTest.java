@@ -30,6 +30,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -76,6 +77,36 @@ class UserServiceImplTest {
     void setUp() {
         userService = new UserServiceImpl(userDao, redisTemplate, bookmarkApi, userStateService);
         ReflectionTestUtils.setField(userService, "searchEngineService", searchEngineService);
+    }
+
+    @Test
+    void testInitializeAdminUsesDeploymentPasswordOnlyOnEmptyDatabase() {
+        String password = "First_login_12";
+        ReflectionTestUtils.setField(userService, "initialAdminPassword", password);
+        mockUserInsert();
+        assertNull(userService.initializeAdmin());
+        ArgumentCaptor<User> captor = ArgumentCaptor.forClass(User.class);
+        verify(userDao).addOne(captor.capture());
+        assertTrue(captor.getValue().getIsAdmin());
+        assertEquals(HashUtil.getPassword(password), captor.getValue().getPassword());
+        verify(searchEngineService).newUserInit(1);
+    }
+
+    @Test
+    void testInitializeAdminDoesNotNeedPasswordForExistingUsers() {
+        ReflectionTestUtils.setField(userService, "initialAdminPassword", "");
+        when(userDao.countUser(null)).thenReturn(1L);
+        assertNull(userService.initializeAdmin());
+        verify(userDao, never()).addOne(any());
+    }
+
+    @Test
+    void testInitializeAdminRejectsEmptyOrInvalidPassword() {
+        ReflectionTestUtils.setField(userService, "initialAdminPassword", "");
+        assertThrows(IllegalStateException.class, userService::initializeAdmin);
+        ReflectionTestUtils.setField(userService, "initialAdminPassword", "invalid!");
+        assertThrows(IllegalStateException.class, userService::initializeAdmin);
+        verify(userDao, never()).addOne(any());
     }
 
     @Test

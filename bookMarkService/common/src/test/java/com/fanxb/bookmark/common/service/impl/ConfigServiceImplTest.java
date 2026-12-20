@@ -14,6 +14,7 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -66,7 +67,9 @@ class ConfigServiceImplTest {
     void getGlobalConfig用打包版本覆盖数据库旧值并保留其他配置() {
         List<GlobalConfigPo> pos = List.of(po("pluginVersion", "0.1"), po("otherKey", "otherValue"));
         ConfigServiceImpl service = buildService("{\"appVersion\":\"1.5\",\"pluginVersion\":\"1.1\"}", pos);
+        ReflectionTestUtils.setField(service, "githubClientId", "site-client");
         GlobalConfigVo vo = service.getGlobalConfig();
+        assertEquals("site-client", vo.getMap().get("githubClientId"));
         assertEquals("1.1", vo.getMap().get("pluginVersion"));
         assertEquals("otherValue", vo.getMap().get("otherKey"));
         assertEquals(BING_IMG, vo.getBingImgSrc());

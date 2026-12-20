@@ -72,6 +72,8 @@ public class ConfigServiceImpl implements ConfigService {
     private String bingHost;
     @Value("${bing.onePic}")
     private String bingUrl;
+    @Value("${OAuth.github.clientId:}")
+    private String githubClientId = "";
 
     @Override
     public GlobalConfigVo getGlobalConfig() {
@@ -79,6 +81,7 @@ public class ConfigServiceImpl implements ConfigService {
         Map<String, String> map = pos.stream().collect(Collectors.toMap(GlobalConfigPo::getCode, GlobalConfigPo::getValue));
         //插件版本以打包的发布资源为准，数据库存的是历史值
         map.put("pluginVersion", pluginVersion);
+        map.put("githubClientId", githubClientId);
         GlobalConfigVo vo = new GlobalConfigVo();
         vo.setBingImgSrc(getCacheBingImg());
         vo.setMap(map);

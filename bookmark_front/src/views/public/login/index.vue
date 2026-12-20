@@ -26,7 +26,7 @@
           <div class="btns">
             <a-button type="primary" block :loading="loading" @click="submit">登录</a-button>
           </div>
-          <div class="thirdPart">
+          <div v-if="githubClientId" class="thirdPart">
             <span>第三方登陆</span>
             <a-tooltip title="github登陆" class="oneIcon" placement="bottom">
               <GithubOutlined @click="toGithub" style="font-size: 1.4em" />
@@ -42,6 +42,7 @@
 import PublicSwitch from "@/components/public/Switch.vue";
 import HttpUtil from "@/util/HttpUtil.js";
 import { replaceSession } from "@/store/index";
+import { useGlobalConfigStore } from "@/store/globalConfig";
 import { GithubOutlined, LockOutlined, UserOutlined } from "@ant-design/icons-vue";
 
 export default {
@@ -73,6 +74,11 @@ export default {
       oauthState: null,
       page: null, //oauth打开的页面实例
     };
+  },
+  computed: {
+    githubClientId() {
+      return useGlobalConfigStore().serverConfig.map?.githubClientId || (import.meta.env.DEV && import.meta.env.VITE_GITHUB_CLIENT_ID);
+    },
   },
   created() {
     window.addEventListener("storage", this.storageDeal);
@@ -113,7 +119,7 @@ export default {
       this.page?.close();
       this.oauthState = window.crypto.getRandomValues(new Uint32Array(4)).join("-");
       const query = new window.URLSearchParams({
-        client_id: import.meta.env.VITE_GITHUB_CLIENT_ID || "",
+        client_id: this.githubClientId,
         redirect_uri: window.location.origin + "/public/oauth/github",
         state: this.oauthState,
       });

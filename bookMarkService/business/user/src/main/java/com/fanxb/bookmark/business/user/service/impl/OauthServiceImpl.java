@@ -60,7 +60,13 @@ public class OauthServiceImpl implements OauthService {
             Map<String, String> header = new HashMap<>(2);
             header.put("accept", "application/json");
             String url = "https://github.com/login/oauth/access_token?client_id=" + githubClientId + "&client_secret=" + githubSecret + "&code=" + body.getCode();
-            ObjectNode obj = HttpUtil.getObj(url, header, true);
+            ObjectNode obj;
+            try {
+                obj = HttpUtil.getObj(url, header, true);
+            } catch (RuntimeException e) {
+                // HttpUtil 的异常包含完整请求地址，禁止将 OAuth 密钥和授权码写入日志。
+                throw new CustomException("GitHub 授权请求失败，请稍后重试");
+            }
             String accessToken = obj.path("access_token").asText(null);
             if (StrUtil.isEmpty(accessToken)) {
                 throw new CustomException("github登陆失败，请稍后重试");

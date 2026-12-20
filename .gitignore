@@ -2,3 +2,4 @@
 .scratch/
 *.log
 /local
+/storage/

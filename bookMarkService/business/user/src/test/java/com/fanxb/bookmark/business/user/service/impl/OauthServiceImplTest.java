@@ -22,6 +22,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -108,6 +109,17 @@ class OauthServiceImplTest {
             assertThrows(FormDataException.class, () -> oauthService.oAuthCheck(buildBody()));
             verify(userDao, never()).selectByUsernameOrEmail(any(), any());
             verify(userDao, never()).addOne(any());
+        }
+    }
+
+    @Test
+    void testTokenExchangeErrorDoesNotExposeCredentials() {
+        try (MockedStatic<HttpUtil> httpUtil = mockStatic(HttpUtil.class)) {
+            httpUtil.when(() -> HttpUtil.getObj(anyString(), anyMap(), anyBoolean()))
+                    .thenThrow(new RuntimeException("client_secret=secret&code=code"));
+            CustomException error = assertThrows(CustomException.class, () -> oauthService.oAuthCheck(buildBody()));
+            assertFalse(error.getMessage().contains("secret"));
+            assertNull(error.getCause());
         }
     }
 
