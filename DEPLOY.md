@@ -44,10 +44,10 @@ docker compose ps
 
 ## 选择镜像和端口
 
-`BOOKMARK_IMAGE` 只填仓库名，`BOOKMARK_VERSION` 填去掉 `v` 的三段式正式版本号，或填 `latest` 跟随最新稳定版。两个仓库任选其一。
+`BOOKMARK_IMAGE` 只填仓库名，`BOOKMARK_VERSION` 填去掉 `v` 的三段式正式版本号，或填 `latest` 跟随最新稳定版。默认使用 GitHub Container Registry（GHCR），也可选阿里云。已有部署如果在 `.env` 中指定了旧仓库，请同步修改 `BOOKMARK_IMAGE`。
 
 ```dotenv
-BOOKMARK_IMAGE=docker.io/fleyx/bookmark
+BOOKMARK_IMAGE=ghcr.io/fleyx/bookmark
 BOOKMARK_VERSION=latest
 ```
 

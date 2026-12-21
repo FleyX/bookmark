@@ -12,6 +12,7 @@ concurrency:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   release:
@@ -71,12 +72,12 @@ jobs:
           node --test scripts/release.test.mjs
       - name: 登录两仓
         env:
-          HUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
-          HUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
           ACR_USER: ${{ secrets.ACR_USERNAME }}
           ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
         run: |
-          printf '%s' "${HUB_TOKEN:?}" | regctl registry login docker.io -u "${HUB_USER:?}" --pass-stdin
+          printf '%s' "${GHCR_TOKEN:?}" | regctl registry login ghcr.io -u "${GHCR_USER:?}" --pass-stdin
           printf '%s' "${ACR_PASSWORD:?}" | regctl registry login registry.cn-hangzhou.aliyuncs.com -u "${ACR_USER:?}" --pass-stdin
       - name: 核对两仓并复用或构建集成镜像
         env:
@@ -89,7 +90,12 @@ jobs:
       - name: 发布版本与 latest，匿名拉取核验后创建并核对 Release
         env:
           GH_TOKEN: ${{ github.token }}
+        id: publish
         run: node scripts/release.mjs publish
+      - name: Verified index ${{ steps.publish.outputs.index }}
+        env:
+          INDEX: ${{ steps.publish.outputs.index }}
+        run: '[[ "$INDEX" =~ ^sha256:[0-9a-f]{64}$ ]]'
       - name: 恢复说明
         if: failure()
         run: |

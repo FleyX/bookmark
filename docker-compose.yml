@@ -1,7 +1,7 @@
 # 在独立部署目录中配合 .env.example 使用，无需源码和构建工具。
 services:
   app:
-    image: ${BOOKMARK_IMAGE:-docker.io/fleyx/bookmark}:${BOOKMARK_VERSION:-latest}
+    image: ${BOOKMARK_IMAGE:-ghcr.io/fleyx/bookmark}:${BOOKMARK_VERSION:-latest}
     restart: unless-stopped
     ports:
       - "${BOOKMARK_HOST_PORT:-8080}:${BOOKMARK_PORT:-8080}"

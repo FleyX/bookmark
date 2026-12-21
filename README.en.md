@@ -17,7 +17,7 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-Edit `.env`. Run `openssl rand -hex 32` separately for `JWT_SECRET`, `MYSQL_ROOT_PASSWORD` and `MYSQL_PASSWORD`. Generate `INITIAL_ADMIN_PASSWORD` with `openssl rand -hex 9`. For remote access, set `BOOKMARK_HOST` to your public origin, including any nonstandard port. The default is `docker.io/fleyx/bookmark:latest`. See [deployment](DEPLOY.md) for version pinning, the Alibaba Cloud registry and backups.
+Edit `.env`. Run `openssl rand -hex 32` separately for `JWT_SECRET`, `MYSQL_ROOT_PASSWORD` and `MYSQL_PASSWORD`. Generate `INITIAL_ADMIN_PASSWORD` with `openssl rand -hex 9`. For remote access, set `BOOKMARK_HOST` to your public origin, including any nonstandard port. The default is `ghcr.io/fleyx/bookmark:latest`. See [deployment](DEPLOY.md) for version pinning, the Alibaba Cloud registry and backups.
 
 ```sh
 docker compose up -d --wait

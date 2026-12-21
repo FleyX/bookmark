@@ -21,7 +21,7 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-编辑 `.env`，分别生成 `JWT_SECRET`、`MYSQL_ROOT_PASSWORD` 和 `MYSQL_PASSWORD`（每项执行一次 `openssl rand -hex 32`），用 `openssl rand -hex 9` 生成 `INITIAL_ADMIN_PASSWORD`。远程访问还需将 `BOOKMARK_HOST` 改成浏览器访问的完整站点地址。默认拉取 Docker Hub 的 `latest`，也可[切换阿里云或固定版本](DEPLOY.md)。
+编辑 `.env`，分别生成 `JWT_SECRET`、`MYSQL_ROOT_PASSWORD` 和 `MYSQL_PASSWORD`（每项执行一次 `openssl rand -hex 32`），用 `openssl rand -hex 9` 生成 `INITIAL_ADMIN_PASSWORD`。远程访问还需将 `BOOKMARK_HOST` 改成浏览器访问的完整站点地址。默认拉取 `ghcr.io/fleyx/bookmark:latest`，也可[切换阿里云或固定版本](DEPLOY.md)。
 
 ```sh
 docker compose up -d --wait

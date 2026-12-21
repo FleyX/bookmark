@@ -24,6 +24,31 @@ function fixture(t) {
   mkdirSync(resolve(cwd, "docs/releases"), { recursive: true });
   write("bookmark_front/public/static/version.json", '{"appVersion":"1.9.0"}');
   write("docs/releases/v1.9.0.md", notes + "\n");
+  write("registry-mock.mjs", `import { readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+globalThis.fetch = async (input, { headers }) => {
+  const url = new URL(input);
+  const ghcr = url.host === "ghcr.io";
+  const dir = ghcr ? "ghcr" : "acr";
+  const name = ghcr ? "fleyx/bookmark" : "az3/bookmark";
+  if (url.pathname === "/token") {
+    assert.equal(url.searchParams.get("scope"), "repository:" + name + ":pull");
+    assert.equal(url.searchParams.get("service"), url.host);
+    return Response.json(ghcr ? { token: dir } : { access_token: dir });
+  }
+  assert.ok(url.pathname.startsWith("/v2/" + name + "/"));
+  if (!headers.Authorization) return new Response(null, { status: 401, headers: {
+    "www-authenticate": 'Bearer realm="' + url.origin + '/token",service="' + url.host + '"'
+  } });
+  assert.equal(headers.Authorization, "Bearer " + dir);
+  const ref = url.pathname.split("/").at(-1);
+  if (ref === "latest" && process.env.STALE) return new Response("{}");
+  if (process.env.PRIVATE) return new Response(null, { status: 403 });
+  assert.ok(["1.9.0", "latest"].includes(ref) && url.pathname.includes("/manifests/"));
+  const index = JSON.parse(readFileSync(dir + "/index.json"));
+  const digest = index.manifests.find(m => m.annotations["org.opencontainers.image.ref.name"] === ref).digest;
+  return new Response(readFileSync(dir + "/blobs/sha256/" + digest.slice(7)));
+};`);
   write("git", `#!/bin/bash
 case "$1" in
     rev-parse) echo "$GITHUB_SHA" ;;
@@ -44,12 +69,13 @@ esac`);
   write("docker", `#!/bin/bash
 set -e
 [[ "$1 $2" == 'buildx build' ]]
+[[ " $* " == *" --label org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY "* ]]
 cp -r fixture .scratch/temp/image`);
   write("regctl", `#!/bin/bash
 set -e
 map_ref() {
     case "$1" in
-        docker.io/fleyx/bookmark[:@]*) echo "ocidir://$PWD/hub\${1#*bookmark}" ;;
+        ghcr.io/fleyx/bookmark[:@]*) echo "ocidir://$PWD/ghcr\${1#*bookmark}" ;;
         registry.cn-hangzhou.aliyuncs.com/az3/bookmark[:@]*) echo "ocidir://$PWD/acr\${1#*bookmark}" ;;
         ocidir://"$PWD"/*) echo "$1" ;;
         *) exit 1 ;;
@@ -84,15 +110,20 @@ esac`);
     for (const arch of ["amd64", "arm64"]) {
       reg("image", "create", `${target}:${arch}`, "--platform", "linux/" + arch, "--label", "variant=" + variant,
         "--label", "org.opencontainers.image.version=" + version, "--label", "org.opencontainers.image.revision=" + revision);
+      reg("image", "mod", `${target}:${arch}`, "--replace", "--layer-add", "dir=docs/releases");
     }
     reg("index", "create", target + ":latest", "--ref", target + ":amd64", "--ref", target + ":arm64");
     return target;
   }
   const original = create("fixture", "1.9.0");
+  env.GITHUB_OUTPUT = resolve(cwd, "output");
   const run = (mode, extra = {}, failure) => {
-    const result = spawnSync(process.execPath, [script, mode], { cwd, encoding: "utf8", env: { ...env, ...extra } });
+    if (mode === "verify") env.RELEASE_INDEX = read("output").trim().split("index=").at(-1);
+    const args = mode === "verify" ? ["--import", "./registry-mock.mjs", script, mode] : [script, mode];
+    const result = spawnSync(process.execPath, args, { cwd, encoding: "utf8", env: { ...env, ...extra } });
     assert.equal(result.status, failure ? 1 : 0, result.stdout + result.stderr);
     if (failure) assert.match(result.stderr, failure);
+    return result.stdout;
   };
   return { run, create, read, write, reg, original, path: name => resolve(cwd, name) };
 }
@@ -113,20 +144,25 @@ test("单仓失败后按原摘要恢复，匿名拉取、Release 失败可重试
   const { run, reg, path, read, write } = fixture(t);
   run("prepare");
   run("publish", { FAIL_ACR: "1" }, /acr|aliyuncs/);
-  assert.equal(reg("tag", "ls", "ocidir://hub"), "1.9.0");
+  assert.equal(reg("tag", "ls", "ocidir://ghcr"), "1.9.0");
   assert.ok(!existsSync(path("release")));
   rmSync(path("fixture"), { recursive: true });
   rmSync(path(".scratch/temp/image"), { recursive: true });
   run("prepare");
-  run("publish", { PRIVATE: "1" }, /pull-/);
+  assert.match(run("publish", { PRIVATE: "1" }, /pull-/), /GHCR 匿名拉取失败.*Public/);
   assert.ok(!existsSync(path("release")));
   run("publish", { FAIL_RELEASE: "1" }, /POST/);
   assert.ok(!existsSync(path("release")));
   run("publish");
   run("prepare");
   run("publish");
+  run("verify", { PRIVATE: "1" }, /HTTP 403/);
+  assert.equal(read("output").trim().split("index=").at(-1), reg("image", "digest", "ocidir://ghcr:1.9.0"));
+  run("verify", { RELEASE_INDEX: "" }, /缺少 CI/);
+  run("verify", { RELEASE_INDEX: "sha256:" + "0".repeat(64) }, /CI 摘要不一致/);
+  run("verify", { STALE: "1" }, /latest.*不一致/);
   run("verify");
-  for (const dir of ["hub", "acr"]) {
+  for (const dir of ["ghcr", "acr"]) {
     assert.equal(reg("tag", "ls", "ocidir://" + dir), "1.9.0\nlatest");
     for (const label of ["1.9.0", "latest"]) {
       assert.equal(reg("image", "digest", `ocidir://${dir}:${label}`), reg("image", "digest", "ocidir://.scratch/temp/image"));
@@ -144,19 +180,19 @@ test("只更新成功一仓 latest 时不创建 Release，重试补齐并保留�
   const { run, reg, create, path, original } = fixture(t);
   const old = create("old", "1.8.0", "b".repeat(40));
   const digest = name => reg("image", "digest", name);
-  for (const dir of ["hub", "acr"]) {
+  for (const dir of ["ghcr", "acr"]) {
     reg("image", "copy", old, "ocidir://" + dir + ":1.8.0");
     reg("image", "copy", old, "ocidir://" + dir + ":latest");
   }
   run("prepare");
   run("publish", { FAIL_LATEST: "1" }, /aliyuncs.*latest/);
   assert.ok(!existsSync(path("release")));
-  assert.equal(digest("ocidir://hub:latest"), digest(original));
+  assert.equal(digest("ocidir://ghcr:latest"), digest(original));
   assert.equal(digest("ocidir://acr:latest"), digest(old));
   run("prepare");
   run("publish");
   run("verify");
-  for (const dir of ["hub", "acr"]) {
+  for (const dir of ["ghcr", "acr"]) {
     assert.equal(digest("ocidir://" + dir + ":1.8.0"), digest(old));
     assert.equal(digest("ocidir://" + dir + ":latest"), digest(original));
   }
@@ -178,5 +214,5 @@ test("两仓在写入前检查，拒绝不明状态、缺失架构、提交或�
   reg("image", "copy", newer, "ocidir://acr:latest");
   run("publish", {}, /禁止倒退/);
   assert.equal(reg("image", "digest", "ocidir://acr:latest"), reg("image", "digest", newer));
-  assert.ok(!existsSync(path("hub")) && !existsSync(path("release")));
+  assert.ok(!existsSync(path("ghcr")) && !existsSync(path("release")));
 });

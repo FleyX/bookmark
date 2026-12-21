@@ -12,9 +12,11 @@
 
 ## 一次性配置
 
-- 在 GitHub 保护正式标签，限制创建者，禁止改写和删除。只允许该工作流写入两个镜像仓库，避免外部写入绕过共用的并发锁。两个仓库均须提前开通公开拉取。若启用不可变标签规则，保留 `latest` 可更新。
-- 配置 Actions secrets `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN`（可写 `docker.io/fleyx/bookmark`）和 `ACR_USERNAME`、`ACR_PASSWORD`（可写 `registry.cn-hangzhou.aliyuncs.com/az3/bookmark`）。允许工作流的 `GITHUB_TOKEN` 写入 Release。
-- 发布工具 `regctl` 用于在本地 OCI 目录和两个仓库之间保留原始多架构清单及所有层。工作流通过 `go install github.com/regclient/regclient/cmd/regctl@v0.8.3` 安装。离线逻辑测试使用 Node.js 24、Bash 和该命令，运行 `node --test scripts/release.test.mjs`，不需要仓库凭据。
+- 在 GitHub 保护正式标签，限制创建者，禁止改写和删除。只允许该工作流写入两个镜像仓库，避免外部写入绕过共用的并发锁。若启用不可变标签规则，保留 `latest` 可更新。
+- 阿里云仓库 `registry.cn-hangzhou.aliyuncs.com/az3/bookmark` 须允许公开拉取。在 GitHub 仓库配置 Actions secrets `ACR_USERNAME` 和 `ACR_PASSWORD`，使用有推送权限的 ACR 用户名和访问凭证。
+- GitHub Container Registry（GHCR）使用工作流自带的 `GITHUB_TOKEN`。允许 `packages: write` 发布 `ghcr.io/fleyx/bookmark`，允许 `contents: write` 创建 Release。若同名包已存在，在包的 Manage Actions access 中授权本仓库写入，并确认包可公开拉取。
+- 首次推送创建的 GHCR 包默认私有。推送后在 GitHub 账号的 Packages → bookmark → Package settings → Change visibility 中确认包内容可以公开，再设为 Public。若匿名核验已失败，在原运行选择 **Re-run all jobs**，随后用 `./local/release.sh resume` 恢复中断的本地发布。无需重推标签，工作流会复用已上传的版本镜像。
+- CI 发布工具 `regctl` 用于在本地 OCI 目录和两个仓库之间保留原始多架构清单及所有层。工作流通过 `go install github.com/regclient/regclient/cmd/regctl@v0.8.3` 安装。离线逻辑测试使用 Node.js 24、Bash 和该命令，运行 `node --test scripts/release.test.mjs`，不需要仓库凭据。
 
 ## 定版与确认
 
@@ -48,10 +50,11 @@
 
 1. 保存确认的标签、发布提交 SHA 和规范化正文。先核对 GitHub 同步后的标签解引用为该 SHA，且提交中的文案与确认记录一致。读取目标仓库 `actions/workflows/release.yml` 得到工作流 ID。
 2. 用该工作流的 `runs?event=push&head_sha=<SHA>` 查找记录。只接受目标仓库自身的 `push`、对应工作流 ID 和路径、`head_sha` 及完整 `display_title`（`Release vX.Y.Z @ <完整 SHA>`）全部匹配的唯一运行。记录 `id` 和 `run_attempt`，重试沿用同一个运行 ID 并等待新尝试。轮询该 ID，要求最新尝试 `status=completed`、`conclusion=success`，并核对该尝试中 `release` 作业成功。跳过、取消、超时、歧义和任何不匹配均停止。
-3. 在发布提交的干净 checkout 根目录，使用已登录目标 GitHub 的 `gh`、Node.js 24 和同版本 `regctl` 执行下列只读核验（替换变量）。只接受退出码 0，保留输出摘要。核验覆盖 GitHub 标签、唯一正式 Release 的元数据和正文、两仓匿名拉取完整版本镜像、两个 `latest`、Linux AMD64/ARM64 清单和版本、提交标签。四份索引摘要必须一致。若已有更高正式版，禁止推进旧版官网部署。
+3. CI 在两仓匿名拉取完整镜像并验证 Linux AMD64/ARM64、版本和提交。取该次成功的 `release` 作业中唯一成功的 `Verified index sha256:…` 步骤，将完整的 `sha256:…` 记为 `index`。重试时必须匹配已记录的摘要。缺失或不一致时停止。
+4. 本地发布脚本会自动传入该摘要。手动核验时，在发布提交的干净 checkout 根目录使用已登录的 `gh` 和 Node.js 24 执行下列命令。本机核对 GitHub 标签、唯一正式 Release 的元数据和正文，并匿名读取两仓版本与 `latest` 的四份索引。四者均需包含双架构并匹配 CI 摘要。本机无需安装 `regctl`，也不下载镜像层。只接受退出码 0，保留输出摘要。若已有更高正式版，禁止推进旧版官网部署。
 
 ```bash
-GITHUB_REPOSITORY="$owner_repo" GITHUB_REF="refs/tags/$tag" GITHUB_SHA="$release_sha" \
+RELEASE_INDEX="$index" GITHUB_REPOSITORY="$owner_repo" GITHUB_REF="refs/tags/$tag" GITHUB_SHA="$release_sha" \
   node scripts/release.mjs verify
 ```
 
@@ -67,6 +70,6 @@ GITHUB_REPOSITORY="$owner_repo" GITHUB_REF="refs/tags/$tag" GITHUB_SHA="$release
 
 首次从旧部署切换前，先核对公开地址、反向代理、端口、数据库、Redis、图标服务、上传文件挂载和现有运行配置。保留旧服务、静态资源与代理配置供恢复。复用已有持久化数据，只替换应用。将 Compose 固定到已核验的正式版本和清单摘要，避免重试时拉到其他版本。
 
-将目标提交中的迁移与实际 Flyway 历史逐项核对。有待执行迁移时，在启动新应用前完成数据库备份并检查结果。备份失败就保留当前服务。迁移失败、历史异常或兼容性不明确时，停止并人工核对数据库与运行状态，禁止自动恢复数据库。仅在发布审核已确认旧应用仍能读写当前数据、没有待执行迁移且迁移历史未变化时，才允许自动切回上一版。
+切换前按版本逐项核对已执行 SQL 的 Flyway 校验值，发现历史与目标提交不符即停止。迁移后再次核对全部校验值。有待执行迁移时，在启动新应用前完成数据库备份并检查结果。备份失败就保留当前服务。迁移失败、历史异常或兼容性不明确时，停止并人工核对数据库与运行状态，禁止自动恢复数据库。仅在发布审核已确认旧应用仍能读写当前数据、没有待执行迁移且迁移历史未变化时，才允许自动切回上一版。
 
 通过公开地址检查首页、全局配置接口和静态版本文件。网页版和插件版本须与发布记录一致，旧版插件读取的接口版本也须与静态文件一致。回退后同样复核旧站。失败时分别报告运行应用与公网可见版本，无法确认的标为未知。保留已发布产物，排障后按原发布记录重新核验并单独重试部署。
