@@ -34,6 +34,16 @@ sed -E \
     -e "s/(&mysql-password )\"\"/\\1\"$(openssl rand -hex 32)\"/" \
     -e "s/(&redis-password )\"\"/\\1\"$(openssl rand -hex 32)\"/" \
     docker-compose.yml > "$work/docker-compose.yml"
+# QEMU 模拟 ARM64 时 Java 冷启动较慢，仅延长测试副本的健康检查等待时间。
+if [[ $arch == arm64 && $(uname -m) == x86_64 ]]; then
+    cat > "$work/docker-compose.override.yml" <<'YAML'
+services:
+  app:
+    healthcheck:
+      start_period: 420s
+      timeout: 20s
+YAML
+fi
 # 模板变化导致替换失效时，禁止误测已发布镜像或挂载工作区。
 compose config --format json | jq -e --arg image "$image" --arg platform "linux/$arch" '
     .services.app.image == $image and .services.app.platform == $platform and
