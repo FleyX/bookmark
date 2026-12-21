@@ -2,6 +2,8 @@ package com.fanxb.bookmark.common.entity;
 
 import lombok.Data;
 
+import java.util.Date;
+
 /**
  * 类功能简述：
  * 类功能详述：
@@ -13,9 +15,11 @@ import lombok.Data;
 public class UserContext {
 
     private int userId;
-    /**
-     * 是否管理员用户
-     */
-    private Boolean manageUser;
     private String jwt;
+    /**
+     * jwt 签发时间，旧 token 无该声明时为 null
+     */
+    private Date jwtIssuedAt;
+    private Date jwtExpiresAt;
+    private String sessionId;
 }

@@ -10,6 +10,15 @@
         #{sort},#{addTime},#{createTime})
     </insert>
 
+    <insert id="insertImportedLinks">
+        insert into bookmark(userId,path,type,name,searchKey,url,icon,sort,addTime,createTime)
+        values
+        <foreach collection="links" item="link" separator=",">
+            (#{link.userId},#{link.path},#{link.type},#{link.name},#{link.searchKey},#{link.url},
+             #{link.icon},#{link.sort},#{link.addTime},#{link.createTime})
+        </foreach>
+    </insert>
+
     <select id="selectIdByUserIdAndNameAndPath" resultType="java.lang.Integer">
         select bookmarkId
         from bookmark
@@ -34,7 +43,7 @@
         sort
         from bookmark
         where userId = #{userId}
-        order by path, sort
+        order by path, sort, bookmarkId
     </select>
 
     <select id="getListByUserIdAndPath" resultType="com.fanxb.bookmark.common.entity.po.Bookmark">
@@ -48,7 +57,64 @@
         sort
         from bookmark
         where userId = #{userId} and path = #{path}
-        order by sort
+        order by sort, bookmarkId
+    </select>
+
+    <select id="selectForUpdate" resultType="com.fanxb.bookmark.common.entity.po.Bookmark">
+        select
+        bookmarkId,
+        userId,
+        path,
+        type,
+        name,
+        searchKey,
+        url,
+        icon,
+        sort,
+        addTime,
+        createTime
+        from bookmark
+        where bookmarkId = #{bookmarkId} and userId = #{userId}
+        for update
+    </select>
+
+    <select id="getSubtreeByPath" resultType="com.fanxb.bookmark.common.entity.po.Bookmark">
+        select
+        bookmarkId,
+        userId,
+        path,
+        type,
+        name,
+        searchKey,
+        url,
+        icon,
+        sort,
+        addTime,
+        createTime
+        from bookmark
+        where userId = #{userId}
+          and (path = #{path} or path like concat(#{path}, '.%'))
+        order by path, sort, bookmarkId
+    </select>
+
+    <select id="getSubtreeByPathForUpdate" resultType="com.fanxb.bookmark.common.entity.po.Bookmark">
+        select
+        bookmarkId,
+        userId,
+        path,
+        type,
+        name,
+        searchKey,
+        url,
+        icon,
+        sort,
+        addTime,
+        createTime
+        from bookmark
+        where userId = #{userId}
+          and (path = #{path} or path like concat(#{path}, '.%'))
+        order by path, sort, bookmarkId
+        for update
     </select>
 
     <delete id="deleteUserFolder">
@@ -66,6 +132,14 @@
         where
         userId = #{userId}
         and (path =#{path} or path like concat(#{path},".%") );
+    </select>
+
+    <select id="getLeafIdsForUpdate" resultType="integer">
+        select bookmarkId from bookmark where userId = #{userId} and type = 0 and bookmarkId in
+        <foreach collection="bookmarkIds" item="item" open="(" close=")" separator=",">
+            #{item}
+        </foreach>
+        for update
     </select>
 
     <delete id="deleteUserBookmark">
@@ -89,8 +163,8 @@
 
     <update id="updateChildrenPath">
         update bookmark
-        set path = replace(path, #{oldPath}, #{newPath})
-        where userId = #{userId} and path like concat(#{oldPath}, "%")
+        set path = concat(#{newPath}, substring(path, length(#{oldPath}) + 1))
+        where userId = #{userId} and (path = #{oldPath} or path like concat(#{oldPath}, '.%'))
     </update>
 
     <update id="updatePathAndSort">
@@ -110,6 +184,21 @@
         order by bookmarkId
         limit ${start}, ${size}
     </select>
+
+    <select id="selectBookmarkIdPathByUserId" resultType="com.fanxb.bookmark.common.entity.po.Bookmark">
+        select bookmarkId, path, type from bookmark where userId = #{userId}
+        <if test="lock">for update</if>
+    </select>
+
+    <update id="fillMissingIcons">
+        update bookmark a join (
+            <foreach collection="list" item="item" separator="union all">
+                select #{item.bookmarkId} as bookmarkId, #{item.url} as url, #{item.icon} as icon
+            </foreach>
+        ) b on a.bookmarkId = b.bookmarkId and binary a.url = b.url
+        set a.icon = b.icon
+        where a.userId = #{userId} and a.type = 0 and a.icon = ''
+    </update>
 
     <update id="updateSearchKeyBatch">
         UPDATE `bookmark` a JOIN

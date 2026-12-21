@@ -4,9 +4,9 @@
 
 
     <insert id="addOne" useGeneratedKeys="true" keyColumn="userId" keyProperty="userId">
-        insert into user (username, email, icon, password, createTime, lastLoginTime, version)
+        insert into user (username, email, icon, password, createTime, lastLoginTime, version, isAdmin, githubId)
         value
-        (#{username}, #{email}, #{icon}, #{password}, #{createTime}, #{lastLoginTime}, #{version})
+        (#{username}, #{email}, #{icon}, #{password}, #{createTime}, #{lastLoginTime}, #{version}, #{isAdmin}, coalesce(#{githubId}, -1))
     </insert>
 
     <select id="selectByUsernameOrEmail" resultType="com.fanxb.bookmark.common.entity.po.User">
@@ -34,6 +34,30 @@
         from user
         where userId = #{userId}
         or githubId = #{githubId}
+    </select>
+
+    <sql id="userKeywordCondition">
+        <if test="keyword != null and keyword != ''">
+            and (instr(username, #{keyword}) > 0 or instr(email, #{keyword}) > 0)
+        </if>
+    </sql>
+
+    <select id="selectUserPage" resultType="com.fanxb.bookmark.common.entity.po.User">
+        select userId, username, email, icon, createTime, lastLoginTime, status, isAdmin
+        from user
+        <where>
+            <include refid="userKeywordCondition"/>
+        </where>
+        order by userId
+        limit #{start}, #{size}
+    </select>
+
+    <select id="countUser" resultType="long">
+        select count(1)
+        from user
+        <where>
+            <include refid="userKeywordCondition"/>
+        </where>
     </select>
 
 

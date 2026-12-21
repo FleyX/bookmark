@@ -1,7 +1,6 @@
 package com.fanxb.bookmark.business.bookmark.service.impl;
 
 import java.io.File;
-import java.io.InputStream;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.file.Paths;
@@ -9,22 +8,23 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 import com.fanxb.bookmark.common.util.*;
-import org.jsoup.Jsoup;
-import org.jsoup.nodes.Document;
-import org.jsoup.nodes.Element;
-import org.jsoup.select.Elements;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 import com.fanxb.bookmark.business.api.UserApi;
@@ -32,6 +32,8 @@ import com.fanxb.bookmark.business.bookmark.constant.FileConstant;
 import com.fanxb.bookmark.business.bookmark.dao.BookmarkDao;
 import com.fanxb.bookmark.business.bookmark.dao.HostIconDao;
 import com.fanxb.bookmark.business.bookmark.entity.MoveNodeBody;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSnapshotVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkUpdateVo;
 import com.fanxb.bookmark.business.bookmark.entity.redis.BookmarkDeleteMessage;
 import com.fanxb.bookmark.business.bookmark.entity.redis.VisitNumPlus;
 import com.fanxb.bookmark.business.bookmark.service.BookmarkService;
@@ -43,7 +45,6 @@ import com.fanxb.bookmark.common.exception.CustomException;
 
 import cn.hutool.core.codec.Base64Decoder;
 import cn.hutool.core.io.FileUtil;
-import cn.hutool.core.util.ArrayUtil;
 import cn.hutool.core.util.IdUtil;
 import cn.hutool.core.util.ObjectUtil;
 import cn.hutool.core.util.StrUtil;
@@ -74,78 +75,75 @@ public class BookmarkServiceImpl implements BookmarkService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void parseBookmarkFile(int userId, MultipartFile file, String path) throws Exception {
-        List<Bookmark> bookmarks = new ArrayList<>();
-        //获取当前层sort最大值
-        Integer sortBase = bookmarkDao.selectMaxSort(userId, path);
-        if (sortBase == null) {
-            sortBase = 0;
+        if (file.isEmpty()) {
+            throw new CustomException("书签文件为空");
         }
-        if (file.getOriginalFilename().endsWith(".db3")) {
-            //处理db文件
-            readFromOneEnv(bookmarks, userId, file, path, sortBase);
-        } else {
-            InputStream stream = file.getInputStream();
-            Document doc = Jsoup.parse(stream, "utf-8", "");
-            Elements elements = doc.select("html>body>dl>dt");
-            for (int i = 0, length = elements.size(); i < length; i++) {
-                dealBookmark(userId, elements.get(i), path, sortBase + i, bookmarks);
-            }
+        boolean oneEnv = StrUtil.endWithIgnoreCase(file.getOriginalFilename(), ".db3");
+        List<Bookmark> nodes = oneEnv ? new ArrayList<>() : new BookmarkHtmlReader().read(userId, file.getBytes());
+        if (!"".equals(path)) {
+            requireFolderPath(userId, path);
         }
-
-        //每一千条处理插入一次,批量更新搜索字段
-        List<Bookmark> tempList = new ArrayList<>(1000);
-        for (int i = 0; i < bookmarks.size(); i++) {
-            tempList.add(bookmarks.get(i));
-            if (tempList.size() == 1000 || i == bookmarks.size() - 1) {
-                tempList = pinYinService.changeBookmarks(tempList);
-                bookmarkDao.updateSearchKeyBatch(tempList);
-                tempList.clear();
-            }
-        }
+        // 在查询已有节点前锁定本用户的版本行，避免两个标签页同时导入产生额外副本。失败时随事务回滚。
         userApi.versionPlus(userId);
-
-        //异步更新icon
-        ThreadPoolUtil.execute(() -> {
-            updateUserBookmarkIcon(userId);
-            userApi.versionPlus(userId);
+        if (oneEnv) {
+            int sort = ObjectUtil.defaultIfNull(bookmarkDao.selectMaxSort(userId, path), 0) + 1;
+            readFromOneEnv(nodes, userId, file, path, sort);
+            for (int i = 0; i < nodes.size(); i += 1000) {
+                bookmarkDao.updateSearchKeyBatch(pinYinService.changeBookmarks(nodes.subList(i, Math.min(nodes.size(), i + 1000))));
+            }
+        } else {
+            List<Bookmark> links = new ArrayList<>();
+            importBookmarks(userId, path, nodes, true, links);
+            for (int i = 0; i < links.size(); i += 500) {
+                bookmarkDao.insertImportedLinks(pinYinService.changeBookmarks(links.subList(i, Math.min(links.size(), i + 500))));
+            }
+            if (links.isEmpty()) {
+                return;
+            }
+        }
+        // 事务提交后才能查到新导入的书签。
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                ThreadPoolUtil.execute(() -> updateUserBookmarkIcon(userId));
+            }
         });
     }
 
-    /**
-     * Description: 处理html节点，解析出文件夹和书签
-     *
-     * @param ele  待处理节点
-     * @param path 节点路径，不包含自身
-     * @param sort 当前层级中的排序序号
-     * @author fanxb
-     */
-    private void dealBookmark(int userId, Element ele, String path, int sort, List<Bookmark> bookmarks) {
-        if (!DT.equalsIgnoreCase(ele.tagName())) {
-            return;
+    private record ImportKey(int type, String name, String url) {
+        ImportKey(Bookmark item) {
+            this(item.getType(), item.getName(), item.getUrl());
         }
-        Element first = ele.child(0);
-        if (A.equalsIgnoreCase(first.tagName())) {
-            //说明为链接
-            Bookmark node = new Bookmark(userId, path, first.ownText(), first.attr("href"), ""
-                    , Long.parseLong(first.attr("add_date")) * 1000, sort);
-            //存入数据库
-            insertOne(node);
-            bookmarks.add(node);
-        } else {
-            //说明为文件夹
-            Bookmark node = new Bookmark(userId, path, first.ownText(), Long.parseLong(first.attr("add_date")) * 1000, sort);
-            Integer sortBase = 0;
-            //同名文件夹将会合并
-            if (insertOne(node)) {
-                sortBase = bookmarkDao.selectMaxSort(node.getUserId(), path);
-                if (sortBase == null) {
-                    sortBase = 0;
+    }
+
+    private void importBookmarks(int userId, String path, List<Bookmark> nodes, boolean existingFolder, List<Bookmark> links) {
+        if (path.length() > 500) {
+            throw new CustomException("书签目录层级过深");
+        }
+        // 只消费导入前已有的同层节点，每个最多匹配一次，保留源文件里合法的重复书签和同名目录。
+        Map<ImportKey, ArrayDeque<Bookmark>> existing = new HashMap<>();
+        int sort = 0;
+        if (existingFolder) {
+            for (Bookmark item : bookmarkDao.getListByUserIdAndPath(userId, path)) {
+                existing.computeIfAbsent(new ImportKey(item), k -> new ArrayDeque<>()).add(item);
+                sort = Math.max(sort, item.getSort());
+            }
+        }
+        for (Bookmark node : nodes) {
+            ArrayDeque<Bookmark> matches = existing.get(new ImportKey(node));
+            Bookmark match = matches == null ? null : matches.poll();
+            if (match == null) {
+                node.setPath(path);
+                node.setSort(++sort);
+                if (node.getType() == Bookmark.BOOKMARK_TYPE) {
+                    links.add(node);
+                } else {
+                    bookmarkDao.insertOne(pinYinService.changeBookmark(node));
                 }
             }
-            String childPath = path + "." + node.getBookmarkId();
-            Elements children = ele.child(1).children();
-            for (int i = 0, size = children.size(); i < size; i++) {
-                dealBookmark(userId, children.get(i), childPath, sortBase + i + 1, bookmarks);
+            if (node.getType() == Bookmark.FOLDER_TYPE) {
+                int folderId = match == null ? node.getBookmarkId() : match.getBookmarkId();
+                importBookmarks(userId, path + "." + folderId, node.getChildren(), match != null, links);
             }
         }
     }
@@ -232,6 +230,13 @@ public class BookmarkServiceImpl implements BookmarkService {
         return map;
     }
 
+    @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public BookmarkSnapshotVo getCurrentUserSnapshot(int userId) {
+        int version = userApi.getVersion(userId);
+        return new BookmarkSnapshotVo(userId, version, getOneBookmarkTree(userId));
+    }
+
 
     @Override
     public List<Bookmark> getBookmarkListByPath(int userId, String path) {
@@ -242,27 +247,53 @@ public class BookmarkServiceImpl implements BookmarkService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void batchDelete(int userId, List<String> pathList, List<Integer> bookmarkIdList) {
-        //所有要删除的书签id
-        Set<String> set = new HashSet<>();
+        // 在任何删除前锁定并核对目录路径，避免旧标签页按旧路径删除已经移动的目录。
+        List<Integer> ids = new ArrayList<>(bookmarkIdList);
+        if (!ids.isEmpty() && !new HashSet<>(bookmarkDao.getLeafIdsForUpdate(userId, ids)).containsAll(ids)) {
+            throw new CustomException("书签已变更，请刷新后重试");
+        }
         for (String path : pathList) {
-            Integer id = Integer.parseInt(ArrayUtil.reverse(path.split("\\."))[0]);
-            set.addAll(bookmarkDao.getChildrenBookmarkId(userId, path).stream().map(String::valueOf).collect(Collectors.toSet()));
-            //删除此文件夹所有的子节点
+            ids.add(requireFolderPath(userId, path).getBookmarkId());
+        }
+        Set<String> deleted = ids.stream().map(String::valueOf).collect(Collectors.toSet());
+        for (String path : pathList) {
+            bookmarkDao.getChildrenBookmarkId(userId, path).forEach(id -> deleted.add(id.toString()));
             bookmarkDao.deleteUserFolder(userId, path);
-            bookmarkIdList.add(id);
         }
-        if (bookmarkIdList.size() > 0) {
-            bookmarkDao.deleteUserBookmark(userId, bookmarkIdList);
-            set.addAll(bookmarkIdList.stream().map(String::valueOf).collect(Collectors.toSet()));
+        if (!ids.isEmpty()) {
+            bookmarkDao.deleteUserBookmark(userId, ids);
         }
-        RedisUtil.addToMq(RedisConstant.BOOKMARK_DELETE_ES, new BookmarkDeleteMessage(userId, set));
+        RedisUtil.addToMq(RedisConstant.BOOKMARK_DELETE_ES, new BookmarkDeleteMessage(userId, deleted));
         userApi.versionPlus(userId);
+    }
+
+    /**
+     * 路径是包含目标目录自身的完整路径。只信任当前用户已锁定的记录。
+     */
+    private Bookmark requireFolderPath(int userId, String path) {
+        if (path == null || !path.matches("(\\.[1-9][0-9]*)+")) {
+            throw new CustomException("目录路径无效");
+        }
+        int id;
+        try {
+            id = Integer.parseInt(path.substring(path.lastIndexOf('.') + 1));
+        } catch (NumberFormatException e) {
+            throw new CustomException("目录路径无效");
+        }
+        Bookmark folder = bookmarkDao.selectForUpdate(userId, id);
+        if (folder == null || folder.getType() != Bookmark.FOLDER_TYPE || !path.equals(folder.getPath() + "." + id)) {
+            throw new CustomException("目录已变更，请刷新后重试");
+        }
+        return folder;
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Bookmark addOne(Bookmark bookmark) {
         int userId = UserContextHolder.get().getUserId();
+        if (!"".equals(bookmark.getPath())) {
+            requireFolderPath(userId, bookmark.getPath());
+        }
         Integer sort = bookmarkDao.selectMaxSort(userId, bookmark.getPath());
         bookmark.setSort(sort == null ? 1 : sort + 1);
         bookmark.setUserId(userId);
@@ -281,7 +312,18 @@ public class BookmarkServiceImpl implements BookmarkService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public String updateOne(int userId, Bookmark bookmark) {
+    public BookmarkUpdateVo updateOne(int userId, Bookmark bookmark) {
+        Bookmark current = bookmarkDao.selectForUpdate(userId, bookmark.getBookmarkId());
+        if (current == null || !Objects.equals(current.getType(), bookmark.getType())) {
+            throw new CustomException("书签已变更，请刷新后重试");
+        }
+        // 编辑表单用 null 表示未修改的字段，保留其他标签页已提交的值。
+        if (bookmark.getName() == null) {
+            bookmark.setName(current.getName());
+        }
+        if (bookmark.getUrl() == null) {
+            bookmark.setUrl(current.getUrl());
+        }
         bookmark.setUserId(userId);
         if (bookmark.getType() == 0) {
             pinYinService.changeBookmark(bookmark);
@@ -292,7 +334,8 @@ public class BookmarkServiceImpl implements BookmarkService {
         }
         bookmarkDao.editBookmark(bookmark);
         userApi.versionPlus(userId);
-        return bookmark.getIcon();
+        return new BookmarkUpdateVo(bookmark.getBookmarkId(), bookmark.getName(), bookmark.getUrl(),
+                bookmark.getIcon(), bookmark.getSearchKey());
     }
 
     /**
@@ -303,33 +346,50 @@ public class BookmarkServiceImpl implements BookmarkService {
      * @param userId userId
      */
     private void updateIconAsync(int id, String url, int userId) {
-        ThreadPoolUtil.execute(() -> {
-            String icon = getIconPath(url, null, null, false);
-            if (StrUtil.isEmpty(icon)) {
-                return;
-            }
-            bookmarkDao.updateIcon(id, icon);
-        });
+        ThreadPoolUtil.execute(() -> updateBookmarkIconAndVersion(id, url, userId));
+    }
+
+    /**
+     * 应用异步获取的icon，并失效对应书签版本
+     */
+    void updateBookmarkIconAndVersion(int id, String url, int userId) {
+        String icon = getIconPath(url, null, null, false);
+        if (StrUtil.isEmpty(icon)) {
+            return;
+        }
+        bookmarkDao.updateIcon(id, icon);
+        userApi.versionPlus(userId);
     }
 
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void moveNode(int userId, MoveNodeBody body) {
-        if (body.getSort() == -1) {
-            Integer max = bookmarkDao.selectMaxSort(userId, body.getTargetPath());
-            body.setSort(max == null ? 1 : max);
+        Bookmark node = bookmarkDao.selectForUpdate(userId, body.getBookmarkId());
+        if (node == null || !node.getPath().equals(body.getSourcePath())) {
+            throw new CustomException("书签已变更，请刷新后重试");
+        }
+        String source = node.getPath() + "." + node.getBookmarkId();
+        String target = body.getTargetPath();
+        if (!"".equals(target)) {
+            requireFolderPath(userId, target);
+            if (target.equals(source) || target.startsWith(source + ".")) {
+                throw new CustomException("不能移动到自身或子目录");
+            }
+        }
+        int sort = body.getSort();
+        if (sort == -1) {
+            Integer max = bookmarkDao.selectMaxSort(userId, target);
+            sort = max == null ? 1 : max + 1;
+        } else if (sort >= 0) {
+            bookmarkDao.sortPlus(userId, target, sort);
         } else {
-            //更新目标节点的sort
-            bookmarkDao.sortPlus(userId, body.getTargetPath(), body.getSort());
+            throw new CustomException("排序位置无效");
         }
-        //如果目标位置和当前位置不在一个层级中需要更新子节点的path
-        if (!body.getTargetPath().equals(body.getSourcePath())) {
-            bookmarkDao.updateChildrenPath(userId, body.getSourcePath() + "." + body.getBookmarkId()
-                    , body.getTargetPath() + "." + body.getBookmarkId());
+        if (node.getType() == Bookmark.FOLDER_TYPE && !target.equals(node.getPath())) {
+            bookmarkDao.updateChildrenPath(userId, source, target + "." + node.getBookmarkId());
         }
-        //更新被移动节点的path和sort
-        bookmarkDao.updatePathAndSort(userId, body.getBookmarkId(), body.getTargetPath(), body.getSort());
+        bookmarkDao.updatePathAndSort(userId, node.getBookmarkId(), target, sort);
         userApi.versionPlus(userId);
     }
 
@@ -348,41 +408,61 @@ public class BookmarkServiceImpl implements BookmarkService {
     @Override
     public void updateUserBookmarkIcon(int userId) {
         log.info("开始更新:{}", userId);
-        int size = 100;
-        int start = 0;
-        List<Bookmark> deal;
-        while (!(deal = bookmarkDao.selectUserNoIcon(userId, start, size)).isEmpty()) {
-            start += size;
-            deal.forEach(item -> {
+        int lastId = 0;
+        List<Bookmark> page;
+        while (!(page = bookmarkDao.selectUserNoIcon(userId, lastId, 100)).isEmpty()) {
+            // 更新成功后记录会退出查询结果，始终按主键继续，失败项留待下次重试。
+            lastId = page.getLast().getBookmarkId();
+            List<Bookmark> updates = new ArrayList<>();
+            for (Bookmark item : page) {
                 String icon = getIconPath(item.getUrl(), null, null, false);
                 if (StrUtil.isNotEmpty(icon)) {
-                    bookmarkDao.updateIcon(item.getBookmarkId(), icon);
+                    item.setIcon(icon);
+                    updates.add(item);
                 }
-            });
+            }
+            if (!updates.isEmpty() && bookmarkDao.fillMissingIcons(userId, updates) > 0) {
+                userApi.versionPlus(userId);
+            }
         }
-        userApi.versionPlus(userId);
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public Set<String> dealBadBookmark(boolean delete, int userId) {
-        List<Bookmark> bookmarks = bookmarkDao.selectBookmarkIdPathByUserId(userId);
-        Set<Integer> idSet = new HashSet<>(bookmarks.size());
-        bookmarks.forEach(item -> idSet.add(item.getBookmarkId()));
-        Set<String> resPath = new HashSet<>();
-        bookmarks.forEach(item -> {
-            if (StrUtil.isEmpty(item.getPath())) {
-                return;
+        List<Bookmark> bookmarks = bookmarkDao.selectBookmarkIdPathByUserId(userId, delete);
+        Set<String> folders = new HashSet<>();
+        for (Bookmark item : bookmarks) {
+            if (item.getType() == Bookmark.FOLDER_TYPE) {
+                folders.add(item.getPath() + "." + item.getBookmarkId());
             }
-            String parentId = item.getPath().substring(item.getPath().lastIndexOf(".") + 1);
-            if (!idSet.contains(Integer.valueOf(parentId))) {
-                resPath.add(item.getPath());
+        }
+        Set<String> badPaths = new HashSet<>();
+        List<Integer> badIds = new ArrayList<>();
+        for (Bookmark item : bookmarks) {
+            String path = item.getPath();
+            while (!path.isEmpty()) {
+                if (!folders.contains(path)) {
+                    badPaths.add(item.getPath());
+                    badIds.add(item.getBookmarkId());
+                    break;
+                }
+                path = path.substring(0, path.lastIndexOf('.'));
             }
-        });
-        if (delete && resPath.size() > 0) {
-            resPath.forEach(item -> bookmarkDao.deleteUserFolder(userId, item));
+        }
+        // 清理时重新检查并锁定当前账号记录，仅按确认异常的 ID 删除。
+        if (delete && !badIds.isEmpty()) {
+            for (int i = 0; i < badIds.size(); i += 1000) {
+                bookmarkDao.deleteUserBookmark(userId, badIds.subList(i, Math.min(i + 1000, badIds.size())));
+            }
             userApi.versionPlus(userId);
         }
-        return resPath;
+        return badPaths;
+    }
+
+    @Override
+    public long countBookmarkByUserId(int userId) {
+        return bookmarkDao.countBookmarkByUserId(userId);
     }
 
     /**
@@ -462,6 +542,12 @@ public class BookmarkServiceImpl implements BookmarkService {
     }
 
 
+    // 图标服务可能直接从 /icon 返回图片，重定向后的路径也不一定带扩展名。
+    static String iconExtension(String iconUrl) {
+        String extension = FileUtil.extName(iconUrl);
+        return extension != null && extension.matches("[a-zA-Z0-9]{1,8}") ? "." + extension : ".png";
+    }
+
     /**
      * 保存到文件中
      *
@@ -472,7 +558,7 @@ public class BookmarkServiceImpl implements BookmarkService {
      * @author FleyX
      */
     private String saveToFile(String iconUrl, String host, byte[] b) {
-        String fileName = host.replace(":", ".") + iconUrl.substring(iconUrl.lastIndexOf("."));
+        String fileName = host.replace(":", ".") + iconExtension(iconUrl);
         String filePath = Paths.get(FileConstant.FAVICON_PATH, host.replace("www", "").replaceAll("\\.", "").substring(0, 2), fileName).toString();
         FileUtil.writeBytes(b, Paths.get(CommonConstant.fileSavePath, filePath).toString());
         return File.separator + filePath;

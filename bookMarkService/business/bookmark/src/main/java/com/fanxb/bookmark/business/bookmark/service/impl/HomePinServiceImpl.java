@@ -1,20 +1,17 @@
 package com.fanxb.bookmark.business.bookmark.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
-import com.baomidou.mybatisplus.extension.conditions.query.QueryChainWrapper;
 import com.fanxb.bookmark.business.bookmark.dao.BookmarkDao;
 import com.fanxb.bookmark.business.bookmark.dao.PinBookmarkDao;
 import com.fanxb.bookmark.business.bookmark.entity.po.PInBookmarkPo;
 import com.fanxb.bookmark.business.bookmark.entity.vo.HomePinItemVo;
-import com.fanxb.bookmark.business.bookmark.service.BookmarkService;
 import com.fanxb.bookmark.business.bookmark.service.HomePinService;
-import com.fanxb.bookmark.common.entity.UserContext;
 import com.fanxb.bookmark.common.entity.po.Bookmark;
 import com.fanxb.bookmark.common.exception.CustomException;
 import com.fanxb.bookmark.common.util.UserContextHolder;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -60,12 +57,21 @@ public class HomePinServiceImpl implements HomePinService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public PInBookmarkPo addOne(PInBookmarkPo po) {
         int userId = UserContextHolder.get().getUserId();
-        long count = pinBookmarkDao.selectCount(new QueryWrapper<PInBookmarkPo>().eq("userId", userId));
-        if (count > MAX_PIN) {
-            throw new CustomException("固定数量已超过最大限制：" + MAX_PIN);
+        Bookmark bookmark = bookmarkDao.selectForUpdate(userId, po.getBookmarkId());
+        if (bookmark == null || bookmark.getType() != Bookmark.BOOKMARK_TYPE || pinBookmarkDao.lockOwner(userId) == null) {
+            throw new CustomException("书签不存在或无法固定");
         }
+        List<HomePinItemVo> pins = pinBookmarkDao.selectUserPin(userId);
+        if (pins.stream().anyMatch(item -> item.getBookmarkId() == po.getBookmarkId())) {
+            throw new CustomException("书签已固定");
+        }
+        if (pins.size() >= MAX_PIN) {
+            throw new CustomException("最多固定" + MAX_PIN + "个书签");
+        }
+        po.setId(0);
         po.setUserId(userId);
         po.setCreateDate(System.currentTimeMillis());
         po.setSort(pinBookmarkDao.getUserMaxSort(userId) + 1);
@@ -74,8 +80,9 @@ public class HomePinServiceImpl implements HomePinService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void delete(int id) {
-        pinBookmarkDao.deleteById(id);
+        pinBookmarkDao.deleteOwned(UserContextHolder.get().getUserId(), id);
     }
 
 }

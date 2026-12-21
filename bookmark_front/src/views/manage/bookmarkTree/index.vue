@@ -1,124 +1,175 @@
 <template>
   <a-spin :spinning="loading" :delay="300">
-    <div class="search">
-      <search :showLocation="true" @location="location" />
-    </div>
-    <div class="actions">
-      <div class="left">
-        <span class="myBookmark">我的书签</span>
-        <a-tooltip title="刷新书签缓存">
-          <a-button @click="refresh(true)" type="primary" shape="circle" icon="sync" />
-        </a-tooltip>
-        <a-tooltip title="多选">
-          <a-button type="primary" shape="circle" icon="check" @click="switchMul" />
-        </a-tooltip>
-        <a-tooltip
-          v-if="
-            (checkedKeys.length === 0 && (currentSelect == null || currentSelect.type === 1)) ||
-            (checkedKeys.length === 1 && checkedNodes[0].type === 1)
-          "
-          title="添加书签"
-        >
-          <a-button type="primary" shape="circle" icon="plus" @click="addData" />
-        </a-tooltip>
-        <a-tooltip v-if="currentSelect || checkedKeys.length === 1" title="编辑书签">
-          <a-button type="primary" shape="circle" icon="edit" @click="editData" />
-        </a-tooltip>
-        <a-tooltip v-if="moveShow" title="移动书签">
-          <a-button type="primary" shape="circle" icon="scissor" />
-        </a-tooltip>
-        <a-popconfirm
-          v-if="checkedKeys.length > 0 || currentSelect"
-          title="此操作同时也会删除子节点数据，确认？"
-          ok-text="是"
-          cancel-text="否"
-          @confirm="deleteBookmarks"
-        >
-          <a-tooltip title="删除书签">
-            <a-button type="danger" shape="circle" icon="delete" />
+    <a-result v-if="loadFailed" status="warning" title="书签数据加载失败" sub-title="服务端数据暂时不可用，请重试。">
+      <template #extra>
+        <a-button type="primary" @click="retryLoad">重试</a-button>
+      </template>
+    </a-result>
+    <div v-else-if="!initialized" style="min-height: 1.5rem"></div>
+    <template v-else>
+      <div class="search">
+        <main-search :showLocation="true" @location="location" />
+      </div>
+      <div class="actions">
+        <div class="left">
+          <span class="myBookmark">我的书签</span>
+          <a-tooltip title="刷新书签缓存">
+            <a-button @click="refresh(true)" type="primary" shape="circle">
+              <SyncOutlined />
+            </a-button>
           </a-tooltip>
-        </a-popconfirm>
-      </div>
-      <div>
-        <a-tooltip title="导出书签">
-          <a-button @click="exportBookmark" type="primary" shape="circle" icon="export" />
-        </a-tooltip>
-      </div>
-    </div>
-    <a-empty v-if="treeData.length == 0" description="无数据，点击上方 + 新增"></a-empty>
-    <a-tree
-      v-else
-      :tree-data="treeData"
-      :loaded-keys="loadedKeys"
-      :selected-keys="currentSelect ? [currentSelect.bookmarkId] : []"
-      :load-data="loadData"
-      :checked-keys="checkedKeys"
-      :replace-fields="replaceFields"
-      :expandedKeys="expandedKeys"
-      @select="select"
-      @expand="expand"
-      @check="check"
-      blockNode
-      :checkable="mulSelect"
-      checkStrictly
-      :draggable="!isPhone"
-      @drop="onDrop"
-    >
-      <a-dropdown :trigger="['contextmenu']" slot="nodeTitle" slot-scope="rec">
-        <div class="titleContext" :title="rec.dataRef.url">
-          <a-icon type="folder" v-if="!rec.dataRef.isLeaf" />
-          <img v-else-if="rec.dataRef.icon.length > 0" :src="rec.dataRef.icon" style="width: 16px" />
-          <a-icon type="book" v-else />
-          <span @click.prevent style="display: inline-block; min-width: 50%; padding-left: 0.4em">
-            {{ rec.dataRef.name }}
-          </span>
+          <a-tooltip title="多选">
+            <a-button type="primary" shape="circle" @click="switchMul">
+              <CheckOutlined />
+            </a-button>
+          </a-tooltip>
+          <a-tooltip
+            v-if="
+              (checkedKeys.length === 0 && (currentSelect == null || currentSelect.type === 1)) ||
+              (checkedKeys.length === 1 && checkedNodes[0].type === 1)
+            "
+            title="添加书签">
+            <a-button type="primary" shape="circle" @click="addData">
+              <PlusOutlined />
+            </a-button>
+          </a-tooltip>
+          <a-tooltip v-if="currentSelect || checkedKeys.length === 1" title="编辑书签">
+            <a-button type="primary" shape="circle" @click="editData">
+              <EditOutlined />
+            </a-button>
+          </a-tooltip>
+          <a-tooltip v-if="moveShow" title="移动书签">
+            <a-button type="primary" shape="circle">
+              <ScissorOutlined />
+            </a-button>
+          </a-tooltip>
+          <a-popconfirm
+            v-if="checkedKeys.length > 0 || currentSelect"
+            title="此操作同时也会删除子节点数据，确认？"
+            ok-text="是"
+            cancel-text="否"
+            @confirm="deleteBookmarks">
+            <a-tooltip title="删除书签">
+              <a-button type="danger" shape="circle">
+                <DeleteOutlined />
+              </a-button>
+            </a-tooltip>
+          </a-popconfirm>
         </div>
-        <a-menu slot="overlay" @click="rightClick($event, rec.dataRef)">
-          <a-menu-item v-if="!rec.dataRef.isLeaf" key="add">新增</a-menu-item>
-          <a-menu-item v-else key="copy" class="copy-to-board" :data="rec.dataRef.url">复制URL</a-menu-item>
-          <a-menu-item v-if="rec.dataRef.isLeaf" key="pin">
-            {{ homePinList.filter((item) => item.id && item.bookmarkId == rec.dataRef.bookmarkId).length > 0 ? "从首页移除" : "固定到首页" }}
-          </a-menu-item>
-          <a-menu-item key="edit">编辑</a-menu-item>
-          <a-menu-item key="delete">删除</a-menu-item>
-        </a-menu>
-      </a-dropdown>
-    </a-tree>
-    <!-- 新增、修改 -->
-    <a-modal v-model="addModal.show" :title="addModal.isAdd ? '新增' : '编辑'" :footer="null">
-      <add-bookmark v-if="addModal.show" :isAdd="addModal.isAdd" :targetNode="addModal.targetNode" @close="close" />
-    </a-modal>
+        <div>
+          <a-tooltip title="导出书签">
+            <a-button @click="exportBookmark" type="primary" shape="circle">
+              <ExportOutlined />
+            </a-button>
+          </a-tooltip>
+        </div>
+      </div>
+      <a-empty v-if="treeData.length == 0" description="无数据，点击上方 + 新增"></a-empty>
+      <a-tree
+        v-else
+        ref="tree"
+        :height="treeHeight"
+        :tree-data="treeData"
+        :loaded-keys="loadedKeys"
+        :selected-keys="currentSelect ? [currentSelect.bookmarkId] : []"
+        :load-data="loadData"
+        :checked-keys="checkedKeys"
+        :field-names="fieldNames"
+        :expandedKeys="expandedKeys"
+        @select="select"
+        @expand="expand"
+        @check="check"
+        blockNode
+        :checkable="mulSelect"
+        checkStrictly
+        :draggable="!isPhone"
+        @drop="onDrop">
+        <template #title="rec">
+          <a-dropdown :trigger="['contextmenu']">
+            <div class="titleContext" :title="rec.dataRef.url || rec.dataRef.name">
+              <FolderOutlined v-if="!rec.dataRef.isLeaf" />
+              <img v-else-if="rec.dataRef.icon.length > 0" :src="rec.dataRef.icon" style="width: 16px" />
+              <BookOutlined v-else />
+              <span class="nodeName" @click.prevent>
+                {{ rec.dataRef.name }}
+              </span>
+            </div>
+            <template #overlay>
+              <a-menu @click="rightClick($event, rec.dataRef)">
+                <a-menu-item v-if="!rec.dataRef.isLeaf" key="add">新增</a-menu-item>
+                <a-menu-item v-else key="copy">复制URL</a-menu-item>
+                <a-menu-item v-if="rec.dataRef.isLeaf" key="pin">
+                  {{ homePinList.filter((item) => item.id && item.bookmarkId == rec.dataRef.bookmarkId).length > 0 ? "从首页移除" : "固定到首页" }}
+                </a-menu-item>
+                <a-menu-item key="edit">编辑</a-menu-item>
+                <a-menu-item key="delete">删除</a-menu-item>
+              </a-menu>
+            </template>
+          </a-dropdown>
+        </template>
+      </a-tree>
+      <!-- 新增、修改 -->
+      <a-modal v-model:open="addModal.show" :title="addModal.isAdd ? '新增' : '编辑'" :footer="null">
+        <add-bookmark v-if="addModal.show" :isAdd="addModal.isAdd" :targetNode="addModal.targetNode" @close="close" />
+      </a-modal>
+    </template>
   </a-spin>
 </template>
 
 <script>
 import AddBookmark from "@/components/main/things/AddBookmark.vue";
-import Search from "@/components/main/Search.vue";
-import HttpUtil from "@/util/HttpUtil.js";
-import { mapState } from "vuex";
+import MainSearch from "@/components/main/Search.vue";
+import HttpUtil, { isStaleHttpError } from "@/util/HttpUtil.js";
+import { mapState } from "pinia";
+import {
+  BookOutlined,
+  CheckOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  ExportOutlined,
+  FolderOutlined,
+  PlusOutlined,
+  ScissorOutlined,
+  SyncOutlined,
+} from "@ant-design/icons-vue";
+import dayjs from "dayjs";
 import { downloadFile } from "@/util/FileUtil";
-import ClipboardJS from "clipboard";
-import moment from "moment";
-import { TREE_DATA, SHOW_REFRESH_TOAST, refreshHomePinList, deleteData, HOME_PIN_LIST } from "@/store/modules/treeData";
-import { dealList, exportFileHead } from "@/views/manage/bookmarkTree/helper";
-import { GLOBAL_CONFIG } from "@/store/modules/globalConfig";
+import { useGlobalConfigStore } from "@/store/globalConfig";
+import { useTreeDataStore } from "@/store/treeData";
+import { loginInit } from "@/store/index";
+import { exportBookmarkHtml } from "@/views/manage/bookmarkTree/helper";
 export default {
-  name: "BookmarkManage",
-  components: { AddBookmark, Search },
+  name: "BookmarkTree",
+  components: {
+    AddBookmark,
+    MainSearch,
+    BookOutlined,
+    CheckOutlined,
+    DeleteOutlined,
+    EditOutlined,
+    ExportOutlined,
+    FolderOutlined,
+    PlusOutlined,
+    ScissorOutlined,
+    SyncOutlined,
+  },
   data() {
     return {
       treeData: [],
+      treeHeight: Math.max(180, window.innerHeight - 190),
       expandedKeys: [], // 已展开的keys
       checkedKeys: [], // 已选择的keys，多选框优先级高于树节点选择
       checkedNodes: [], // 选中的节点数据
       loadedKeys: [], // 已加载数据
-      replaceFields: {
+      fieldNames: {
         title: "name",
         key: "bookmarkId",
       },
       mulSelect: false, // 多选框是否显示
       currentSelect: null, // 当前树的选择项
       loading: true, // 是否显示loading
+      loadFailed: false,
+      initialized: false,
       moveShow: false, // 是否显示移动节点
       // 新增书签弹窗相关
       addModal: {
@@ -128,48 +179,61 @@ export default {
         // 是否为新增动作
         isAdd: false,
       },
-      copyBoard: null, //剪贴板对象
     };
   },
   computed: {
-    ...mapState("treeData", ["totalTreeData", HOME_PIN_LIST]),
-    ...mapState("globalConfig", ["isPhone"]),
+    ...mapState(useTreeDataStore, ["totalTreeData", "homePinList"]),
+    ...mapState(useGlobalConfigStore, ["isPhone", "sessionId"]),
   },
   watch: {
-    totalTreeData(newVal, oldVal) {
+    sessionId() {
+      this.initialized = false;
+      this.addModal = { show: false, targetNode: null, isAdd: false };
       this.resetData();
+    },
+    totalTreeData() {
+      if (this.initialized) {
+        this.syncTreeView();
+      }
     },
   },
   async mounted() {
-    this.$store.commit(TREE_DATA + "/" + SHOW_REFRESH_TOAST, true);
-    await this.$store.dispatch("treeData/ensureDataOk");
-    this.treeData = this.totalTreeData[""];
-    this.loading = false;
-    //初始化clipboard
-    this.copyBoard = new ClipboardJS(".copy-to-board", {
-      text: function (trigger) {
-        return trigger.attributes.data.nodeValue;
-      },
-    });
-    this.copyBoard.on("success", (e) => {
-      this.$message.success("复制成功");
-      e.clearSelection();
-    });
+    window.addEventListener("resize", this.resizeTree);
+    useTreeDataStore().showRefreshToast = true;
+    await this.loadBookmarkData();
   },
-  beforeDestroy() {
-    this.$store.commit(TREE_DATA + "/" + SHOW_REFRESH_TOAST, false);
-    if (this.copyBoard != null) {
-      this.copyBoard.destroy();
-    }
+  beforeUnmount() {
+    window.removeEventListener("resize", this.resizeTree);
+    useTreeDataStore().showRefreshToast = false;
   },
   methods: {
+    resizeTree() {
+      this.treeHeight = Math.max(180, window.innerHeight - 190);
+    },
+    async loadBookmarkData() {
+      this.loading = true;
+      this.loadFailed = false;
+      this.initialized = false;
+      try {
+        await loginInit();
+        const globalConfig = useGlobalConfigStore();
+        await useTreeDataStore().ensureDataOk(globalConfig.sessionId, globalConfig.userInfo?.userId);
+        this.resetData();
+        this.initialized = true;
+      } catch {
+        this.loadFailed = true;
+        this.loading = false;
+      }
+    },
+    retryLoad() {
+      this.loadBookmarkData();
+    },
     /**
      * 加载数据，兼容treeNode为id
      */
     loadData(treeNode) {
-      console.log("加载数据", treeNode);
       return new Promise((resolve) => {
-        const data = typeof treeNode === "number" ? this.$store.getters["treeData/getById"](treeNode) : treeNode.dataRef;
+        const data = typeof treeNode === "number" ? useTreeDataStore().getById(treeNode) : treeNode.dataRef;
         let newPath = data.path + "." + data.bookmarkId;
         if (!this.totalTreeData[newPath]) {
           this.totalTreeData[newPath] = [];
@@ -185,42 +249,54 @@ export default {
     async refresh(deleteCache) {
       if (deleteCache) {
         this.loading = true;
-        await this.$store.dispatch("treeData/refresh");
+        try {
+          await useTreeDataStore().refresh();
+        } catch {
+          return;
+        } finally {
+          this.loading = false;
+        }
       }
       this.resetData();
-      this.loading = false;
     },
     /**
      * 重置当前data中书签相关数据
      */
     resetData() {
-      console.log("重置数据");
-      this.treeData = this.totalTreeData[""];
+      this.treeData = this.totalTreeData[""] || [];
       this.expandedKeys = [];
       this.checkedKeys = [];
       this.checkedNodes = [];
       this.loadedKeys = [];
       this.currentSelect = null;
+      this.mulSelect = false;
       this.loading = false;
+    },
+    syncTreeView() {
+      this.treeData = this.totalTreeData[""] || [];
+      const treeStore = useTreeDataStore();
+      // 同账号后台回填后，重新绑定已经显示的目录和当前选中的节点。
+      this.loadedKeys = [...new Set([...this.loadedKeys, ...this.expandedKeys])].filter((id) => {
+        const node = treeStore.getById(id);
+        if (!node || node.isLeaf) {
+          return false;
+        }
+        node.children = this.totalTreeData[`${node.path}.${node.bookmarkId}`] || [];
+        return true;
+      });
+      const loaded = new Set(this.loadedKeys);
+      this.expandedKeys = this.expandedKeys.filter((id) => loaded.has(id));
+      this.checkedNodes = this.checkedKeys.map((id) => treeStore.getById(id)).filter(Boolean);
+      this.checkedKeys = this.checkedNodes.map((node) => node.bookmarkId);
+      this.currentSelect = this.currentSelect ? treeStore.getById(this.currentSelect.bookmarkId) : null;
     },
     /**
      * 树节点展开
      */
-    expand(expandedKeys, { expanded, node }) {
-      if (expanded) {
-        const item = node.dataRef;
-        this.expandedKeys = [
-          ...item.path
-            .split(".")
-            .filter((item) => item.length > 0)
-            .map((item) => parseInt(item)),
-          item.bookmarkId,
-        ];
-      } else {
-        this.expandedKeys.pop();
-      }
+    expand(expandedKeys) {
+      this.expandedKeys = expandedKeys;
     },
-    check(key, { checked, node }) {
+    check(checkedObj, { checked, node }) {
       const item = node.dataRef;
       if (checked) {
         this.checkedKeys.push(item.bookmarkId);
@@ -229,7 +305,7 @@ export default {
         this.checkedKeys.splice(this.checkedKeys.indexOf(item.bookmarkId), 1);
         this.checkedNodes.splice(
           this.checkedNodes.findIndex((item1) => item1.bookmarkId === item.bookmarkId),
-          1
+          1,
         );
       }
     },
@@ -241,17 +317,10 @@ export default {
         } else {
           this.currentSelect = null;
         }
-        const index = this.expandedKeys.indexOf(item.bookmarkId);
-        if (index > -1) {
-          this.expandedKeys.splice(index, 1);
+        if (this.expandedKeys.includes(item.bookmarkId)) {
+          this.expandedKeys = this.expandedKeys.filter((id) => id !== item.bookmarkId);
         } else {
-          this.expandedKeys = [
-            ...item.path
-              .split(".")
-              .filter((item) => item.length > 0)
-              .map((item) => parseInt(item)),
-            item.bookmarkId,
-          ];
+          this.expandedKeys = [...this.expandedKeys, item.bookmarkId];
         }
       } else {
         HttpUtil.post("/bookmark/visitNum", { id: item.bookmarkId }, null);
@@ -263,73 +332,64 @@ export default {
       if (this.mulSelect) {
         this.mulSelect = false;
         this.checkedKeys = [];
+        this.checkedNodes = [];
       } else {
         this.mulSelect = true;
         this.currentSelect = null;
       }
     },
     async deleteBookmarks() {
-      // 删除，如果有多选，删除多选，否则删除树节点选中项
+      if (this.loading) {
+        return;
+      }
       const bookmarkIdList = [];
       const pathList = [];
-      if (this.checkedNodes) {
-        this.checkedNodes.forEach((item) =>
-          item.type === 1 ? pathList.push(item.path + "." + item.bookmarkId) : bookmarkIdList.push(item.bookmarkId)
-        );
+      const nodes = this.mulSelect ? this.checkedNodes : [this.currentSelect].filter(Boolean);
+      for (const item of nodes) {
+        if (item.type === 1) {
+          pathList.push(item.path + "." + item.bookmarkId);
+        } else {
+          bookmarkIdList.push(item.bookmarkId);
+        }
       }
-      if (this.currentSelect) {
-        this.currentSelect.type === 1
-          ? pathList.push(this.currentSelect.path + "." + this.currentSelect.bookmarkId)
-          : bookmarkIdList.push(this.currentSelect.bookmarkId);
-      }
-      if (pathList.length === 0 && bookmarkIdList.length === 0) {
-        this.$message.warn("请选择后再进行操作");
+      if (nodes.length === 0) {
+        this.$message.warning("请选择后再进行操作");
         return;
       }
       this.loading = true;
-      await HttpUtil.post("/bookmark/batchDelete", null, { pathList, bookmarkIdList });
-      await this.$store.dispatch(TREE_DATA + "/" + deleteData, { pathList, bookmarkIdList });
-      //删除已经被删除的数据
-      pathList.forEach((item) => {
-        const id = parseInt(item.split(".").reverse()[0]);
-        let index = this.loadedKeys.indexOf(id);
-        if (index > -1) {
-          this.loadedKeys.splice(index, 1);
-        }
-        index = this.expandedKeys.indexOf(id);
-        if (index > -1) {
-          this.expandedKeys.splice(index, 1);
-        }
-      });
-      this.checkedNodes = [];
-      this.checkedKeys = [];
-      this.currentSelect = null;
-      this.loading = false;
-      this.mulSelect = false;
+      try {
+        await HttpUtil.post("/bookmark/batchDelete", null, { pathList, bookmarkIdList });
+        await useTreeDataStore().deleteData({ pathList, bookmarkIdList });
+        this.checkedNodes = [];
+        this.checkedKeys = [];
+        this.currentSelect = null;
+        this.mulSelect = false;
+        this.syncTreeView();
+      } catch {
+        // HttpUtil 已显示错误，保留选择供重试。
+      } finally {
+        this.loading = false;
+      }
     },
     async editData() {
-      this.$set(this.addModal, "show", true);
-      this.$set(this.addModal, "isAdd", false);
-      this.$set(this.addModal, "targetNode", this.currentSelect || (this.checkedNodes.length > 0 ? this.checkedNodes[0] : null));
+      this.addModal.show = true;
+      this.addModal.isAdd = false;
+      this.addModal.targetNode = this.currentSelect || (this.checkedNodes.length > 0 ? this.checkedNodes[0] : null);
     },
     async addData() {
-      this.$set(this.addModal, "show", true);
-      this.$set(this.addModal, "isAdd", true);
-      this.$set(this.addModal, "targetNode", this.currentSelect || (this.checkedNodes.length > 0 ? this.checkedNodes[0] : null));
+      this.addModal.show = true;
+      this.addModal.isAdd = true;
+      this.addModal.targetNode = this.currentSelect || (this.checkedNodes.length > 0 ? this.checkedNodes[0] : null);
     },
     async location(item) {
-      console.log(item);
-      this.refresh(false);
-      this.expandedKeys = item.path
-        .split(".")
-        .filter((one) => one.length > 0)
-        .map((one) => parseInt(one));
-      this.loadedKeys = item.path
-        .split(".")
-        .filter((one) => one.length > 0)
-        .map((one) => parseInt(one));
-      this.expandedKeys.forEach(async (one) => await this.loadData(one));
+      this.resetData();
+      this.expandedKeys = item.path.split(".").filter(Boolean).map(Number);
+      for (const id of this.expandedKeys) {
+        this.loadData(id);
+      }
       this.currentSelect = item;
+      await this.$nextTick();
+      this.$refs.tree?.scrollTo({ key: item.bookmarkId });
     },
     /**
      * 关闭弹窗
@@ -338,8 +398,6 @@ export default {
     async close(type) {
       if (type === "file") {
         this.refresh(true);
-      } else {
-        this.treeData.__ob__.dep.notify();
       }
       this.addModal = {
         show: false,
@@ -348,28 +406,50 @@ export default {
       };
     },
     async onDrop(info) {
-      const target = info.node.dataRef;
-      if (!info.dropToGap && target.type === 0) {
-        this.$message.error("无法移动到书签内部");
+      const sessionId = this.sessionId;
+      if (this.loading) {
+        return;
+      }
+      const treeData = useTreeDataStore();
+      const body = treeData.getMoveRequest(info);
+      if (!body) {
+        this.$message.warning("无法移动到该位置");
         return;
       }
       this.loading = true;
-      const body = await this.$store.dispatch("treeData/moveNode", info);
+      treeData.beginMutation();
       try {
-        await HttpUtil.post("/bookmark/moveNode", null, body);
-        this.$message.success("移动完成");
-        this.treeData.__ob__.dep.notify();
+        try {
+          await HttpUtil.post("/bookmark/moveNode", null, body);
+        } finally {
+          if (this.sessionId === sessionId) {
+            treeData.endMutation();
+          }
+        }
+        if (this.sessionId === sessionId) {
+          this.$message.success("移动完成");
+          await treeData.refresh();
+        }
       } catch (error) {
-        console.error(error);
-        this.$message.error("后台移动失败，将于2s后刷新页面，以免前后台数据不一致");
-        setTimeout(() => this.refresh(true), 2000);
+        if (this.sessionId === sessionId && !isStaleHttpError(error)) {
+          treeData.scheduleSnapshotRefresh();
+        }
       } finally {
-        this.loading = false;
+        if (this.sessionId === sessionId) {
+          this.loading = false;
+        }
       }
     },
     //右键点击
     async rightClick({ key }, item) {
       if (key === "copy") {
+        try {
+          await navigator.clipboard.writeText(item.url);
+          this.$message.success("复制成功");
+        } catch (error) {
+          console.error(error);
+          this.$message.error("复制失败");
+        }
         return;
       }
       //清楚多选状态，并设置当前选中
@@ -383,11 +463,8 @@ export default {
         this.$confirm({
           title: "确认删除？",
           content: "将删除当前节点和所有子节点，且不可恢复",
-          onOk: () => {
-            return new Promise(async (resolve, reject) => {
-              await this.deleteBookmarks();
-              resolve();
-            });
+          onOk: async () => {
+            await this.deleteBookmarks();
           },
         });
       } else if (key === "edit") {
@@ -399,18 +476,15 @@ export default {
         } else {
           await HttpUtil.put("/home/pin", null, { bookmarkId: item.bookmarkId });
         }
-        await this.$store.dispatch(TREE_DATA + "/" + refreshHomePinList);
+        await useTreeDataStore().refreshHomePinList();
       }
     },
     /**
      * 书签文件导出
      */
     exportBookmark() {
-      let map = this.totalTreeData;
-      let root = document.createElement("DL");
-      dealList(root, map[""], map);
-      let content = exportFileHead + root.outerHTML;
-      downloadFile(moment().format("YYYY-MM-DD") + "导出书签.html", content);
+      const content = exportBookmarkHtml(this.totalTreeData);
+      downloadFile(dayjs().format("YYYY-MM-DD") + "导出书签.html", content);
     },
   },
 };
@@ -418,7 +492,8 @@ export default {
 
 <style lang="less" scoped>
 .actions {
-  height: 0.42rem;
+  min-height: 0.42rem;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -432,8 +507,25 @@ export default {
   font-size: 0.25rem;
   font-weight: 600;
 }
+:deep(.ant-tree-node-content-wrapper) {
+  min-width: 0;
+}
 .titleContext {
   display: flex;
   align-items: center;
+  .nodeName {
+    padding-left: 0.4em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+@media (max-width: 500px) {
+  .myBookmark {
+    font-size: 0.18rem;
+  }
+  :deep(.ant-tree-indent-unit) {
+    width: 0.12rem;
+  }
 }
 </style>

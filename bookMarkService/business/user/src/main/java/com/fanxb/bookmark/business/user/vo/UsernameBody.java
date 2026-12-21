@@ -3,6 +3,7 @@ package com.fanxb.bookmark.business.user.vo;
 import com.fanxb.bookmark.business.user.constant.ValidatedConstant;
 import lombok.Data;
 
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 
 /**
@@ -15,6 +16,7 @@ import jakarta.validation.constraints.Pattern;
 @Data
 public class UsernameBody {
 
+    @NotBlank(message = "不能为空")
     @Pattern(regexp = ValidatedConstant.USERNAME_REG, message = ValidatedConstant.USERNAME_MESSAGE)
     private String username;
 }

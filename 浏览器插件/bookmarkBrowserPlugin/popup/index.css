@@ -1,0 +1,157 @@
+/* Chrome 根据内容确定弹窗宽度，不能再用初始视口宽度限制内容。 */
+:root {
+  width: 336px;
+  color-scheme: light dark;
+  --ext-accent: var(--popup-primary);
+  --popup-primary: #165fea;
+  --popup-primary-hover: #104fc9;
+  --popup-divider: #e6e9ef;
+  background: var(--ext-surface);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ext-bg: #293448;
+    --ext-surface: #181e29;
+    --ext-ink: #f2f5fa;
+    --ext-ink-muted: #b4bfd0;
+    --ext-border: #536179;
+    --ext-accent: #89baff;
+    --ext-danger: #ff9999;
+    --popup-divider: #394457;
+  }
+}
+
+body {
+  background: var(--ext-surface);
+}
+
+.popup {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+}
+
+.popup svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.popup-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.popup-header img {
+  border-radius: 6px;
+}
+
+.popup-header h1 {
+  margin: 0 auto 0 0;
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+.popup-account {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.popup .ext-btn,
+.popup-account {
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.popup .popup-primary {
+  min-height: 46px;
+  border-radius: 9px;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.popup-primary svg {
+  width: 19px;
+  height: 19px;
+}
+
+.ext-btn--primary {
+  border-color: var(--popup-primary);
+  background: var(--popup-primary);
+}
+
+.ext-btn--primary:hover {
+  border-color: var(--popup-primary-hover);
+  background: var(--popup-primary-hover);
+}
+
+.popup-secondary {
+  display: flex;
+  gap: 10px;
+}
+
+.popup-secondary .ext-btn {
+  flex: 1;
+  min-height: 40px;
+}
+
+.popup button:disabled {
+  cursor: not-allowed;
+  opacity: 1;
+  color: var(--ext-ink-muted);
+  background: var(--ext-bg);
+  border-color: var(--ext-border);
+  text-decoration: none;
+}
+
+.popup-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--popup-divider);
+  font-size: 12px;
+  color: var(--ext-ink-muted);
+}
+
+.popup-footer-row,
+.popup-update {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.popup-footer-row .ext-link {
+  color: inherit;
+}
+
+.popup-update--available .ext-status {
+  color: var(--ext-accent);
+  font-weight: 600;
+}
+
+.popup-update .ext-btn {
+  padding: 4px 12px;
+}
+
+.ext-status {
+  overflow-wrap: anywhere;
+}

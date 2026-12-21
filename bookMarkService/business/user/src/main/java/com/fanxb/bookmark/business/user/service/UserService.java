@@ -36,6 +36,14 @@ public interface UserService {
     String createNewUsername();
 
     /**
+     * 用户表为空时创建初始化管理员 admin，绑定超级管理员并初始化默认数据
+     *
+     * @return 仅旧部署自动生成随机密码时返回明文；已指定密码、dev 环境或用户表非空时返回 null
+     * @author fanxb
+     */
+    String initializeAdmin();
+
+    /**
      * 获取当前用户的version
      *
      * @param userId userId

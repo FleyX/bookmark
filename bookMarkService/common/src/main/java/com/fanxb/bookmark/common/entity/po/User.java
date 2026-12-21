@@ -1,5 +1,6 @@
 package com.fanxb.bookmark.common.entity.po;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -48,9 +49,18 @@ public class User {
     private int version;
 
     /**
-     * 默认搜索引擎
+     * 1正常 0禁用
      */
-    private Integer searchEngineId;
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    private Integer status;
+
+    /**
+     * 是否管理员
+     */
+    @JsonProperty(value = "isAdmin", access = JsonProperty.Access.READ_ONLY)
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    private Boolean isAdmin;
 
     private LocalDateTime lastActiveTime;
 

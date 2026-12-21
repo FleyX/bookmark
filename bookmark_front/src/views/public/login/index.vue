@@ -1,138 +1,160 @@
 <template>
   <div>
-    <Header current="login" />
+    <PublicSwitch current="login" />
     <a-spin class="form" :delay="100" :spinning="loading">
-      <a-form-model ref="loginForm" :model="form" :rules="rules">
-        <a-form-model-item prop="str" ref="str">
-          <a-input v-model="form.str" placeholder="邮箱/用户名">
-            <a-icon slot="prefix" type="user" style="color: rgba(0, 0, 0, 0.25)" />
+      <a-form ref="loginForm" :model="form" :rules="rules">
+        <a-form-item name="str">
+          <a-input v-model:value="form.str" placeholder="邮箱/用户名">
+            <template #prefix>
+              <UserOutlined style="color: rgba(0, 0, 0, 0.25)" />
+            </template>
           </a-input>
-        </a-form-model-item>
-        <a-form-model-item prop="password">
-          <a-input v-model="form.password" placeholder="密码" type="password">
-            <a-icon slot="prefix" type="password" style="color: rgba(0, 0, 0, 0.25)" />
+        </a-form-item>
+        <a-form-item name="password">
+          <a-input v-model:value="form.password" placeholder="密码" type="password">
+            <template #prefix>
+              <LockOutlined style="color: rgba(0, 0, 0, 0.25)" />
+            </template>
           </a-input>
-        </a-form-model-item>
+        </a-form-item>
         <div class="reset">
-          <a-checkbox v-model="form.rememberMe">记住我</a-checkbox>
+          <a-checkbox v-model:checked="form.rememberMe">记住我</a-checkbox>
           <router-link to="resetPassword" replace>重置密码</router-link>
         </div>
 
-        <a-form-model-item>
+        <a-form-item>
           <div class="btns">
-            <a-button type="primary" block @click="submit">登录</a-button>
+            <a-button type="primary" block :loading="loading" @click="submit">登录</a-button>
           </div>
-          <div class="thirdPart">
+          <div v-if="githubClientId" class="thirdPart">
             <span>第三方登陆</span>
             <a-tooltip title="github登陆" class="oneIcon" placement="bottom">
-              <a-icon type="github" @click="toGithub" style="font-size: 1.4em" />
+              <GithubOutlined @click="toGithub" style="font-size: 1.4em" />
             </a-tooltip>
           </div>
-        </a-form-model-item>
-      </a-form-model>
+        </a-form-item>
+      </a-form>
     </a-spin>
   </div>
 </template>
 
 <script>
-import Header from "@/components/public/Switch.vue";
-import httpUtil from "../../../util/HttpUtil.js";
-import { mapMutations, mapState } from "vuex";
-import HttpUtil from "../../../util/HttpUtil.js";
+import PublicSwitch from "@/components/public/Switch.vue";
+import HttpUtil from "@/util/HttpUtil.js";
+import { replaceSession } from "@/store/index";
+import { useGlobalConfigStore } from "@/store/globalConfig";
+import { GithubOutlined, LockOutlined, UserOutlined } from "@ant-design/icons-vue";
 
 export default {
   name: "Login",
   components: {
-    Header
-  },
-  computed: {
-    ...mapState("globalConfig", ["serverConfig"])
+    PublicSwitch,
+    GithubOutlined,
+    LockOutlined,
+    UserOutlined,
   },
   data() {
     return {
       form: {
         str: "",
         password: "",
-        rememberMe: false
+        rememberMe: false,
       },
       rules: {
         str: [
           { required: true, message: "请输入用户名", trigger: "blur" },
-          { min: 1, max: 50, message: "最短1，最长50", trigger: "change" }
+          { min: 1, max: 50, message: "最短1，最长50", trigger: "change" },
         ],
         password: [
           { required: true, message: "请输入密码", trigger: "blur" },
-          { pattern: "^\\w{6,18}$", message: "密码为6-18位数字,字母,下划线组合", trigger: "change" }
-        ]
+          { pattern: "^\\w{6,18}$", message: "密码为6-18位数字,字母,下划线组合", trigger: "change" },
+        ],
       },
       loading: false, //是否加载中
-      oauthLogining: false, //true:正在进行oauth后台操作
+      oauthState: null,
       page: null, //oauth打开的页面实例
-      redirect: null
     };
   },
-  async created() {
-    let _this = this;
-    window.addEventListener("storage", this.storageDeal.bind(this));
-    if (this.$route.query.to) {
-      this.redirect = atob(this.$route.query.to);
-    }
+  computed: {
+    githubClientId() {
+      return useGlobalConfigStore().serverConfig.map?.githubClientId || (import.meta.env.DEV && import.meta.env.VITE_GITHUB_CLIENT_ID);
+    },
   },
-  destroyed() {
+  created() {
+    window.addEventListener("storage", this.storageDeal);
+  },
+  unmounted() {
     window.removeEventListener("storage", this.storageDeal);
+    this.page?.close();
   },
   methods: {
-    ...mapMutations("globalConfig", ["setUserInfo", "setToken"]),
-    submit() {
-      this.$refs.loginForm.validate(async (status) => {
-        if (status) {
-          try {
-            this.loading = true;
-            let token = await httpUtil.post("/user/login", null, this.form);
-            await this.$store.dispatch("globalConfig/setToken", token);
-            this.$router.replace(this.redirect ? this.redirect : "/");
-          } finally {
-            this.loading = false;
-          }
+    async completeLogin(token) {
+      await replaceSession(token);
+      const { redirect, to } = this.$route.query;
+      let target = redirect;
+      if (!target && to) {
+        try {
+          target = atob(to);
+        } catch {
+          target = "/";
         }
-      });
-    },
-    toGithub() {
-      let redirect = location.origin + "/public/oauth/github";
-      let clientId = process.env.VUE_APP_GITHUB_CLIENT_ID;
-      this.page = window.open(`https://github.com/login/oauth/authorize?client_id=${clientId}&redirect_uri=${redirect}`);
-    },
-    async storageDeal(e) {
-      console.log(e);
-      if (e.key === "oauthMessage") {
-        if (this.page != null) {
-          this.page.close();
-        }
-        localStorage.removeItem("oauthMessage");
-        await this.oauthLogin(e.newValue);
       }
+      await this.$router.replace(typeof target === "string" && /^\/(?![/\\])/.test(target) ? target : "/");
     },
-    async oauthLogin(form) {
-      if (this.loading) {
-        console.error("正在请求中", form);
-        return;
-      }
-      form = JSON.parse(form);
-      if (!form.code) {
-        this.$message.error("您已拒绝，无法继续登陆");
-        return;
-      }
+    async submit() {
+      if (this.loading) return;
+      this.loading = true;
       try {
-        this.loading = true;
-        form.rememberMe = this.form.rememberMe;
-        let token = await HttpUtil.post("/user/oAuthLogin", null, form);
-        await this.$store.dispatch("globalConfig/setToken", token);
-        this.$router.replace("/");
+        await this.$refs.loginForm.validate();
+        const token = await HttpUtil.post("/user/login", null, this.form);
+        await this.completeLogin(token);
+      } catch {
+        // 表单及 HttpUtil 已展示具体错误。
       } finally {
         this.loading = false;
       }
-    }
-  }
+    },
+    toGithub() {
+      if (this.loading) return;
+      this.page?.close();
+      this.oauthState = window.crypto.getRandomValues(new Uint32Array(4)).join("-");
+      const query = new window.URLSearchParams({
+        client_id: this.githubClientId,
+        redirect_uri: window.location.origin + "/public/oauth/github",
+        state: this.oauthState,
+      });
+      this.page = window.open("https://github.com/login/oauth/authorize?" + query);
+      if (!this.page) this.$message.error("无法打开 GitHub，请允许弹窗后重试");
+    },
+    async storageDeal(event) {
+      if (event.key !== "oauthMessage" || !event.newValue || !this.oauthState) return;
+      let form;
+      try {
+        form = JSON.parse(event.newValue);
+      } catch {
+        return;
+      }
+      if (form?.state !== this.oauthState) return;
+      this.oauthState = null;
+      this.page?.close();
+      window.localStorage.removeItem("oauthMessage");
+      if (!form.code) {
+        this.$message.error("已取消 GitHub 授权，可重新登录");
+        return;
+      }
+      if (this.loading) return;
+      try {
+        this.loading = true;
+        form.rememberMe = this.form.rememberMe;
+        const token = await HttpUtil.post("/user/oAuthLogin", null, form);
+        await this.completeLogin(token);
+      } catch {
+        // 失败后保留登录表单，可重新授权。
+      } finally {
+        this.loading = false;
+      }
+    },
+  },
 };
 </script>
 

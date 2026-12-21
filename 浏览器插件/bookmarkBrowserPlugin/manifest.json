@@ -1,12 +1,11 @@
 {
   "name": "签签世界",
   "description": "云书签管理平台",
-  "version": "1.0",
+  "version": "1.1",
   "manifest_version": 3,
-  "permissions": ["contextMenus", "storage"],
-  "chrome_url_overrides": {
-    "newtab": "tab/index.html"
-  },
+  "permissions": ["activeTab", "alarms", "contextMenus", "sidePanel", "storage"],
+  "optional_permissions": ["bookmarks"],
+  "host_permissions": ["https://bm.fleyx.com/*"],
   "action": {
     "default_popup": "popup/index.html",
     "default_icon": {
@@ -21,13 +20,25 @@
   "background": {
     "service_worker": "background.js"
   },
+  "side_panel": {
+    "default_path": "side-panel/index.html"
+  },
+  "commands": {
+    "open-bookmark-side-panel": {
+      "suggested_key": {
+        "default": "Alt+Shift+K"
+      },
+      "description": "打开书签侧栏"
+    }
+  },
   "options_ui": {
     "page": "options/index.html"
   },
   "content_scripts": [
     {
-      "matches": ["*://*/*"],
-      "js": ["static/js/axios.min.js", "static/js/config.js", "static/js/content.js"]
+      "matches": ["https://bm.fleyx.com/*"],
+      "run_at": "document_start",
+      "js": ["static/js/config.js", "static/js/content.js"]
     }
   ]
 }

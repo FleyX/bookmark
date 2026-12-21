@@ -1,0 +1,97 @@
+/**
+ * 扩展共享基础样式：token 与少量基础组件，供弹窗、侧栏、收藏窗口和设置页沿用。
+ * 各页面自行负责自身尺寸与布局，全局不含弹窗宽度等页面级设定。
+ */
+:root {
+  --ext-bg: #f6f8fa;
+  --ext-surface: #ffffff;
+  --ext-ink: #1f2328;
+  --ext-ink-muted: #57606a;
+  --ext-border: #d0d7de;
+  --ext-accent: #0969da;
+  --ext-accent-hover: #0757ba;
+  --ext-danger: #cf222e;
+  --ext-radius: 8px;
+  --ext-font: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+body {
+  margin: 0;
+  font-family: var(--ext-font);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ext-ink);
+  background: var(--ext-bg);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ext-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* 高对比蓝色主按钮 */
+.ext-btn {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: 1px solid var(--ext-border);
+  border-radius: var(--ext-radius);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-decoration: none;
+  cursor: pointer;
+  background: var(--ext-surface);
+  color: var(--ext-ink);
+}
+
+.ext-btn--primary {
+  border-color: var(--ext-accent);
+  background: var(--ext-accent);
+  color: #ffffff;
+}
+
+.ext-btn--primary:hover {
+  border-color: var(--ext-accent-hover);
+  background: var(--ext-accent-hover);
+}
+
+.ext-btn--secondary:hover {
+  background: var(--ext-bg);
+}
+
+.ext-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.ext-link {
+  color: var(--ext-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.ext-link:hover {
+  text-decoration: underline;
+}
+
+/* 次要说明/状态文本 */
+.ext-status {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ext-ink-muted);
+}
+
+.ext-status.ext-status--error {
+  color: var(--ext-danger);
+}

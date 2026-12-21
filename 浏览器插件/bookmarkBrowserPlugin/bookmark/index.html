@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>添加到书签</title>
+    <link rel="stylesheet" href="/static/css/shared.css" />
+    <link rel="stylesheet" href="/bookmark/index.css" />
+  </head>
+  <body>
+    <main class="capture">
+      <header class="capture-header">
+        <img src="/static/icons/favicon.png" alt="" width="22" height="22" />
+        <h1>添加到书签</h1>
+        <button class="capture-close" id="close" type="button" aria-label="关闭">×</button>
+      </header>
+
+      <p id="loadingStatus" class="capture-loading" role="status" aria-live="polite">正在准备收藏信息...</p>
+
+      <div class="capture-panel" id="loginPanel" hidden>
+        <span id="loginMessage">请先登录签签世界。</span>
+        <button id="loginButton" class="ext-btn ext-btn--primary capture-login" type="button">登录并继续</button>
+      </div>
+
+      <div class="capture-panel capture-panel--error" id="errorPanel" role="alert" hidden>
+        <span id="errorMessage"></span>
+      </div>
+
+      <form id="bookmarkForm" hidden>
+        <label class="capture-field">
+          <span>标题</span>
+          <input id="bookmarkName" maxlength="2000" required />
+        </label>
+        <label class="capture-field">
+          <span>网址</span>
+          <input id="bookmarkUrl" type="url" required />
+        </label>
+        <label class="capture-field">
+          <span>保存到</span>
+          <select id="bookmarkPath" disabled></select>
+        </label>
+        <div class="capture-feedback" id="feedback" role="status" aria-live="polite"></div>
+        <div class="capture-actions">
+          <button id="retry" class="ext-btn ext-btn--secondary" type="button" hidden>重试读取目录</button>
+          <button id="cancel" class="ext-btn ext-btn--secondary" type="button">取消</button>
+          <button id="save" class="ext-btn ext-btn--primary" type="submit" disabled>保存</button>
+        </div>
+      </form>
+    </main>
+
+    <script type="text/javascript" src="/static/js/config.js"></script>
+    <script type="text/javascript" src="/bookmark/index.js"></script>
+  </body>
+</html>

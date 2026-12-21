@@ -53,9 +53,9 @@ PO 写法：`@Data`（按需 `@NoArgsConstructor @AllArgsConstructor @Accessors(
 
 ## 统一返回与异常
 
-- `Result` code 约定：**1 成功 / 0 一般错误 / -1 未认证 / -2 表单错误**。Jackson 配置 `non_null`，null 字段不输出。
+- `Result` code 约定：**1 成功 / 0 一般错误 / -1 未认证 / -2 表单错误 / -3 无权限**。Jackson 配置 `non_null`，null 字段不输出。
 - 业务错误抛 `CustomException("中文提示")`；表单错误 `FormDataException`；未登录 `NoLoginException`。全局兜底在 `common/exception/ExceptionHandle.java`（`@RestControllerAdvice`）。
-- 认证：`LoginFilter` 校验请求头 `jwt-token`，失败返回 HTTP 200 + `Result(-1)`；公共 URL 由 `urlDao.getPublicUrl()` 放行。
+- 认证：`LoginFilter` 校验 `jwt-token` 后通过 `CommonUserDao` 实时确认账号仍存在，并读取启用管理员身份。公共 URL 可免登录。其余请求中的无效 JWT 或已删除账号返回 `Result(-1)`，并经 `UserStateService` 校验 Redis 禁用和密码重置标记（进程内缓存 TTL 60s）。管理员 URL 仅向启用管理员开放，其他登录账号返回 `Result(-3)`。JWT 继续只用于识别用户身份。
 
 ## Redis MQ（自研，不是 RabbitMQ/Kafka）
 
@@ -80,4 +80,6 @@ PO 写法：`@Data`（按需 `@NoArgsConstructor @AllArgsConstructor @Accessors(
 
 ## 配置
 
-`web/src/main/resources/application.yml`：`server.port=8088`、`context-path=/bookmark/api`。部署期配置经 docker-compose 的 `-D` 参数注入，新增配置项需同步更新 compose。
+`web/src/main/resources/application.yml`：`server.port=8088`、`context-path=/bookmark/api`。集成镜像通过 Compose 环境变量和 `deploy/application-prd.properties` 注入部署配置，后端仅绑定容器回环地址。新增配置项同步核对 Compose、入口脚本、`.env.example` 和部署文档。
+
+`web/src/main/resources/permissions.yml`：公共 URL 与管理员 URL 的唯一定义来源，启动时对缺失、格式非法和冲突配置 fail-fast；管理员拥有相同权限，不再维护角色资源与权限缓存。

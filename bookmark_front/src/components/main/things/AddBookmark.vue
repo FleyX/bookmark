@@ -1,41 +1,36 @@
 <template>
   <div>
-    <a-form-model ref="addForm" :model="form" :rules="rules" :label-col="labelCol" :wrapper-col="wrapperCol">
-      <a-form-model-item v-if="isAdd && !addType" prop="type" label="类别">
-        <a-radio-group v-model="form.type" :options="options" />
-      </a-form-model-item>
+    <a-form ref="addForm" :model="form" :rules="rules" :label-col="labelCol" :wrapper-col="wrapperCol">
+      <a-form-item v-if="isAdd && !addType" name="type" label="类别">
+        <a-radio-group v-model:value="form.type" :options="options" :disabled="loading" />
+      </a-form-item>
       <template v-if="form.type !== 'file'">
-        <a-form-model-item prop="name" label="名称" :required="false">
-          <a-input v-model="form.name" placeholder="名称" @pressEnter="submit" ref="inputName" />
-        </a-form-model-item>
-        <a-form-model-item v-if="form.type === 'bookmark'" prop="url" label="URL">
-          <a-input v-model="form.url" placeholder="url" @pressEnter="submit" />
-        </a-form-model-item>
+        <a-form-item name="name" label="名称" :required="false">
+          <a-input ref="inputName" v-model:value="form.name" placeholder="名称" @pressEnter="submit" />
+        </a-form-item>
+        <a-form-item v-if="form.type === 'bookmark'" name="url" label="URL">
+          <a-input v-model:value="form.url" placeholder="url" @pressEnter="submit" />
+        </a-form-item>
         <div class="btns">
-          <a-button type="primary" @click="submit" :loading="loading" :disabled="loading">提交</a-button>
+          <a-button type="primary" :loading="loading" :disabled="loading" @click="submit">提交</a-button>
         </div>
       </template>
-      <div v-else prop="file">
-        <a-upload-dragger
-          name="file"
-          :data="{ path: form.path }"
-          :headers="{ 'jwt-token': token }"
-          action="/bookmark/api/bookmark/uploadBookmarkFile"
-          accept=".html,.db3"
-          @change="fileChange"
-        >
+      <div v-else>
+        <a-upload-dragger name="file" :disabled="loading" :show-upload-list="false" accept=".html,.htm,.db3" :before-upload="uploadFile">
           <p class="ant-upload-drag-icon">
-            <a-icon type="inbox" />
+            <InboxOutlined />
           </p>
-          <p class="ant-upload-text">单击选中或者拖拽文件到此处</p>
+          <p class="ant-upload-text">{{ loading ? "正在导入，请稍候" : "单击选中或者拖拽文件到此处" }}</p>
         </a-upload-dragger>
       </div>
-    </a-form-model>
+    </a-form>
   </div>
 </template>
 
 <script>
+import { InboxOutlined } from "@ant-design/icons-vue";
 import HttpUtil from "@/util/HttpUtil";
+import { useTreeDataStore } from "@/store/treeData";
 const options = [
   { label: "书签", value: "bookmark" },
   { label: "文件夹", value: "folder" },
@@ -43,6 +38,7 @@ const options = [
 ];
 export default {
   name: "addBookmark",
+  components: { InboxOutlined },
   props: {
     isAdd: Boolean, //是否新增
     addType: String, //新增的类别
@@ -53,7 +49,6 @@ export default {
       labelCol: { span: 4 },
       wrapperCol: { span: 20 },
       options,
-      token: "",
       loading: false,
       form: {
         type: "bookmark",
@@ -63,13 +58,12 @@ export default {
         file: null,
       },
       rules: {
-        name: [{ required: true, min: 1, max: 1000, message: "名称长度为1-200", trigger: "change" }],
-        url: [{ required: true, min: 1, message: "不能为空", trigger: "change" }],
+        name: [{ required: true, whitespace: true, min: 1, max: 2000, message: "名称长度为1-2000", trigger: "change" }],
+        url: [{ required: true, whitespace: true, min: 1, message: "不能为空", trigger: "change" }],
       },
     };
   },
   created() {
-    console.log(this.isAdd, this.targetNode);
     if (this.isAdd) {
       this.form.type = this.addType ? this.addType : "bookmark";
     } else {
@@ -77,7 +71,6 @@ export default {
       this.form.name = this.targetNode.name;
       this.form.url = this.form.type === "bookmark" ? this.targetNode.url : "";
     }
-    this.token = this.$store.state.globalConfig.token;
     this.form.path = !this.targetNode ? "" : this.targetNode.path + (this.isAdd ? "." + this.targetNode.bookmarkId : "");
 
     this.$nextTick(() => {
@@ -91,42 +84,59 @@ export default {
      * 文件提交不走这儿
      */
     async submit() {
-      //名称校验
+      if (this.loading) {
+        return;
+      }
       this.loading = true;
-      this.$refs["addForm"].validate(async (pass) => {
-        if (!pass) {
-          this.loading = false;
+      try {
+        const form = this.$refs.addForm;
+        await form.validate();
+        if (this.$refs.addForm !== form) {
           return;
         }
+        const body = { ...this.form, type: this.form.type === "bookmark" ? 0 : 1 };
         let res = null;
-        let body = JSON.parse(JSON.stringify(this.form));
-        body.type = body.type === "bookmark" ? 0 : 1;
         if (this.isAdd) {
           res = await HttpUtil.put("/bookmark", null, body);
-          await this.$store.dispatch("treeData/addNode", { sourceNode: this.targetNode, targetNode: res });
+          await useTreeDataStore().addNode({ sourceNode: this.targetNode, targetNode: res });
         } else {
           body.bookmarkId = this.targetNode.bookmarkId;
-          let newIcon = await HttpUtil.post("/bookmark/updateOne", null, body);
-          await this.$store.dispatch("treeData/editNode", { node: this.targetNode, newName: this.form.name, newUrl: this.form.url, newIcon });
+          // 未编辑的字段不覆盖其他标签页同时修改的内容。
+          if (body.name === this.targetNode.name) {
+            body.name = null;
+          }
+          if (body.url === this.targetNode.url) {
+            body.url = null;
+          }
+          const updatedBookmark = await HttpUtil.post("/bookmark/updateOne", { detail: true }, body);
+          await useTreeDataStore().editNode(updatedBookmark);
         }
         this.$message.success("操作成功");
         this.$emit("close", this.form.type, res);
+      } catch {
+        // 表单或 HttpUtil 已显示错误，保留输入供重试。
+      } finally {
         this.loading = false;
-      });
-    },
-    fileChange(info) {
-      console.log(info);
-      if (info.file.status === "done") {
-        if (info.file.response.code === 0) {
-          this.$notification.error({
-            message: "异常",
-            description: "文件内容无法解析，确保该文件为书签文件",
-          });
-        } else {
-          this.$message.success("解析成功");
-          this.$emit("close", this.form.type);
-        }
       }
+    },
+    async uploadFile(file) {
+      if (this.loading) {
+        return false;
+      }
+      this.loading = true;
+      const body = new FormData();
+      body.append("file", file);
+      body.append("path", this.form.path);
+      try {
+        await HttpUtil.post("/bookmark/uploadBookmarkFile", null, body, true);
+        this.$message.success("导入成功");
+        this.$emit("close", "file");
+      } catch {
+        // HttpUtil 已提示失败或跳转登录，保留表单供重试。
+      } finally {
+        this.loading = false;
+      }
+      return false;
     },
   },
 };

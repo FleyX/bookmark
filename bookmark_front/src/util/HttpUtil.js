@@ -1,6 +1,20 @@
 import * as http from "axios";
-import vuex from "../store/index.js";
+import { message, notification } from "ant-design-vue";
 import router from "../router/index";
+import { pinia, expireSession } from "../store/index";
+import { useGlobalConfigStore } from "../store/globalConfig";
+
+const STALE_SESSION_ERROR = "STALE_SESSION";
+
+function createStaleSessionError() {
+  const error = new Error("请求所属会话已失效");
+  error.code = STALE_SESSION_ERROR;
+  return error;
+}
+
+export function isStaleHttpError(error) {
+  return error && error.code === STALE_SESSION_ERROR;
+}
 
 /**
  * 请求
@@ -13,14 +27,17 @@ import router from "../router/index";
  * @returns 数据
  */
 async function request(url, method, params, body, isForm, redirect) {
+  const globalConfig = useGlobalConfigStore(pinia);
+  const requestSessionId = globalConfig.sessionId;
+  const requestToken = window.jwtToken;
   let options = {
     url,
     baseURL: "/bookmark/api",
     method,
     params,
     headers: {
-      "jwt-token": window.jwtToken
-    }
+      "jwt-token": window.jwtToken,
+    },
   };
   //如果是表单类型的请求，添加请求头
   if (isForm) {
@@ -33,32 +50,50 @@ async function request(url, method, params, body, isForm, redirect) {
   try {
     res = await http.default.request(options);
   } catch (err) {
-    window.vueInstance.$message.error("网络连接异常");
-    console.error(err);
+    if (!globalConfig.isSessionActive(requestSessionId) || window.jwtToken !== requestToken) {
+      throw createStaleSessionError();
+    }
+    message.error("网络连接异常");
+    console.error("网络请求失败", err?.message || "未知错误");
     throw err;
   }
-  const { code, data, message } = res.data;
+  if (!globalConfig.isSessionActive(requestSessionId) || window.jwtToken !== requestToken) {
+    throw createStaleSessionError();
+  }
+  const { code, data, message: msg } = res.data;
   if (code === 1) {
     return data;
   } else if (code === -1 && redirect) {
     //未登陆，根据redirect参数判断是否需要跳转到登陆页
-    window.vueInstance.$message.error("您尚未登陆，请先登陆");
-    //跳转到登录页面需要清理缓存
-    await this.$store.dispatch("treeData/clear");
-    await this.$store.dispatch("globalConfig/clear");
-    router.replace(`/public/login?redirect=${encodeURIComponent(router.currentRoute.fullPath)}`);
-    throw new Error(message);
+    const clearedSessionId = await expireSession(requestSessionId);
+    if (!clearedSessionId) {
+      throw createStaleSessionError();
+    }
+    if (globalConfig.isSessionActive(clearedSessionId)) {
+      message.error("您尚未登陆，请先登陆");
+      const route = router.currentRoute.value;
+      const redirect = route.path === "/noHead/addBookmark" ? route.path : route.fullPath;
+      await router.replace({ path: "/public/login", query: { redirect } });
+    }
+    throw new Error(msg);
   } else if (code === 0) {
     //通用异常，使用error提示
-    window.vueInstance.$notification.error({
+    notification.error({
       message: "异常",
-      description: message
+      description: msg,
     });
-    throw new Error(message);
+    throw new Error(msg);
+  } else if (code === -3) {
+    //无权限异常，与code 0一样使用error提示，不跳登录
+    notification.error({
+      message: "无权限",
+      description: msg,
+    });
+    throw new Error(msg);
   } else if (code === -2) {
     //表单异常，使用message提示
-    window.vueInstance.$message.error(message);
-    throw new Error(message);
+    message.error(msg);
+    throw new Error(msg);
   }
 }
 
@@ -103,7 +138,7 @@ async function put(url, params, body, isForm = false, redirect = true) {
  * @param {*} redirect 是否重定向
  */
 async function deletes(url, params = null, redirect = true) {
-  return request(url, "delete", params, null, redirect);
+  return request(url, "delete", params, null, false, redirect);
 }
 
 export default {
@@ -111,5 +146,5 @@ export default {
   post,
   put,
   delete: deletes,
-  http
+  http,
 };

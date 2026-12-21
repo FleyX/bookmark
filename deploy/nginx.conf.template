@@ -1,0 +1,47 @@
+user www-data;
+worker_processes auto;
+error_log /dev/stderr crit;
+events {
+    worker_connections 1024;
+}
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    # OAuth 回调和验证邮件的查询参数不写访问日志。
+    access_log off;
+    sendfile on;
+    gzip on;
+    gzip_types application/javascript text/css application/json image/svg+xml;
+
+    server {
+        listen @PORT@;
+        listen [::]:@PORT@;
+        root /opt/app/bookmark_front/public;
+        absolute_redirect off;
+
+        location = /static/version.json {
+            add_header Access-Control-Allow-Origin * always;
+            add_header Cache-Control no-store always;
+        }
+        location = /static/bookmarkBrowserPlugin.zip {
+            add_header Cache-Control no-store always;
+        }
+        location /bookmark/api {
+            proxy_pass http://127.0.0.1:@BACKEND_PORT@;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Real-IP $remote_addr;
+            client_max_body_size 10m;
+        }
+        location /files/public/ {
+            alias /opt/files/files/public/;
+            disable_symlinks on;
+            add_header X-Content-Type-Options nosniff;
+        }
+        location /files/ {
+            return 404;
+        }
+        location / {
+            try_files $uri $uri/ /index.html;
+        }
+    }
+}

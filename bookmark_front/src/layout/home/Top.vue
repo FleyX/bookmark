@@ -1,50 +1,50 @@
 <template>
   <div class="top">
     <div></div>
-    <div v-if="userInfo == null">
-      <router-link to="/public/login">登陆</router-link>
-      /
-      <router-link to="/public/register">注册</router-link>
+    <div v-if="userInfo == null" class="authLinks">
+      <router-link class="wallpaperOverlay" to="/public/login">登陆</router-link>
+      <span class="wallpaperOverlay">/</span>
+      <router-link class="wallpaperOverlay" to="/public/register">注册</router-link>
     </div>
     <div v-else class="topAction">
-      <a-tooltip style="margin-right: 1em">
-        <template #title>书签管理</template>
-        <router-link to="/manage">
-          <a-icon class="bookmarkIcon" type="setting" />
-        </router-link>
-      </a-tooltip>
       <a-dropdown>
         <div class="user">
           <img :src="userInfo.icon" class="userIcon" />
         </div>
-        <a-menu slot="overlay" :trigger="['hover', 'click']" @click="menuClick">
-          <a-menu-item key="personSpace">
-            <router-link to="/manage/personSpace/userInfo">个人中心</router-link>
-          </a-menu-item>
-          <a-menu-item key="logout">
-            <a href="javascript:;">退出</a>
-          </a-menu-item>
-        </a-menu>
+        <template #overlay>
+          <a-menu @click="menuClick">
+            <a-menu-item key="manage">
+              <router-link to="/manage">书签管理</router-link>
+            </a-menu-item>
+            <a-menu-item v-if="userInfo.isAdmin" key="admin">
+              <router-link to="/admin">管理后台</router-link>
+            </a-menu-item>
+            <a-menu-item key="personSpace">
+              <router-link to="/manage/personSpace/userInfo">个人中心</router-link>
+            </a-menu-item>
+            <a-menu-item key="logout">
+              <a href="javascript:;">退出</a>
+            </a-menu-item>
+          </a-menu>
+        </template>
       </a-dropdown>
     </div>
   </div>
 </template>
 
 <script>
-import { mapState } from "vuex";
-import { logoutClear } from "@/store/index";
+import { mapState } from "pinia";
+import { useGlobalConfigStore } from "@/store/globalConfig";
+import { logout } from "@/store/index";
 export default {
   name: "homeTop",
-  data() {
-    return {};
-  },
   computed: {
-    ...mapState("globalConfig", ["userInfo"]),
+    ...mapState(useGlobalConfigStore, ["userInfo"]),
   },
   methods: {
     async menuClick(item) {
       if (item.key == "logout") {
-        await logoutClear();
+        await logout();
       }
     },
   },
@@ -67,15 +67,19 @@ export default {
     height: 2.5em;
   }
 
+  .authLinks {
+    display: flex;
+    align-items: center;
+    gap: 0.04rem;
+
+    .wallpaperOverlay {
+      padding: 0.03em 0.2em;
+    }
+  }
+
   .topAction {
     display: flex;
     align-items: center;
-
-    .bookmarkIcon {
-      font-size: 2em;
-      background-color: rgb(74, 74, 74, 0.5);
-      color: rgba(255, 255, 255, 0.8);
-    }
   }
 }
 </style>

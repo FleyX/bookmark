@@ -7,6 +7,8 @@ import java.util.Set;
 import org.springframework.web.multipart.MultipartFile;
 
 import com.fanxb.bookmark.business.bookmark.entity.MoveNodeBody;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkSnapshotVo;
+import com.fanxb.bookmark.business.bookmark.entity.vo.BookmarkUpdateVo;
 import com.fanxb.bookmark.common.entity.po.Bookmark;
 
 /**
@@ -46,6 +48,14 @@ public interface BookmarkService {
     Map<String, List<Bookmark>> getOneBookmarkTree(int userId);
 
     /**
+     * 获取用户书签数据和对应版本的一致快照
+     *
+     * @param userId 用户id
+     * @return 书签快照
+     */
+    BookmarkSnapshotVo getCurrentUserSnapshot(int userId);
+
+    /**
      * Description: 解析书签文件
      *
      * @param stream 输入流
@@ -72,11 +82,11 @@ public interface BookmarkService {
      *
      * @param userId   userId
      * @param bookmark bookmark
-     * @return 更新后的icon
+     * @return 更新后的书签即时数据
      * @author fanxb
      * @date 2019/7/17 14:42
      */
-    String updateOne(int userId, Bookmark bookmark);
+    BookmarkUpdateVo updateOne(int userId, Bookmark bookmark);
 
     /**
      * Description: 批量删除书签
@@ -137,4 +147,13 @@ public interface BookmarkService {
      * @date 2021/3/17
      **/
     Set<String> dealBadBookmark(boolean delete, int userId);
+
+    /**
+     * 统计某个用户的书签数量（不含文件夹）
+     *
+     * @param userId 用户id
+     * @return long
+     * @author fanxb
+     */
+    long countBookmarkByUserId(int userId);
 }

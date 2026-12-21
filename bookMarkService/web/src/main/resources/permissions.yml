@@ -1,0 +1,23 @@
+# URL 注册表：公共 URL 与管理员 URL 的唯一定义来源，启动时 fail-fast 校验
+# 格式：METHOD:路径（Ant 风格匹配）；未登记的接口要求登录，但普通用户也可访问
+public:
+  - "PUT:/user"
+  - "POST:/user/login"
+  - "GET:/user/authCode"
+  - "POST:/user/resetPassword"
+  - "POST:/user/oAuthLogin"
+  - "GET:/baseInfo/verifyEmail"
+  - "GET:/common/config/global"
+  - "GET:/home/pin"
+admin:
+  - "GET:/user/manage/page"
+  - "GET:/user/manage/detail"
+  - "PUT:/user/manage"
+  - "POST:/user/manage"
+  - "POST:/user/manage/status"
+  - "POST:/user/manage/admin"
+  - "POST:/user/manage/resetPassword"
+  - "DELETE:/user/manage"
+  - "POST:/user/updateAllUserIcon"
+  - "POST:/user/dealAllUserBookmark"
+  - "POST:/bookmark/allPinyinCreate"

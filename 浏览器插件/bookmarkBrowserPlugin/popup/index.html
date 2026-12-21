@@ -1,34 +1,65 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Document</title>
-    <style>
-      html,
-      body {
-        padding: 0.2em;
-        min-width: 8em;
-      }
-      #content {
-        color: red;
-      }
-    </style>
+    <title>签签世界</title>
+    <link rel="stylesheet" href="/static/css/shared.css" />
+    <link rel="stylesheet" href="/popup/index.css" />
   </head>
   <body>
-    <a id="login" href="https://bm.fleyx.com/userSpace/ssoAuth" target="_blank">点击登录</a>
-    <div id="action" style="display: none">
-      <button id="logout">退出登陆</button>
-      <!-- <button title="同步云端书签到浏览器（覆盖本地）">同步云端书签</button> -->
-      <!-- <button title="同步浏览器书签到云端(覆盖云端)">同步浏览器</button> -->
-    </div>
-    <p id="content"></p>
-    <div class="bottom">
-      <div>插件版本：<span id="version"></span></div>
-      <div>最新版本:<a href="" id="newestVersion">最新版本</a></div>
-      <div><a id="about" target="_blank">关于</a></span></div>
-    </div>
-    <script type="text/javascript" src="/static/js/axios.min.js"></script>
+    <main class="popup">
+      <header class="popup-header">
+        <img src="/static/icons/favicon.png" alt="" width="26" height="26" />
+        <h1>签签世界</h1>
+        <a id="login" class="ext-link popup-account" target="_blank" rel="noopener" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <circle cx="12" cy="7" r="4" />
+            <path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2" />
+          </svg>
+          登录
+        </a>
+        <button id="logout" class="ext-link popup-account" type="button" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M15 7l5 5-5 5M20 12H9" />
+          </svg>
+          退出登录
+        </button>
+      </header>
+      <p id="sessionStatus" class="ext-status" aria-live="polite">正在读取登录状态...</p>
+      <button id="openSidePanel" class="ext-btn ext-btn--primary popup-primary" type="button" disabled>
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <rect x="2.5" y="4" width="19" height="16" rx="2.5" />
+          <path d="M15 4v16" />
+        </svg>
+        打开书签侧栏
+      </button>
+      <div class="popup-secondary">
+        <a id="openBookmark" class="ext-btn ext-btn--secondary" target="_blank" rel="noopener">
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M14 3h7v7M21 3 10 14" />
+          </svg>
+          网页版
+        </a>
+        <button id="openBookmarkSync" class="ext-btn ext-btn--secondary" type="button">
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M21 4v6h-6M3 20v-6h6M21 10a9.2 9.2 0 0 0-17-2M3 14a9.2 9.2 0 0 0 17 2" />
+          </svg>
+          同步设置
+        </button>
+      </div>
+      <p id="content" class="ext-status ext-status--error" aria-live="polite" hidden></p>
+      <footer class="popup-footer">
+        <div class="popup-footer-row">
+          <span>插件版本 <span id="version"></span></span>
+          <a id="about" class="ext-link" target="_blank" rel="noopener">关于</a>
+        </div>
+        <div id="updateRow" class="popup-update" hidden>
+          <span id="versionStatus" class="ext-status" aria-live="polite"></span>
+          <a id="newestVersion" class="ext-btn ext-btn--primary" target="_blank" rel="noopener" hidden>下载更新</a>
+        </div>
+      </footer>
+    </main>
     <script type="text/javascript" src="/static/js/config.js"></script>
     <script type="text/javascript" src="/popup/index.js"></script>
   </body>

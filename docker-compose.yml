@@ -1,92 +1,80 @@
-version: "2"
+# 在独立部署目录中配合 .env.example 使用，无需源码和构建工具。
 services:
-  mysql:
-    image: mysql:8.0.16
-    networks:
-      - bookmark
-    ports:
-      - 13454:3306
-    volumes:
-      - ./data/mysql/data:/var/lib/mysql
-      # mysql文件备份目录
-      - ./data/mysql/backup:/backup
-      - ./data/mysql/temp:/var/lib/mysql-files
-      - ./data/mysql/my.cnf:/etc/mysql/my.cnf
-      - /etc/localtime:/etc/localtime
-      - ./data/timezone:/etc/timezone
+  app:
+    image: ${BOOKMARK_IMAGE:-ghcr.io/fleyx/bookmark}:${BOOKMARK_VERSION:-latest}
     restart: unless-stopped
+    ports:
+      - "${BOOKMARK_HOST_PORT:-8080}:${BOOKMARK_PORT:-8080}"
+    volumes:
+      - ${BOOKMARK_FILE_SAVE_PATH:-./storage/uploads}:/opt/files
     environment:
-      - MYSQL_ROOT_PASSWORD=${MYSQL_PASSWORD}
-      - MYSQL_DATABASE=bookmark
+      BOOKMARK_PORT: ${BOOKMARK_PORT:-8080}
+      BOOKMARK_HOST: ${BOOKMARK_HOST:-http://localhost:${BOOKMARK_HOST_PORT:-8080}}
+      JWT_SECRET: ${JWT_SECRET:?请设置 JWT_SECRET}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
+      MYSQL_ADDRESS: ${MYSQL_ADDRESS:-mysql:3306}
+      MYSQL_USERNAME: ${MYSQL_USERNAME:-bookmark}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请设置 MYSQL_PASSWORD}
+      REDIS_HOST: ${REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_DATABASE: ${REDIS_DATABASE:-0}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      ICONSERVER_URL: ${ICONSERVER_URL:-http://iconserver:8080}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      PROXY_IP: ${PROXY_IP:-}
+      PROXY_PORT: ${PROXY_PORT:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_SECRET: ${GITHUB_SECRET:-}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      iconserver:
+        condition: service_started
 
-  # redis未设置密码，如端口暴露可能会被攻击
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    command: ["--lower-case-table-names=1", "--character-set-server=utf8mb4"]
+    volumes:
+      - ${MYSQL_DATA_PATH:-./storage/mysql}:/var/lib/mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请设置 MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: bookmark
+      MYSQL_USER: ${MYSQL_USERNAME:-bookmark}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请设置 MYSQL_PASSWORD}
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "--host=127.0.0.1", "--silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
   redis:
-    image: redis:3.2.10
-    volumes:
-      - /etc/localtime:/etc/localtime
-      - ./data/timezone:/etc/timezone
-      - ./data/redis:/data
+    image: redis:7-alpine
     restart: unless-stopped
-    networks:
-      - bookmark
-
-  front:
-    image: nginx
-    networks:
-      - bookmark
     volumes:
-      - /etc/localtime:/etc/localtime
-      - ./data/timezone:/etc/timezone
-      - ./bookmark_front/dist:/opt/dist
-      - ./data/nginx/nginx.conf:/etc/nginx/nginx.conf
-      - ${BOOKMARK_FILE_SAVE_PATH}/files/public:/opt/files/public
-    restart: unless-stopped
-    ports:
-      - 8080:8080
+      - ${REDIS_DATA_PATH:-./storage/redis}:/data
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -ec
+      - |
+        # 从标准输入加载密码，避免密码进入进程参数，保留官方入口的降权逻辑。
+        if [ -z "$$REDISCLI_AUTH" ]; then exec docker-entrypoint.sh redis-server; fi
+        exec docker-entrypoint.sh redis-server - <<EOF
+        requirepass "$$(printf %s "$$REDISCLI_AUTH" | sed 's/["\\]/\\&/g')"
+        EOF
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
-  # icon服务(默认端口8080)
   iconserver:
     image: matthiasluedtke/iconserver:latest
-    networks:
-      - bookmark
-    ports:
-      - 19843:8080
     restart: unless-stopped
-
-  backend:
-    image: eclipse-temurin:25-jre
-    networks:
-      - bookmark
-    volumes:
-      - /etc/localtime:/etc/localtime
-      - ./data/timezone:/etc/timezone
-      - ./bookMarkService/web/target/bookmark-web-1.0-SNAPSHOT.jar:/opt/app/service.jar
-      - ${BOOKMARK_FILE_SAVE_PATH}:/opt/files
-    working_dir: /opt/app
-    restart: unless-stopped
-    command:
-      - /bin/bash
-      - -c
-      - |
-        sleep 20 && \
-        ls -l && \
-        java -jar -Dspring.profiles.active=prd \
-        -DjwtSecret='${JWT_SECRET}' \
-        -Dmybatis-plus.configuration.log-impl=org.apache.ibatis.logging.nologging.NoLoggingImpl \
-        -Dspring.mail.host=${SMTP_HOST} \
-        -Dspring.mail.username='${SMTP_USERNAME}' \
-        -Dspring.mail.password='${SMTP_PASSWORD}' \
-        -Dspring.datasource.druid.password='${MYSQL_PASSWORD}' \
-        -Dspring.datasource.druid.url=jdbc:mysql://${MYSQL_ADDRESS}/bookmark?useUnicode=true\&characterEncoding=utf-8\&useSSL=false\&useJDBCCompliantTimezoneShift=true\&useLegacyDatetimeCode=false\&serverTimezone=UTC \
-        -Dspring.redis.host=${REDIS_HOST} \
-        -DserviceAddress=${BOOKMARK_HOST} \
-        -DfileSavePath=/opt/files \
-        -DurlIconAddress=http://iconserver:8080 \
-        -Dproxy.ip=${PROXY_IP} \
-        -Dproxy.port=${PROXY_PORT} \
-        -DOAuth.github.clientId=${GITHUB_CLIENT_ID} \
-        -DOAuth.github.secret=${GITHUB_SECRET} \
-        -DmanageUserId=${MANAGE_USER_ID} \
-        service.jar
-networks:
-  bookmark:

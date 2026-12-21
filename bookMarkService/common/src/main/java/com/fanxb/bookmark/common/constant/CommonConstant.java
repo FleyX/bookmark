@@ -18,6 +18,10 @@ public class CommonConstant {
      */
     public static final String JWT_KEY = "jwt-token";
 
+    /**
+     * 无权限访问返回码
+     */
+    public static final int NO_PERMISSION_CODE = -3;
 
     /**
      * 验证码过期时间

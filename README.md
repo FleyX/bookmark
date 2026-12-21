@@ -1,56 +1,38 @@
-![图片](https://s3.fleyx.com/picbed/2023/08/Snipaste_2023-08-13_15-33-16.png)
+# 签签世界
 
-本项目是一个在线书签管理的项目，名为：签签世界.
+[在线体验](https://bm.fleyx.com) · [English](README.en.md) · [自托管](DEPLOY.md) · [使用指南](HELP.md) · [更新日志](CHANGELOG.md)
 
-在线使用地址(长期提供服务):[bm.fleyx.com](https://bm.fleyx.com)，
+把散落在不同浏览器里的书签放到同一棵目录树里。在任意设备上登录网页版，就能按标题、网址或目录查找收藏。忘了完整标题？输入拼音首字母 `zn` 也能找到“城市漫步指南”。
 
-**为获得更好的体验，建议将主页设置为 bm.fleyx.com,并安装浏览器拓展,[点击查看如何安装](https://blog.fleyx.com/blog/detail/20220329/#%e6%b5%8f%e8%a7%88%e5%99%a8%e6%8f%92%e4%bb%b6)**
+![在书签管理中输入 zn，找到两条包含“指南”的书签](docs/images/search.png)
 
-也可自己部署搭建，教程见：[docker-compose 部署](https://github.com/FleyX/bookmark/blob/master/DEPLOY.md)
+- 从 Chrome、Edge、Firefox 导入书签 HTML，也支持 OneEnv 备份。随时导出 HTML 带走书签。
+- 拖动整理多级目录，把常用链接固定到首页，选择自己习惯的网页搜索引擎。
+- 在 Chrome 里右键收藏、打开书签侧栏，或只同步选定的目录。
 
-# 缘由
+## 快速启动
 
-1. 主要用的是 chrome，但是有时候需要用其他的浏览器：Firefox，ie 等。然后这些浏览器上没有书签，想进个网站还得打开 chrome 复制 url，太麻烦。
+> 首个集成镜像尚待正式发布。请先在 [Releases](https://github.com/FleyX/bookmark/releases) 确认目标版本提供集成镜像。已有站点请走[迁移与升级](docs/upgrade.md)。
 
-2. chrome 必须翻墙才能同步书签，体验不是那么好。
+准备 Linux AMD64 或 ARM64 主机、Docker 和 Compose v2 以上。将**同一正式标签**下的 [docker-compose.yml](docker-compose.yml) 和 [.env.example](.env.example) 下载到独立空目录。在该目录中执行：
 
-3. 如果书签全放在 chrome 上，相当于绑定死 chrome 浏览器了，很难迁移到别的优秀浏览器，比如 firfox 上。
+```sh
+cp .env.example .env
+chmod 600 .env
+```
 
-所以有了这样这样一个项目，建立一个和平台无关的书签管理器，可在任意平台使用。
+编辑 `.env`，分别生成 `JWT_SECRET`、`MYSQL_ROOT_PASSWORD` 和 `MYSQL_PASSWORD`（每项执行一次 `openssl rand -hex 32`），用 `openssl rand -hex 9` 生成 `INITIAL_ADMIN_PASSWORD`。远程访问还需将 `BOOKMARK_HOST` 改成浏览器访问的完整站点地址。默认拉取 `ghcr.io/fleyx/bookmark:latest`，也可[切换阿里云或固定版本](DEPLOY.md)。
 
-# 主要功能
+```sh
+docker compose up -d --wait
+```
 
-帮助文档：[点击跳转](https://blog.fleyx.com/blog/detail/20220329/)
+打开 [本机登录页](http://localhost:8080/public/login)，用 `admin` 和刚设置的初始密码登录。在个人中心改密后清空 `INITIAL_ADMIN_PASSWORD`，再执行一次上面的启动命令。
 
-- 支持从 chrome,edge,firefox 等浏览器导入书签数据。
-- 支持从 OneEnv 导入书签数据
-- 树型多级目录支持
-- 支持导出标准 html 书签文件
-- 强大的检索功能，支持拼音检索
-- 支持浏览器插件，安装插件以后可右键添加书签
+## 安装 Chrome 插件
 
-# 更新日志
+在**自己登录的站点**打开「关于」（/public/about），下载配套 ZIP 并解压。在 `chrome://extensions` 打开开发者模式，点击「加载已解压的扩展程序」，选择包含 `manifest.json` 的目录。点击插件图标登录。[首次同步前请阅读覆盖提示](HELP.md#书签双向同步)。
 
-## 1.4.1
+## 参与项目
 
-- 修复书签名过长无法导入问题
-
-## 1.4
-
-- 优化首图加载逻辑
-- 支持 OneEnv 备份文件导入
-
-## 1.3
-
-![pic](https://s3.fleyx.com/picbed/2023/08/Snipaste_2023-08-13_15-01-20.png)
-
-搜索引擎支持自定义[#43](https://github.com/FleyX/bookmark/issues/43)
-
-位置：右上角个人中心-管理搜索引擎
-
-# TODO
-
-- [x] 主页功能
-- [x] 拼音检索
-- [x] 书签导出
-- [x] 浏览器插件
+[贡献指南](CONTRIBUTING.md) · [本地开发](docs/development.md) · [正式发布](docs/release-workflow.md) · [问题反馈](https://github.com/FleyX/bookmark/issues) · [私下报告安全问题](SECURITY.md) · [MIT 许可证](LICENSE)

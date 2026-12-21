@@ -1,15 +1,15 @@
 <template>
   <div class="pinBookmark">
     <div class="oneLine">
-      <pin-bookmark-item v-for="(item, index) in lineOne" :key="index" :pinObj="item" />
+      <pin-bookmark-item v-for="item in lineOne" :key="item?.bookmarkId ?? 'add'" :pinObj="item" />
     </div>
   </div>
 </template>
 
 <script>
+import { mapState } from "pinia";
 import PinBookmarkItem from "./PinBookmarkItem.vue";
-import { mapState } from "vuex";
-import { TREE_DATA, HOME_PIN_LIST } from "@/store/modules/treeData";
+import { useTreeDataStore } from "@/store/treeData";
 /**
  * 首页网页固定
  */
@@ -18,7 +18,7 @@ export default {
   name: "PinBookmark",
   components: { PinBookmarkItem },
   computed: {
-    ...mapState(TREE_DATA, [HOME_PIN_LIST]),
+    ...mapState(useTreeDataStore, ["homePinList"]),
     lineOne() {
       //添加null说明此格展示为新增
       if (this.homePinList.length < LINE_NUM) {
