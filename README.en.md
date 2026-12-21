@@ -10,20 +10,15 @@ Keep one searchable bookmark library across browsers and devices. Import browser
 
 The first integrated image is pending release. Check [GitHub Releases](https://github.com/FleyX/bookmark/releases) for a version that ships it before starting. Existing installations should follow the [migration guide](docs/upgrade.md).
 
-On Linux AMD64 or ARM64 with Docker and Compose v2 or newer, download [docker-compose.yml](docker-compose.yml) and [.env.example](.env.example) from the **same release tag** into an empty directory. Run these commands there.
+On Linux AMD64 or ARM64 with Docker and Compose v2 or newer, download [docker-compose.yml](docker-compose.yml) from the release tag into an empty directory. Run `chmod 600 docker-compose.yml`. Fill in the four values at the top of the file. Use separate secrets for JWT signing, the initial admin login, MySQL and Redis. The admin password must contain 6–18 letters (A–Z, a–z), digits or underscores. The bundled MySQL root and application accounts share the MySQL password. Keep this file private.
 
-```sh
-cp .env.example .env
-chmod 600 .env
-```
-
-Edit `.env`. Run `openssl rand -hex 32` separately for `JWT_SECRET`, `MYSQL_ROOT_PASSWORD` and `MYSQL_PASSWORD`. Generate `INITIAL_ADMIN_PASSWORD` with `openssl rand -hex 9`. For remote access, set `BOOKMARK_HOST` to your public origin, including any nonstandard port. The default is `ghcr.io/fleyx/bookmark:latest`. See [deployment](DEPLOY.md) for version pinning, the Alibaba Cloud registry and backups.
+For remote access or a different port, set `BOOKMARK_HOST` to the origin used by your browser. See [deployment](DEPLOY.md) for external MySQL or Redis, version pinning and registry options.
 
 ```sh
 docker compose up -d --wait
 ```
 
-[Sign in locally](http://localhost:8080/public/login) as `admin` using your initial password. Change it in your profile, clear `INITIAL_ADMIN_PASSWORD` and rerun the startup command.
+[Sign in locally](http://localhost:8080/public/login) as `admin` using your initial password. Change it in your profile, clear `admin-password` at the top of the file and rerun the startup command.
 
 ## Chrome extension
 

@@ -1,26 +1,29 @@
 #!/bin/bash
 set -eu
 
-port=${BOOKMARK_PORT:-8080}
-if [[ ! $port =~ ^[1-9][0-9]{0,4}$ ]] || ((port > 65535)); then
-    echo "BOOKMARK_PORT 必须在 1 到 65535 之间" >&2
-    exit 1
-fi
-backend_port=8088
-if ((port == backend_port)); then
-    backend_port=8089
-fi
-: "${JWT_SECRET:?请设置 JWT_SECRET}" "${MYSQL_PASSWORD:?请设置 MYSQL_PASSWORD}"
+: "${JWT_SECRET:?请填写 jwt-secret}" "${MYSQL_PASSWORD:?请填写 mysql-password}" "${REDIS_PASSWORD:?请填写 redis-password}"
 export INITIAL_ADMIN_PASSWORD="${INITIAL_ADMIN_PASSWORD:-}"
-export BOOKMARK_HOST="${BOOKMARK_HOST:-http://localhost:$port}"
-# Redisson 会把空字符串当作已配置的密码并发出 AUTH。
-if [[ -n ${REDIS_PASSWORD:-} ]]; then
-    export SPRING_DATA_REDIS_PASSWORD="$REDIS_PASSWORD"
-fi
+export BOOKMARK_HOST="${BOOKMARK_HOST:-http://localhost:8080}"
 
 bash scripts/package-plugin.sh bookmark_front/public/static/bookmarkBrowserPlugin.zip "$BOOKMARK_HOST"
-sed -e "s/@PORT@/$port/g" -e "s/@BACKEND_PORT@/$backend_port/g" nginx.conf.template > /etc/nginx/nginx.conf
 nginx -t
+
+# 内置服务和外部服务均可能晚于应用启动。连接超时后交由容器重启策略重试。
+wait_for_port() {
+    local service=$1 host=$2 port=$3
+    echo "等待 $service 就绪"
+    local deadline=$((SECONDS + 120))
+    until timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$host" "$port" 2>/dev/null; do
+        if ((SECONDS >= deadline)); then
+            echo "$service 连接超时，请检查地址和端口" >&2
+            exit 1
+        fi
+        sleep 2
+    done
+}
+mysql_address=${MYSQL_ADDRESS:-mysql:3306}
+wait_for_port MySQL "${mysql_address%:*}" "${mysql_address##*:}"
+wait_for_port Redis "${REDIS_HOST:-redis}" "${REDIS_PORT:-6379}"
 
 # 任一进程意外退出就停止另一个，由容器重启策略负责恢复。
 stop() {
@@ -29,7 +32,7 @@ stop() {
     kill -TERM "$java_pid" 2>/dev/null || true
     wait
 }
-java -Dspring.profiles.active=prd -Dserver.address=127.0.0.1 -Dserver.port="$backend_port" -jar service.jar &
+java -Dspring.profiles.active=prd -Dserver.address=127.0.0.1 -Dserver.port=8088 -jar service.jar &
 java_pid=$!
 nginx -g 'daemon off;' &
 nginx_pid=$!

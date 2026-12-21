@@ -32,7 +32,7 @@ cd bookmark_front && pnpm lint
 
 ## 部署
 
-`docker-compose.yml` 使用 app（Nginx、网页和 Java）、mysql、redis、iconserver。**严禁读取、打印或提交根目录 `.env` 的内容**，包括 Compose 隐式加载。演练时在项目内独立目录使用 `.env.example` 和隔离数据。新增配置须核对 Compose 的 environment、`deploy/application-prd.properties`、入口脚本、样例和部署文档。
+`docker-compose.yml` 使用 app（Nginx、网页和 Java）、mysql、redis、iconserver。**严禁读取、打印或提交根目录 `.env` 的内容**，包括 Compose 隐式加载。演练时在项目内独立目录使用 `docker-compose.yml` 副本、测试凭据和隔离数据。新增配置须核对 Compose 的 environment、`deploy/application-prd.properties`、入口脚本和部署文档。
 
 ## 分支与提交
 

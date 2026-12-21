@@ -35,4 +35,4 @@ unzip -q "$TMPDIR/plugin.zip" -d "$TMPDIR/plugin"
 
 修改登录、路由或插件时，一起验证 `/noHead/addBookmark`、`/manage/sso/auth`、旧版消息流程、右键收藏和本站插件版本。保留源码中的站点默认值。
 
-需要检查集成镜像时，在上述构建完成后执行 `docker build -t bookmark:local .`。在独立空目录使用[部署样例](../DEPLOY.md)，设 `BOOKMARK_IMAGE=bookmark`、`BOOKMARK_VERSION=local`，跳过拉取应用镜像，使用隔离数据和空闲端口。站点就绪后在仓库根目录运行 `bash scripts/verify-integrated-site.sh http://localhost:8080 http://localhost:8080`，两个参数依次为实际连接地址与浏览器公开地址。
+需要检查集成镜像时，在上述构建完成后执行 `docker build -t bookmark:local .`。在独立空目录使用[部署样例](../DEPLOY.md)，将 `app.image` 改为 `bookmark:local`，跳过拉取应用镜像，使用隔离数据和空闲端口。站点就绪后在仓库根目录运行 `bash scripts/verify-integrated-site.sh http://localhost:8080 http://localhost:8080`，两个参数依次为实际连接地址与浏览器公开地址。

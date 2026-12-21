@@ -14,20 +14,15 @@
 
 > 首个集成镜像尚待正式发布。请先在 [Releases](https://github.com/FleyX/bookmark/releases) 确认目标版本提供集成镜像。已有站点请走[迁移与升级](docs/upgrade.md)。
 
-准备 Linux AMD64 或 ARM64 主机、Docker 和 Compose v2 以上。将**同一正式标签**下的 [docker-compose.yml](docker-compose.yml) 和 [.env.example](.env.example) 下载到独立空目录。在该目录中执行：
+准备 Linux AMD64 或 ARM64 主机、Docker 和 Compose v2 以上。从正式标签下载 [docker-compose.yml](docker-compose.yml) 到独立空目录，执行 `chmod 600 docker-compose.yml`。在文件顶部填写 JWT 密钥、管理员初始密码、MySQL 密码和 Redis 密码。管理员密码限 6–18 位字母、数字或下划线。内置 MySQL 的 root 和应用账号共用密码，请妥善保管文件。
 
-```sh
-cp .env.example .env
-chmod 600 .env
-```
-
-编辑 `.env`，分别生成 `JWT_SECRET`、`MYSQL_ROOT_PASSWORD` 和 `MYSQL_PASSWORD`（每项执行一次 `openssl rand -hex 32`），用 `openssl rand -hex 9` 生成 `INITIAL_ADMIN_PASSWORD`。远程访问还需将 `BOOKMARK_HOST` 改成浏览器访问的完整站点地址。默认拉取 `ghcr.io/fleyx/bookmark:latest`，也可[切换阿里云或固定版本](DEPLOY.md)。
+远程访问或修改端口时，将 `BOOKMARK_HOST` 改为浏览器实际访问地址。使用已有 MySQL 或 Redis、切换镜像仓库和固定版本见[部署指南](DEPLOY.md)。
 
 ```sh
 docker compose up -d --wait
 ```
 
-打开 [本机登录页](http://localhost:8080/public/login)，用 `admin` 和刚设置的初始密码登录。在个人中心改密后清空 `INITIAL_ADMIN_PASSWORD`，再执行一次上面的启动命令。
+打开[本机登录页](http://localhost:8080/public/login)，用 `admin` 和初始密码登录。在个人中心改密后清空文件顶部的 `admin-password`，再次执行启动命令。
 
 ## 安装 Chrome 插件
 

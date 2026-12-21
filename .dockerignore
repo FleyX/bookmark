@@ -7,7 +7,7 @@ bookmark_front/dist/static/bookmarkBrowserPlugin.zip
 !scripts/package-plugin.mjs
 !浏览器插件/bookmarkBrowserPlugin/**
 !deploy/entrypoint.sh
-!deploy/nginx.conf.template
+!deploy/nginx.conf
 !deploy/application-prd.properties
 **/.env*
 **/.git/**

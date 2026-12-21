@@ -8,7 +8,8 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 
 WORKDIR /opt/app
 COPY deploy/application-prd.properties config/
-COPY deploy/nginx.conf.template deploy/entrypoint.sh ./
+COPY deploy/nginx.conf /etc/nginx/nginx.conf
+COPY deploy/entrypoint.sh ./
 COPY scripts/package-plugin.sh scripts/package-plugin.mjs scripts/
 COPY 浏览器插件/bookmarkBrowserPlugin/ 浏览器插件/bookmarkBrowserPlugin/
 COPY bookmark_front/dist/ bookmark_front/public/
@@ -17,4 +18,4 @@ COPY bookMarkService/web/target/bookmark-web-1.0-SNAPSHOT.jar service.jar
 EXPOSE 8080
 ENTRYPOINT ["bash", "/opt/app/entrypoint.sh"]
 HEALTHCHECK --interval=20s --timeout=5s --start-period=90s --retries=3 \
-    CMD node -e 'fetch("http://127.0.0.1:"+(process.env.BOOKMARK_PORT || 8080)+"/bookmark/api/common/config/global").then(r=>r.json()).then(body=>process.exit(body.code===1?0:1))'
+    CMD node -e 'fetch("http://127.0.0.1:8080/bookmark/api/common/config/global").then(r=>r.json()).then(body=>process.exit(body.code===1?0:1))'

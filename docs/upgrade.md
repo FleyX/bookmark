@@ -35,7 +35,7 @@ tar -tzf "$backup/redis.tar.gz" >/dev/null
 
 旧版由 `front` 和 `backend` 分别挂载静态文件和 JAR，新版改为一个 `app`。保留旧项目以便核对，不要覆盖原目录或让两套应用同时写同一个库。
 
-1. 在名称不同的新目录按[首次安装](../DEPLOY.md#首次安装)下载目标标签的两个文件、配置新环境，**先不要启动 app**。沿用公开地址、文件结构和必要的邮件、代理、OAuth 配置。旧版的 `MYSQL_PASSWORD` 可能是 root 密码，新版为 root 和应用账号分别设新密码。已有用户时留空 `INITIAL_ADMIN_PASSWORD`。如选择轮换 `JWT_SECRET`，通知用户重新登录。
+1. 在名称不同的新目录按[首次安装](../DEPLOY.md#首次安装)下载目标标签的 `docker-compose.yml`、配置新环境，**先不要启动 app**。沿用公开地址、文件结构和必要的邮件、代理、OAuth 配置。内置 MySQL 的 root 和应用账号共用顶部的 `mysql-password`。已有用户时留空 `admin-password`。如选择轮换 `jwt-secret`，通知用户重新登录。
 2. 恢复到空的 MySQL 数据目录。旧版常用 MySQL 8.0.16，使用逻辑导出导入，避免直接让新数据库打开原始数据文件。以下示例在新目录执行，`backup` 指向上一步的绝对路径。导入前确认目标库为空，此操作会替换同名表。
 3. 上传目录必须保留 `files/public` 这一层。Redis 的示例适用于已验证兼容的独立快照；旧版 Redis 3.x、AOF、自定义持久化或共享实例需先确认格式、权限和恢复方案。不能确认时保留原实例与备份，暂停切换。
 
@@ -58,7 +58,7 @@ docker compose up -d --wait --wait-timeout 240
 
 ## 已用集成镜像的常规更新
 
-先保存当前配置和可回退的镜像摘要，阅读目标 Release，核对新版 Compose 和样例差异。完成上面的备份后，在部署目录更新 `BOOKMARK_VERSION`（去掉 `v`），保留原有凭据和挂载。只拉取应用，避免顺带升级数据库。
+先保存当前配置和可回退的镜像摘要，阅读目标 Release，核对新版 Compose 与现有配置的差异。完成上面的备份后，在部署目录更新 `docker-compose.yml` 中的 `app.image` 标签（去掉 `v`），保留原有凭据和挂载。只拉取应用，避免顺带升级数据库。
 
 ```bash
 docker compose config --quiet
