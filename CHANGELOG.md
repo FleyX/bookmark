@@ -6,6 +6,7 @@
 - Chrome 插件 1.2.0 新增书签侧栏、目录配对和双向同步，支持首次同步预览、断网补同步和冲突处理。
 - 新增管理员后台，改进账号会话隔离、书签导入导出和右键收藏。
 - 提供 Linux AMD64、ARM64 集成镜像，发布至 GHCR 和阿里云，按站点地址生成插件安装包。
+- Docker Compose 改为单文件部署，在文件顶部填写四项配置即可启动。MySQL 和 Redis 可分别使用内置或外部服务。
 
 正式版本和升级说明见 [GitHub Releases](https://github.com/FleyX/bookmark/releases)。以下保留旧版主页的变更记录，历史条目不代表已有对应的集成镜像。
 
