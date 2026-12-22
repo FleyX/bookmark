@@ -129,3 +129,18 @@ BOOKMARK_TEST_JAVA=1 BOOKMARK_TEST_ACCOUNTS=http://127.0.0.1:8088 go test -count
 bash scripts/verify-bookmark-extras.sh
 bash scripts/verify-bookmark-extras.sh --java http://127.0.0.1:18088
 ```
+
+### 首次同步与同步目录对
+
+V8 沿用 V6 的书签归属约束。覆盖时保留匹配节点的 ID、Pin 和其他浏览器的映射，删除节点时级联清理关联记录。V7 触发器为新增的缺图链接及 URL 发生变化的链接安排图标获取。同步树不返回图标，普通书签树和首页 Pin 可读到默认网站图标或已获取的图标。
+
+完成 Java 对照构建后，使用 Docker、Node.js 24 及以上和 Chrome for Testing 执行以下命令。脚本自动查找 Playwright 缓存中的 Chromium，也可用环境变量 `CHROME` 指定可执行文件。每次启动独立的数据库和站点，打包本站插件并使用临时浏览器配置。仅在测试副本中预授予书签权限。
+
+```bash
+bash scripts/verify-sync-pairing.sh --java
+for image in 16-alpine 17-alpine 18; do
+  bash scripts/verify-sync-pairing.sh "$image" || exit 1
+done
+```
+
+用例覆盖合并、双向覆盖预览与确认、过期及重试、重新登录、解除配对、跨账号和范围检查。Go 另验证事务回滚、图标排队、移出子树后清理映射和删除根目录后清理配对。增量同步及同层顺序冲突不在本组用例内。

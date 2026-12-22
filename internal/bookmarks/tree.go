@@ -76,16 +76,26 @@ const (
 // folders. Acquire the owner lock before reading any nodes. Related writes
 // (e.g. import or sync) can participate in this transaction and version.
 func (s Service) Mutate(ctx context.Context, owner int64, change func(pgx.Tx) error) error {
+	return s.withOwner(ctx, owner, func(tx pgx.Tx) error {
+		if err := change(tx); err != nil {
+			return err
+		}
+		return bumpVersion(ctx, tx, owner)
+	})
+}
+
+func bumpVersion(ctx context.Context, tx pgx.Tx, owner int64) error {
+	_, err := tx.Exec(ctx, "UPDATE users SET version=version+1 WHERE user_id=$1", owner)
+	return err
+}
+
+func (s Service) withOwner(ctx context.Context, owner int64, change func(pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		var version int
 		if err := tx.QueryRow(ctx, "SELECT version FROM users WHERE user_id=$1 AND status=1 FOR UPDATE", owner).Scan(&version); err != nil {
 			return err
 		}
-		if err := change(tx); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, "UPDATE users SET version=version+1 WHERE user_id=$1", owner)
-		return err
+		return change(tx)
 	})
 }
 
@@ -232,7 +242,10 @@ func (s Service) Move(ctx context.Context, owner int64, m Move) error {
 			}
 		}
 		_, err = tx.Exec(ctx, `UPDATE bookmark SET path=$3,sort=$4 WHERE user_id=$1 AND bookmark_id=$2`, owner, m.BookmarkID, target, sort)
-		return err
+		if err != nil || path == target {
+			return err
+		}
+		return pruneMovedMappings(ctx, tx, owner, m.BookmarkID, target+suffix)
 	})
 }
 

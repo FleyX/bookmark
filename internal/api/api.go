@@ -95,6 +95,9 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"GET /searchEngine/list", "POST /searchEngine/insert", "POST /searchEngine/edit", "POST /searchEngine/delete", "POST /searchEngine/setChecked",
 		"PUT /feedback", "GET /announce/user", "POST /announce/user/read":
 		write(w, outcome(a.profileRequest(w, r, resource, user.ID)))
+	case "POST /bookmark/sync/merge", "POST /bookmark/sync/overwrite/preview", "POST /bookmark/sync/overwrite/confirm",
+		"POST /bookmark/sync/overwrite/finalize", "GET /bookmark/sync/state", "DELETE /bookmark/sync/unpair":
+		write(w, a.syncRequest(w, r, user.ID))
 	case "GET /user/version", "GET /bookmark/currentUser", "GET /bookmark/currentUser/snapshot", "GET /bookmark/currentUser/path",
 		"PUT /bookmark", "POST /bookmark/updateOne", "POST /bookmark/moveNode", "POST /bookmark/batchDelete":
 		write(w, outcome(a.bookmarkRequest(w, r, resource, user.ID)))
