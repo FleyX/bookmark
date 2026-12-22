@@ -7,9 +7,11 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/FleyX/bookmark/internal/accounts"
+	"github.com/FleyX/bookmark/internal/site"
 )
 
 const prefix = "/bookmark/api"
@@ -17,6 +19,8 @@ const prefix = "/bookmark/api"
 type User = accounts.User
 
 type API struct {
+	Files         *os.Root
+	Activity      *site.Activity
 	PluginVersion string
 	GlobalConfig  func(context.Context) (map[string]string, error)
 	Accounts      *accounts.Service
@@ -81,7 +85,14 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(w, Failure(-3, "无权限访问"))
 		return
 	}
+	if access != public && a.Activity != nil {
+		a.Activity.Record(user.ID)
+	}
 	switch resource {
+	case "POST /baseInfo/username", "POST /user/icon", "POST /baseInfo/updateSearchEngine",
+		"GET /searchEngine/list", "POST /searchEngine/insert", "POST /searchEngine/edit", "POST /searchEngine/delete", "POST /searchEngine/setChecked",
+		"PUT /feedback", "GET /announce/user", "POST /announce/user/read":
+		write(w, outcome(a.profileRequest(w, r, resource, user.ID)))
 	case "GET /common/config/global":
 		write(w, a.config(r.Context()))
 	case "GET /user/loginStatus":
@@ -129,7 +140,7 @@ func (a API) config(ctx context.Context) Result {
 		return Failure(0, "服务器异常")
 	}
 	values["pluginVersion"] = a.PluginVersion
-	config := globalConfig{BingImgSrc: "/files/public/bing.jpg", Map: values}
+	config := globalConfig{BingImgSrc: site.Background, Map: values}
 	values["githubClientId"] = ""
 	if a.Accounts != nil {
 		values["githubClientId"] = a.Accounts.GitHub.ClientID

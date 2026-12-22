@@ -1,6 +1,6 @@
 # Go 后端本地开发与 1.6.0 对照
 
-当前阶段可独立启动 API，验证 PostgreSQL 生命周期、全局配置、账号和会话的 HTTP 契约。普通启动只需要 PostgreSQL，不加载根目录环境文件，不连接 MySQL、Redis 或外部图标服务。只有手动执行[存量站点迁移预检](#存量站点迁移预检)时才需要连接 MySQL。请使用独立的空数据库和空闲端口。Java 站点、Compose、发布镜像和 `start-local.sh` 仍沿用[现有开发流程](development.md)。
+当前阶段可独立启动 API，验证 PostgreSQL 生命周期、全局配置、账号、会话与个人中心的 HTTP 契约。普通启动只需要 PostgreSQL，不加载根目录环境文件，不连接 MySQL、Redis 或外部图标服务。只有手动执行[存量站点迁移预检](#存量站点迁移预检)时才需要连接 MySQL。请使用独立的空数据库和空闲端口。Java 站点、Compose、发布镜像和 `start-local.sh` 仍沿用[现有开发流程](development.md)。
 
 ## 构建和启动
 
@@ -20,6 +20,7 @@ pg=$(docker run -d --rm --tmpfs /var/lib/postgresql -p 127.0.0.1::5432 \
 until docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres -d bookmark; do sleep 1; done
 export BOOKMARK_DATABASE_URL="postgres://postgres:local-only@$(docker port "$pg" 5432/tcp)/bookmark?sslmode=disable"
 export BOOKMARK_LISTEN=127.0.0.1:18088
+export BOOKMARK_FILE_SAVE_PATH="$TMPDIR/uploads" BOOKMARK_BING_HOST=""
 # 仅用于上述隔离站点。生产环境应单独生成并妥善保存密钥。
 export JWT_SECRET=local-test-signing-key INITIAL_ADMIN_PASSWORD=Local_123
 "$TMPDIR/bookmark"
@@ -36,6 +37,13 @@ Go 直接读取进程环境，沿用集成镜像和 Java 部署配置中的变�
 - 找回密码与换邮箱使用 `SMTP_HOST`、`SMTP_PORT`、`SMTP_USERNAME` 和 `SMTP_PASSWORD`。用户名兼作发件邮箱。默认 465 端口使用隐式 TLS，其他端口要求 STARTTLS。换邮箱还需设置包含协议及非默认端口的公开站点地址 `BOOKMARK_HOST`，确认页为 `/public/verifyEmail?key=…`。未配置邮件时不会启用固定验证码。
 - `jwt-token` 继续传递带有字符串 `userId` 和秒级 `exp` 的 JWT。短会话 2 小时，注册及记住登录为 300 天。插件会话继承原到期时间，独立退出。服务端按完整令牌的 SHA-256 摘要查询会话，实时校验账号状态与管理员身份。重置密码同时撤销该账号的全部会话，个人中心正常改密沿用原登录态。连续输错 5 次后，同一登录标识锁定 30 分钟。验证码有效期 15 分钟，换邮箱链接有效期 24 小时，重新申请会替换旧值。
 - 支持直接校验 Java 1.6.0 保存的密码。新设密码使用独立随机盐和 PBKDF2-HMAC-SHA256。**安全兼容差异**为 `GET /user/currentUserInfo` 保留 `password` 字符串键并固定返回空串，避免像 1.6.0 一样向客户端返回凭据哈希。客户端仍可通过 `noPassword` 判断是否设置了密码。
+
+## 个人中心和站点配置
+
+- `BOOKMARK_FILE_SAVE_PATH` 指向上传目录，默认使用工作目录下的 `storage/uploads`。沿用旧站数据时保留 `files/public` 这一层，集成镜像中的对应目录为 `/opt/files/files/public`。Go 仅公开 `/files/public/` 下的普通文件，不提供目录列表。个人头像限制为 200 KiB。
+- `BOOKMARK_BING_HOST` 未设置时使用 `https://cn.bing.com`，设为空字符串可关闭下载，继续使用已有背景。启动后异步获取每日一图，随后每两小时及本地午夜刷新，下载失败保留上次的 `/files/public/bing.jpg`。全局配置读取数据库中的本站业务值，插件版本由构建时嵌入的发布文件提供。
+- 通过鉴权的非公共请求按账号记录最近活动，每五分钟批量写入 PostgreSQL，正常停服时再写入一次。进程异常退出可能丢失上次写入后的活动时间。反馈、公告已读状态和个人搜索设置在请求内持久化。
+- 完成 Java 对照构建后，在仓库根目录运行 `python3 scripts/verify-go-profile.py`。脚本使用 Python 标准库、本地背景替身、随机回环端口和一次性容器，对照 Java 1.6.0 与 PostgreSQL 16、17、18 上的 Go 服务，验证个人信息、头像、搜索引擎、公告、反馈、全局配置及 Go 重启后的持久化。换邮箱成功路径和过期链接使用下方 PostgreSQL 矩阵的邮件替身验证。
 
 ## 数据库生命周期
 

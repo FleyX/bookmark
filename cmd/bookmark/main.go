@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/FleyX/bookmark"
 	"github.com/FleyX/bookmark/internal/api"
 	"github.com/FleyX/bookmark/internal/postgres"
+	"github.com/FleyX/bookmark/internal/site"
 )
 
 func main() {
@@ -64,9 +66,36 @@ func serve(ctx context.Context, release bookmark.Release) error {
 	if err != nil {
 		return err
 	}
+	defer listener.Close()
+	dir := os.Getenv("BOOKMARK_FILE_SAVE_PATH")
+	if dir == "" {
+		dir = "storage/uploads"
+	}
+	files, err := site.OpenFiles(dir)
+	if err != nil {
+		return err
+	}
+	defer files.Close()
+	host, configured := os.LookupEnv("BOOKMARK_BING_HOST")
+	if !configured {
+		host = "https://cn.bing.com"
+	}
+	activity := new(site.Activity)
+	jobs, stopJobs := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Go(func() { site.RunBackground(jobs, files, host) })
+	wg.Go(func() { activity.Run(jobs, db) })
+	defer func() {
+		stopJobs()
+		wg.Wait()
+		activity.Flush(db)
+	}()
 	mux := http.NewServeMux()
+	mux.Handle("GET /files/public/", site.Public(files))
 	mux.Handle("/bookmark/api/", api.API{
 		PluginVersion: release.PluginVersion,
+		Files:         files,
+		Activity:      activity,
 		Accounts:      accountService,
 		GlobalConfig: func(ctx context.Context) (map[string]string, error) {
 			return postgres.GlobalConfig(ctx, db)
