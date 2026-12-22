@@ -19,11 +19,31 @@ import (
 const Background = "/files/public/bing.jpg"
 
 func OpenFiles(dir string) (*os.Root, error) {
-	public := filepath.Join(dir, "files", "public")
-	if err := os.MkdirAll(public, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, err
 	}
-	return os.OpenRoot(public)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range []string{"files", "public"} {
+		if err := root.Mkdir(name, 0755); err != nil && !errors.Is(err, os.ErrExist) {
+			root.Close()
+			return nil, err
+		}
+		info, err := root.Lstat(name)
+		if err != nil || !info.IsDir() {
+			root.Close()
+			return nil, errors.New("上传路径 files/public 必须为真实目录")
+		}
+		next, err := root.OpenRoot(name)
+		root.Close()
+		if err != nil {
+			return nil, err
+		}
+		root = next
+	}
+	return root, nil
 }
 
 // Serve only files under the public root, including migrated uploads.
@@ -34,6 +54,15 @@ func Public(root *os.Root) http.HandlerFunc {
 		if !filepath.IsLocal(name) || path.Clean(name) != name || strings.HasPrefix(name, ".") || strings.Contains(name, "/.") {
 			http.NotFound(w, r)
 			return
+		}
+		// Match the old site's disable_symlinks policy even for aliases of
+		// private dotfiles or directories inside the public root.
+		for part := name; part != "."; part = path.Dir(part) {
+			info, err := root.Lstat(part)
+			if err != nil || (part == name && !info.Mode().IsRegular()) || (part != name && !info.IsDir()) {
+				http.NotFound(w, r)
+				return
+			}
 		}
 		f, err := root.Open(name)
 		if err != nil {

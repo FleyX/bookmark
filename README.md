@@ -14,7 +14,7 @@
 
 > 首个集成镜像尚待正式发布。请先在 [Releases](https://github.com/FleyX/bookmark/releases) 确认目标版本提供集成镜像。已有站点请走[迁移与升级](docs/upgrade.md)。
 
-准备 Linux AMD64 或 ARM64 主机、Docker 和 Compose v2 以上。从正式标签下载 [docker-compose.yml](docker-compose.yml) 到独立空目录，执行 `chmod 600 docker-compose.yml`。在文件顶部填写 JWT 密钥、管理员初始密码、MySQL 密码和 Redis 密码。管理员密码限 6–18 位字母、数字或下划线。内置 MySQL 的 root 和应用账号共用密码，请妥善保管文件。
+准备 Linux AMD64 或 ARM64 主机、Docker 和 Compose v2 以上。从正式标签下载 [docker-compose.yml](https://github.com/FleyX/bookmark/blob/v1.6.0/docker-compose.yml) 到独立空目录，执行 `chmod 600 docker-compose.yml`。在文件顶部填写 JWT 密钥、管理员初始密码、MySQL 密码和 Redis 密码。管理员密码限 6–18 位字母、数字或下划线。内置 MySQL 的 root 和应用账号共用密码，请妥善保管文件。
 
 远程访问或修改端口时，将 `BOOKMARK_HOST` 改为浏览器实际访问地址。使用已有 MySQL 或 Redis、切换镜像仓库和固定版本见[部署指南](DEPLOY.md)。
 

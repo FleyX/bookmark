@@ -2,11 +2,11 @@
 
 [已有站点迁移、备份与回滚](docs/upgrade.md) · [日常使用和插件](HELP.md) · [项目主页](README.md)
 
-本文适用于集成镜像。**首个集成镜像尚待正式发布**，请以 [GitHub Releases](https://github.com/FleyX/bookmark/releases) 中明确提供镜像的版本为准。仓库中的开发版本号不能用于判断镜像是否已发布。
+本文适用于 1.x Java 集成镜像。开发分支的根目录模板用于 [Go 集成站点](docs/go-development.md#go-集成镜像和-compose)，本地 Java 对照使用 [Java 模板](deploy/docker-compose.java.yml)。**首个集成镜像尚待正式发布**，请以 [GitHub Releases](https://github.com/FleyX/bookmark/releases) 中明确提供镜像的版本为准。仓库中的开发版本号不能用于判断镜像是否已发布。
 
 ## 首次安装
 
-准备 Linux AMD64 或 ARM64 主机、Docker 和支持 `up --wait` 的 Compose v2 或更新版本。只需下载一个文件。选定正式标签（含 `v`）后，在 Bash 中执行以下命令，也可以手动下载该标签的 [docker-compose.yml](docker-compose.yml)。
+准备 Linux AMD64 或 ARM64 主机、Docker 和支持 `up --wait` 的 Compose v2 或更新版本。只需下载一个文件。选定正式标签（含 `v`）后，在 Bash 中执行以下命令，也可以手动下载该标签的 [docker-compose.yml](https://github.com/FleyX/bookmark/blob/v1.6.0/docker-compose.yml)。
 
 ```bash
 mkdir bookmark-site && cd bookmark-site

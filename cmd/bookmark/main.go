@@ -40,6 +40,10 @@ func run(ctx context.Context, args []string) error {
 }
 
 func serve(ctx context.Context, release bookmark.Release) error {
+	mux := http.NewServeMux()
+	if err := registerWeb(mux, release); err != nil {
+		return err
+	}
 	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	db, err := postgres.Open(startup, os.Getenv("BOOKMARK_DATABASE_URL"))
@@ -93,7 +97,6 @@ func serve(ctx context.Context, release bookmark.Release) error {
 		wg.Wait()
 		activity.Flush(db)
 	}()
-	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+siteicons.Default, siteicons.ServeDefault)
 	mux.Handle("GET /files/public/", site.Public(files))
 	mux.Handle("/bookmark/api/", api.API{

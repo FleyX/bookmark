@@ -2,7 +2,7 @@
 
 [贡献指南](../CONTRIBUTING.md) · [术语](../CONTEXT.md) · [架构决策](adr/) · [正式发布](release-workflow.md)
 
-Go API 的独立构建、启动、PostgreSQL 矩阵和 HTTP 对照见 [Go 后端本地开发](go-development.md)。以下步骤适用于 Java 对照站点和前端。
+Go 集成站点与 API 的独立构建、启动、PostgreSQL 矩阵和 HTTP 对照见 [Go 后端本地开发](go-development.md)。以下步骤适用于 Java 对照站点和前端。
 
 准备 Git、Bash、JDK 25、Maven 3.9、Node.js 24、pnpm（工作流使用 12.21.0）、zip 和 unzip。临时文件放在项目内，以下命令从仓库根目录运行。
 
@@ -37,4 +37,4 @@ unzip -q "$TMPDIR/plugin.zip" -d "$TMPDIR/plugin"
 
 修改登录、路由或插件时，一起验证 `/noHead/addBookmark`、`/manage/sso/auth`、旧版消息流程、右键收藏和本站插件版本。保留源码中的站点默认值。
 
-需要检查集成镜像时，在上述构建完成后执行 `docker build -t bookmark:local .`。在独立空目录使用[部署样例](../DEPLOY.md)，将 `app.image` 改为 `bookmark:local`，跳过拉取应用镜像，使用隔离数据和空闲端口。站点就绪后在仓库根目录运行 `bash scripts/verify-integrated-site.sh http://localhost:8080 http://localhost:8080`，两个参数依次为实际连接地址与浏览器公开地址。
+需要检查集成镜像时，在上述构建完成后执行 `docker build -t bookmark:local .`。在独立空目录将 [Java 模板](../deploy/docker-compose.java.yml) 复制为 `docker-compose.yml`，按[部署样例](../DEPLOY.md)填写，将 `app.image` 改为 `bookmark:local`，跳过拉取应用镜像，使用隔离数据和空闲端口。站点就绪后在仓库根目录运行 `bash scripts/verify-integrated-site.sh http://localhost:8080 http://localhost:8080`，两个参数依次为实际连接地址与浏览器公开地址。

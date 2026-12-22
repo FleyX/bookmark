@@ -1,15 +1,18 @@
 # Go 后端本地开发与 1.6.0 对照
 
-当前阶段可独立启动 API，验证 PostgreSQL 生命周期、全局配置、账号、会话、个人中心与书签树的 HTTP 契约。普通启动只需要 PostgreSQL，不加载根目录环境文件，不连接 MySQL、Redis 或外部图标服务。只有手动执行[存量站点迁移预检](#存量站点迁移预检)时才需要连接 MySQL。请使用独立的空数据库和空闲端口。Java 站点、Compose、发布镜像和 `start-local.sh` 仍沿用[现有开发流程](development.md)。
+可构建自带网页和插件的独立程序，或仅启动 API 做接口对照。普通启动只需要 PostgreSQL，不加载根目录环境文件，不连接 MySQL、Redis 或外部图标服务。只有手动执行[存量站点迁移预检](#存量站点迁移预检)时才需要连接 MySQL。请使用独立的空数据库和空闲端口。根目录 Compose 用于 Go 集成站点。Java 对照保留[原模板](../deploy/docker-compose.java.yml)、根目录 Dockerfile、正式发布流程和 [start-local.sh](development.md)。开发构建仍沿用上次正式版的网页版和插件版本，不能用于存量站点切换。
 
 ## 构建和启动
 
-在仓库根目录使用 Go 1.25 或更高版本。标准库提供 HTTP、JSON 和资源嵌入，新增的直接依赖 pgx/v5 提供 PostgreSQL 驱动和连接池。构建时嵌入[本站版本文件](../bookmark_front/public/static/version.json)及 SQL，运行二进制无需源码、Node.js 或 Java。
+在仓库根目录使用 Go 1.25 或更高版本。标准库提供 HTTP、JSON 和资源嵌入，新增的直接依赖 pgx/v5 提供 PostgreSQL 驱动和连接池。两种构建都嵌入[本站版本文件](../bookmark_front/public/static/version.json)及 SQL，运行二进制无需源码、Node.js 或 Java。以下集成构建还需 Node.js 24 或更高版本和 pnpm。
 
 ```bash
 mkdir -p .scratch/temp
 export TMPDIR="$PWD/.scratch/temp" GOTMPDIR="$PWD/.scratch/temp"
-go build -o "$TMPDIR/bookmark" ./cmd/bookmark
+(cd bookmark_front && pnpm install --frozen-lockfile)
+bash scripts/build-go-site.sh
+# 只开发 API 或执行迁移预检时，可省去以上两步，使用纯 Go 构建
+# go build -o "$TMPDIR/bookmark" ./cmd/bookmark
 ```
 
 以下 Bash 示例创建一次性的 PostgreSQL 18，密码和禁用 TLS 的设置仅供本机隔离验证。也可直接设置 `BOOKMARK_DATABASE_URL` 指向 PostgreSQL 16 及以上的专用库，账号须有在 public 中建表和升级这些表的权限。
@@ -19,7 +22,7 @@ pg=$(docker run -d --rm --tmpfs /var/lib/postgresql -p 127.0.0.1::5432 \
   -e POSTGRES_DB=bookmark -e POSTGRES_PASSWORD=local-only postgres:18)
 until docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres -d bookmark; do sleep 1; done
 export BOOKMARK_DATABASE_URL="postgres://postgres:local-only@$(docker port "$pg" 5432/tcp)/bookmark?sslmode=disable"
-export BOOKMARK_LISTEN=127.0.0.1:18088
+export BOOKMARK_LISTEN=127.0.0.1:18088 BOOKMARK_HOST=http://127.0.0.1:18088
 export BOOKMARK_FILE_SAVE_PATH="$TMPDIR/uploads" BOOKMARK_BING_HOST=""
 # 仅用于上述隔离站点。生产环境应单独生成并妥善保存密钥。
 export JWT_SECRET=local-test-signing-key INITIAL_ADMIN_PASSWORD=Local_123
@@ -28,9 +31,40 @@ export JWT_SECRET=local-test-signing-key INITIAL_ADMIN_PASSWORD=Local_123
 
 另开终端运行 `curl -fsS http://127.0.0.1:18088/bookmark/api/common/config/global`，确认 `code` 为 1。按 Ctrl+C 或发送 SIGTERM 停服，在原终端再次运行 `"$TMPDIR/bookmark"` 可复用数据。测试结束后停服并运行 `docker stop "$pg"`，上述临时库随容器销毁。监听地址默认是 `127.0.0.1:18088`，可设为 `127.0.0.1:0` 让系统分配端口，实际地址见日志。
 
+集成构建使用临时副本运行 Vite 和标准插件打包脚本，排除本地调试 ZIP。程序启动时要求 `BOOKMARK_HOST` 为浏览器实际访问的 HTTP(S) 站点地址，含非默认端口，不含子路径、通配符、凭据、查询参数或片段。即使经反向代理访问也固定使用该地址，修改后重启。首页、前端路由、插件契约页面、API、公开文件和默认网站图标共用一个监听端口。程序在内存中生成 `/static/bookmarkBrowserPlugin.zip`，其插件版本与 `/static/version.json` 及 `/bookmark/api/common/config/global` 一致，网页版版本号独立。
+
+## Go 集成镜像和 Compose
+
+安装网页依赖后，在仓库根目录选用目标架构构建本地镜像。Docker Buildx 只接收交叉编译的 Linux 程序，最终镜像包含该程序和 TLS 根证书。入口直接启动 Go，监听容器 8080，上传根目录为 `/opt/files`。
+
+```bash
+bash scripts/build-go-site.sh --image amd64     # ARM64 主机将 amd64 换成 arm64
+site=$(mktemp -d "$TMPDIR/go-compose.XXXXXXXX")
+install -m 600 docker-compose.yml "$site/docker-compose.yml"
+echo "$site"
+```
+
+仅在此独立目录编辑[模板](../docker-compose.yml)副本，分别填写 JWT 密钥、管理员初始密码和 PostgreSQL 密码。配置 `BOOKMARK_HOST` 和空闲端口，本机测试可将端口映射改成 `127.0.0.1:18088:8080`，地址填 `http://127.0.0.1:18088`。需要关闭外部背景请求时在 app 环境中加入 `BOOKMARK_BING_HOST: ""`。在副本目录执行 `docker compose up -d --wait`，再通过上文的全局配置接口确认应用可用。不要在仓库根目录执行 Compose。
+
+- 默认只启动本地 `bookmark-go:local` 和 PostgreSQL 18。数据库使用 `./storage/postgres` 挂载到 `/var/lib/postgresql`，上传使用 `./storage/uploads`，重建容器保留这两处数据。只用隔离数据或副本。上传目录下的 `files/public` 和内部文件不能使用符号链接。
+- 外置 PostgreSQL 16 或更高版本时，预建专用库，移除 app 的 `depends_on` 和整个 `postgres` 服务。修改 `BOOKMARK_DATABASE_URL` 中的用户、主机、端口、库名及 TLS 选项。密码由 `PGPASSWORD` 引用顶部的 `postgres-password`，无需拼进 URL。跨主机连接请配置可信 CA 和 `sslmode=verify-full`。
+- 先在副本目录执行 `docker compose down` 再结束演练。该命令保留绑定目录。不要将开发镜像作为正式版推送或用于升级旧站。
+
+### 隔离验证
+
+安装 Docker Compose v2、jq、OpenSSL、zip、unzip、curl 后，在仓库根目录运行。脚本仅在临时目录使用 Compose 副本，生成测试凭据、随机回环端口和独立数据卷。重建站点后复查会话、头像、旧图标、插件包和版本入口。双架构运行需要原生目标主机、已配置的模拟器，或为异构那次验证设置 `BOOKMARK_TEST_QEMU` 指向静态用户态模拟器，脚本只在测试容器中挂载它。
+
+```bash
+bash scripts/verify-go-site.sh binary
+for arch in amd64 arm64; do
+    bash scripts/build-go-site.sh --image "$arch" "bookmark-go:$arch"
+    bash scripts/verify-go-site.sh "$arch" "bookmark-go:$arch"
+done
+```
+
 ## 账号与会话配置
 
-Go 直接读取进程环境，沿用集成镜像和 Java 部署配置中的变量名。当前阶段没有切换 Compose、入口脚本或 Java 服务。
+Go 直接读取进程环境，沿用集成镜像和 Java 部署配置中的变量名。可选变量直接添加到 Go Compose 副本的 app 环境。
 
 - 普通启动需要非空的 `JWT_SECRET`。同一站点重启应沿用密钥。首次启动无用户时，需要设置 `INITIAL_ADMIN_PASSWORD`，由 6 到 18 位字母、数字或下划线组成，创建的用户名为 `admin`，邮箱为 `admin@example.com`。登录后请修改密码和邮箱。已有账号时不会覆盖密码或授予管理员权限，初始化后可清空该变量。
 - GitHub 登录使用 `GITHUB_CLIENT_ID` 和 `GITHUB_SECRET`。网页回调路径为 `/public/oauth/github`。如需出站 HTTP 代理，同时设置 `PROXY_IP`（主机名或 IP，不带协议）和 `PROXY_PORT`（1 至 65535）。换取令牌和获取用户资料均通过该代理，连接失败时不会回退直连。两项均非空但端口无效时拒绝启动。任一项为空时沿用 Go 默认 HTTP 传输行为。全局配置仅公开 GitHub 客户端 ID 和显式代理是否启用（`proxyExist`），不返回密钥、代理地址或端口。
@@ -51,7 +85,7 @@ Go 内置默认网站图标 `/static/img/default-website-icon.svg`。书签事�
 
 默认拒绝内网和特殊用途地址。只有信任全部用户及其书签目标时才设置 `BOOKMARK_ICON_ALLOW_PRIVATE=true` 并重启 Go 服务。这会允许用户触发向内网服务的请求。每次连接均检查解析结果，直接连接已检查的地址，不使用出站代理。最多同时处理 4 个域名，每个任务限时 8 秒，每次请求最多重定向 4 次。网页上限 512 KiB，图片上限 1 MiB、宽高各 1024px。失败后保留默认图标，可通过 `POST /bookmark/updateCurrentUserIcon` 重试本人缺失的图标，管理员通过 `POST /user/updateAllUserIcon` 重试全站缺失的图标。
 
-按下节安装网页依赖和 Firefox，在仓库根目录执行 `bash scripts/verify-site-icons.sh`，验证 PostgreSQL 16、17、18、回环站点替身和真实书签管理页。当前 Compose 和 Java 入口仍使用原配置。
+按下节安装网页依赖和 Firefox，在仓库根目录执行 `bash scripts/verify-site-icons.sh`，验证 PostgreSQL 16、17、18、回环站点替身和真实书签管理页。Java 对照入口仍使用原配置。
 
 ## 个人书签树和检索
 
