@@ -1,13 +1,4 @@
-# 只发送同一次发布构建的产物和插件打包所需文件。
+# Build only from the prepared binary directory, never send the checkout.
 **
-!bookMarkService/web/target/bookmark-web-1.0-SNAPSHOT.jar
-!bookmark_front/dist/**
-bookmark_front/dist/static/bookmarkBrowserPlugin.zip
-!scripts/package-plugin.sh
-!scripts/package-plugin.mjs
-!浏览器插件/bookmarkBrowserPlugin/**
-!deploy/entrypoint.sh
-!deploy/nginx.conf
-!deploy/application-prd.properties
-**/.env*
-**/.git/**
+!amd64/bookmark
+!arm64/bookmark

@@ -6,9 +6,23 @@
 
 [GitHub Actions 工作流](../.github/workflows/release.yml)和[发布校验](../scripts/release.mjs)只接受新建的 `vX.Y.Z` 标签推送，三段均为十进制整数且无多余前导零。分支、预发布和旧格式标签不发布。工作流不持有官网凭据，也不部署官网。
 
-发布者审核并合入目标提交，推送指向该发布提交的正式标签。GitHub 收到标签后校验版本及文案，运行后端编译和单测、前端构建和 lint、插件打包及双架构站点检查。成功后向两个公开仓库发布同一份 Linux AMD64 和 ARM64 镜像，标签只有 `X.Y.Z` 和 `latest`，匿名核验通过后创建对应的唯一正式 GitHub Release。
+发布者审核并合入目标提交，推送指向该发布提交的正式标签。GitHub 收到标签后校验版本及文案，运行 Go 单测、vet 和集成程序交叉编译、前端构建和 lint、插件打包及双架构站点检查。成功后向两个公开仓库发布同一份 Linux AMD64 和 ARM64 镜像，标签只有 `X.Y.Z` 和 `latest`，匿名核验通过后创建对应的唯一正式 GitHub Release。
 
 维护者可在本地用私有自动化完成计划、一次确认、同步、核验和官网更新。它不属于公共工作流。其他发布者可直接在有权限的 GitHub 仓库按上述标签流程操作；自行发布到其他镜像仓库前，需调整发布校验中的仓库名和工作流的登录配置。
+
+## 本地验证发布链路
+
+运行[开发验证](development.md)和 `node --test scripts/release.test.mjs`。后者在本地 OCI 目录模拟两仓和 GitHub，覆盖部分失败、按原摘要恢复、旧任务不得倒退 latest、匿名拉取及 Release 核验。不要为演练推标签。首次 Go 正式发布须在定版环节核实网页版为 2.0.0，插件仍按实际改动独立判断。
+
+以下命令在全新工作树安装网页依赖后执行，需支持 OCI 目录导出的 Buildx、regctl、双架构运行环境和开发指南列出的工具。CI 使用同一构建目录，另加来源、提交和版本标签。根目录 Dockerfile 只接收两个交叉编译产物。每个平台从本地索引导出镜像，验证 Compose 启动、重建、登录、头像和会话持久化、路由、两处版本与本站 ZIP。无全局模拟器时仅在 arm64 验证命令前设置 BOOKMARK_TEST_QEMU 为静态 qemu-aarch64 路径。
+
+```bash
+bash scripts/build-go-site.sh --release
+docker buildx build --platform linux/amd64,linux/arm64 --provenance=false \
+  --output "type=oci,tar=false,dest=$PWD/.scratch/temp/image" -f Dockerfile .scratch/temp/site-image
+bash scripts/verify-release-image.sh amd64
+bash scripts/verify-release-image.sh arm64
+```
 
 ## 一次性配置
 
@@ -46,7 +60,7 @@
 
 ## 核验发布结果
 
-首次正式发布还需从独立环境按公开指南进行空库安装和旧库迁移，复核两仓的公开拉取、两种架构的实际启动、插件下载和升级提示。确认可用后更新中英文主页和部署指南中的首次发布提示。官网只部署已核验的正式版，完成后核对对外版本。
+Go 首次正式发布还需从独立环境按公开指南进行空库安装和旧库迁移，复核两仓的公开拉取、两种架构的实际启动、插件下载和升级提示。官网只部署已核验的正式版，完成后核对对外版本。
 
 1. 保存确认的标签、发布提交 SHA 和规范化正文。先核对 GitHub 同步后的标签解引用为该 SHA，且提交中的文案与确认记录一致。读取目标仓库 `actions/workflows/release.yml` 得到工作流 ID。
 2. 用该工作流的 `runs?event=push&head_sha=<SHA>` 查找记录。只接受目标仓库自身的 `push`、对应工作流 ID 和路径、`head_sha` 及完整 `display_title`（`Release vX.Y.Z @ <完整 SHA>`）全部匹配的唯一运行。记录 `id` 和 `run_attempt`，重试沿用同一个运行 ID 并等待新尝试。轮询该 ID，要求最新尝试 `status=completed`、`conclusion=success`，并核对该尝试中 `release` 作业成功。跳过、取消、超时、歧义和任何不匹配均停止。
@@ -68,8 +82,10 @@ RELEASE_INDEX="$index" GITHUB_REPOSITORY="$owner_repo" GITHUB_REF="refs/tags/$ta
 
 ## 官网更新与重试
 
-官网复用现有 Compose 项目。涉及数据库迁移时，发布前按[升级指南](upgrade.md)完成备份。应用启动时仍会执行 Flyway 迁移，发布脚本不自动备份数据库或回退应用。
+官网只能使用完成上述核验的正式版。首次从旧站切换须单独安排维护窗口，先按[升级指南](upgrade.md)备份、停写、排空队列和停用旧应用。在新项目中固定已核验的 2.0.0 镜像，用 MySQL V33 和空 PostgreSQL 16+ 手动迁移并核验，之后才可启动。不得对原 MySQL 项目直接换镜像或让自动化先启动空库。官网之外完成演练，不在官网试运行开发版。
 
-核验通过后，脚本只拉取官网应用镜像。拉取的镜像摘要必须与 CI 一致，随后仅更新应用服务并等待健康检查通过。核对运行镜像 ID，再从公网检查首页、全局配置接口和静态版本文件。网页版和插件版本须与发布记录一致，接口返回的插件版本也须与静态文件一致。
+后续 Go 版本复用已切换的 Compose 项目。普通启动只升级 PostgreSQL 结构，发布脚本不自动备份、转换或回退。
+
+常规更新核验通过后，脚本只拉取官网应用镜像。拉取的镜像摘要必须与 CI 一致，随后仅更新应用服务并等待健康检查通过。核对运行镜像 ID，再从公网检查首页、全局配置接口和静态版本文件。网页版和插件版本须与发布记录一致，接口返回的插件版本也须与静态文件一致。
 
 官网更新失败时保留发布记录和产物。先确认容器状态，若迁移失败则核查数据库，若容器健康但公网版本不符则检查代理和缓存。排障后按原记录重新核验并重试官网部署，无需重发标签。

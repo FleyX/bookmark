@@ -1,6 +1,6 @@
 # AGENTS.md — 浏览器插件 bookmarkBrowserPlugin
 
-Chrome 扩展（Manifest V3），**原生 JS，无 npm、无构建工具、无模块化**。改动后无需编译；集成镜像启动时由 `scripts/package-plugin.sh` 在临时副本注入本站地址和插件版本，生成 `/static/bookmarkBrowserPlugin.zip`。
+Chrome 扩展（Manifest V3），**原生 JS，无 npm、无构建工具、无模块化**。改动后无需编译；本地通过 `scripts/package-plugin.sh` 打包，集成站点由 Go 在启动时注入本站地址和插件版本，生成 `/static/bookmarkBrowserPlugin.zip`。
 
 ## 结构
 

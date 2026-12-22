@@ -27,7 +27,6 @@ jobs:
           sparse-checkout: |
             /*
             !/.env
-            !/data/
       - name: 创建构建临时目录
         run: |
           mkdir -p .scratch/temp
@@ -40,13 +39,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release.mjs check
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-go@v6
         with:
-          distribution: temurin
-          java-version: 25
-      - name: 后端编译及单测
-        working-directory: bookMarkService
-        run: mvn -B -Djava.io.tmpdir="$TMPDIR" clean install
+          go-version-file: go.mod
+      - name: Go 单测和静态检查
+        run: |
+          go test -count=1 ./...
+          go vet ./...
       - uses: pnpm/action-setup@v4
         with:
           version: 12.21.0
@@ -60,6 +59,8 @@ jobs:
         run: pnpm lint
       - name: 插件打包
         run: bash scripts/package-plugin.sh "$TMPDIR/plugin.zip" https://ci.example.org:9443
+      - name: 嵌入网页与本站插件并交叉编译双架构程序
+        run: bash scripts/build-go-site.sh --release
       - uses: docker/setup-qemu-action@v3
         with:
           platforms: arm64

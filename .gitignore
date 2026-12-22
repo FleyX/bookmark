@@ -3,3 +3,7 @@
 *.log
 /local
 /storage/
+/data/
+# 旧工作区中保留的 Java 构建产物
+/bookMarkService/**/target/
+/.env

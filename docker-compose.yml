@@ -1,5 +1,5 @@
 # Go 集成站点。独立目录中填写三项，密码中的 $ 写成 $$，保留 & 和 * 引用。
-# 开发阶段先用 scripts/build-go-site.sh --image 构建本地镜像。
+# 请固定已核验的 Go 正式版，跨库迁移必须固定为 2.0.0。
 x-config:
   jwt-secret: &jwt-secret ""
   admin-password: &admin-password ""  # 初次登录 admin，6–18 位字母、数字或下划线
@@ -7,8 +7,7 @@ x-config:
 
 services:
   app:
-    image: bookmark-go:local
-    pull_policy: never
+    image: ghcr.io/fleyx/bookmark:latest
     restart: unless-stopped
     ports:
       - "8080:8080"

@@ -1,5 +1,5 @@
 #!/bin/bash
-# 统一浏览器插件打包入口，本地 start-local.sh 与部署 build.sh 共用。
+# 本地开发和集成站点校验使用的独立插件打包入口。
 # 用法: package-plugin.sh <输出 zip 路径> [站点 origin]
 #   origin 缺省时取环境变量 BOOKMARK_PLUGIN_ORIGIN，仍缺省则沿用插件源码配置的站点，
 #   自托管部署可用 BOOKMARK_PLUGIN_ORIGIN 显式指定本站地址。

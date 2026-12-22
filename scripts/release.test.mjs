@@ -69,6 +69,8 @@ esac`);
   write("docker", `#!/bin/bash
 set -e
 [[ "$1 $2" == 'buildx build' ]]
+[[ " $* " == *" --platform linux/amd64,linux/arm64 --provenance=false "* ]]
+[[ "$*" == *" -f Dockerfile $PWD/.scratch/temp/site-image" ]]
 [[ " $* " == *" --label org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY "* ]]
 cp -r fixture .scratch/temp/image`);
   write("regctl", `#!/bin/bash

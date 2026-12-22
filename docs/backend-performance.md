@@ -6,6 +6,10 @@
 
 [逐次样本 CSV](backend-performance-samples.csv) 保留三个版本共 78 组测量。samples_ms 按请求顺序以空格分隔，单位为毫秒。host_busy_pct 为预热前整机非空闲百分比。各容器的 bytes 是段末 cgroup 内存，rss_bytes 仅指该容器主进程，PostgreSQL 多进程总开销看 cgroup 列。
 
+## Go 接管复验
+
+2026-12-22 在 3f4cf3d 工作树移除 Java 后，使用下述同机条件、当前集成镜像和从 v1.6.0 构建的对照包，执行 `taskset -c 4,5 node scripts/benchmark-backend.mjs "$image" java go`。三档 21 组核心接口的 p50、p95 和两种吞吐均优于对照。50k 整树 p95 为 123.56 ms（Java 222.65 ms），同步提交 21.07 ms（Java 52.93 ms）。客户端检索 p95 为 5.83 ms（Java 数据 5.45 ms），新凭据登录 p50 为 98.45 ms。数据库就绪后容器启动至业务成功 179.49 ms，30 次空闲 RSS 采样峰值 26,566,656 字节，未压缩镜像 21,075,456 字节。下方原始对照、采样条件与 CSV 保留首次验收数值。
+
 ## 复测
 
 在 Linux amd64、Docker 本地引擎（cgroup v2，可读取宿主机进程与容器计数器）、GNU tar、CPU 0–5 可用的机器上执行。先停止自己的构建和其他压测，避开主机繁忙时段。以下命令使用本地依赖和一次性容器，仓库根目录无需部署配置。
@@ -15,8 +19,7 @@ set -euo pipefail
 export TMPDIR="$PWD/.scratch/temp"
 mkdir -p "$TMPDIR"
 export TMP="$TMPDIR" TEMP="$TMPDIR" GOTMPDIR="$TMPDIR" JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=$TMPDIR"
-git diff --exit-code v1.6.0 -- bookMarkService
-(cd bookMarkService && mvn clean install)
+bash scripts/java-baseline.sh  # 只在临时目录构建 v1.6.0
 (cd bookmark_front && pnpm install --frozen-lockfile)
 image=bookmark-benchmark:local-$$
 bash scripts/build-go-site.sh --image amd64 "$image"

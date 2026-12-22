@@ -165,7 +165,7 @@ function prepare(released) {
     run("docker", ["buildx", "build", "--platform", "linux/amd64,linux/arm64", "--provenance=false",
       "--label", `org.opencontainers.image.source=https://github.com/${repo}`,
       "--label", `org.opencontainers.image.version=${version}`, "--label", `org.opencontainers.image.revision=${sha}`,
-      "--output", `type=oci,tar=false,dest=${temp}/image`, "."], { stdio: "inherit" });
+      "--output", `type=oci,tar=false,dest=${temp}/image`, "-f", "Dockerfile", `${temp}/site-image`], { stdio: "inherit" });
   }
   match(inspect(image, "latest"), candidate);
 }

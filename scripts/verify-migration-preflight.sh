@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Requires the Java comparison jar from mvn clean install.
+# Requires the Java comparison jar from scripts/java-baseline.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export TMPDIR="$PWD/.scratch/temp" GOTMPDIR="$PWD/.scratch/temp"
@@ -36,7 +36,7 @@ for ((attempt=0; attempt<150; attempt++)); do
 done
 mysql_sql -e "CREATE USER 'source_reader'@'%' IDENTIFIED BY 'source-secret'; GRANT SELECT ON bookmark.* TO 'source_reader'@'%'"
 export JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=$TMPDIR"
-jarfile=("$PWD"/bookMarkService/web/target/bookmark-web-*.jar)
+jarfile=("$(bash scripts/java-baseline.sh)"/bookMarkService/web/target/bookmark-web-*.jar)
 (cd "$work" && jar xf "${jarfile[0]}" BOOT-INF/lib BOOT-INF/classes/db/migration)
 cat > "$work/Fixture.java" <<'JAVA'
 import org.flywaydb.core.Flyway;

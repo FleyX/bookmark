@@ -36,6 +36,9 @@ func parseSource(args []string) (migration.Source, error) {
 }
 
 func runCommand(ctx context.Context, args []string, release bookmark.Release) error {
+	if len(args) == 1 && args[0] == "healthcheck" {
+		return healthcheck(ctx, "http://127.0.0.1:8080")
+	}
 	src, err := parseSource(args)
 	if err != nil {
 		return err

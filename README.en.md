@@ -8,11 +8,11 @@ Keep one searchable bookmark library across browsers and devices. Import browser
 
 ## Quick start
 
-The first integrated image is pending release. Check [GitHub Releases](https://github.com/FleyX/bookmark/releases) for a version that ships it before starting. Existing installations should follow the [migration guide](docs/upgrade.md).
+A single Go process serves the web app, API, uploads, extension and icons. PostgreSQL 16 or later is the only external dependency. Compose defaults to 18.
 
-On Linux AMD64 or ARM64 with Docker and Compose v2 or newer, download [docker-compose.yml](https://github.com/FleyX/bookmark/blob/v1.6.0/docker-compose.yml) from the release tag into an empty directory. Run `chmod 600 docker-compose.yml`. Fill in the four values at the top of the file. Use separate secrets for JWT signing, the initial admin login, MySQL and Redis. The admin password must contain 6–18 letters (A–Z, a–z), digits or underscores. The bundled MySQL root and application accounts share the MySQL password. Keep this file private.
+**Existing MySQL sites must follow the [offline migration guide](docs/upgrade.md).** Upgrade the source to V33, stop writes and use web release 2.0.0 to migrate manually into an empty database. Switching back after accepting writes loses those changes.
 
-For remote access or a different port, set `BOOKMARK_HOST` to the origin used by your browser. See [deployment](DEPLOY.md) for external MySQL or Redis, version pinning and registry options.
+For a new site, confirm a Go release is available on [GitHub Releases](https://github.com/FleyX/bookmark/releases). Development builds keep the previous version numbers. On Linux AMD64 or ARM64 with Docker and Compose v2, download docker-compose.yml from that release tag into an empty directory. Run `chmod 600 docker-compose.yml`. Pin the matching image tag without the v prefix. Fill in separate secrets for JWT signing, the initial admin password (6–18 ASCII letters, digits or underscores) and PostgreSQL. Set `BOOKMARK_HOST` to your browser’s origin. See [deployment](DEPLOY.md) for external PostgreSQL and standalone builds. Run the following in the deployment directory.
 
 ```sh
 docker compose up -d --wait

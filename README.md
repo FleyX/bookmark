@@ -12,11 +12,11 @@
 
 ## 快速启动
 
-> 首个集成镜像尚待正式发布。请先在 [Releases](https://github.com/FleyX/bookmark/releases) 确认目标版本提供集成镜像。已有站点请走[迁移与升级](docs/upgrade.md)。
+一个 Go 进程提供网页、API、上传文件、插件包和图标服务。唯一外部依赖是 PostgreSQL 16 及以上，默认部署 18。也可[直接运行独立程序](DEPLOY.md#独立程序)。
 
-准备 Linux AMD64 或 ARM64 主机、Docker 和 Compose v2 以上。从正式标签下载 [docker-compose.yml](https://github.com/FleyX/bookmark/blob/v1.6.0/docker-compose.yml) 到独立空目录，执行 `chmod 600 docker-compose.yml`。在文件顶部填写 JWT 密钥、管理员初始密码、MySQL 密码和 Redis 密码。管理员密码限 6–18 位字母、数字或下划线。内置 MySQL 的 root 和应用账号共用密码，请妥善保管文件。
+**已有 MySQL 站点请先阅读[停机迁移与回退](docs/upgrade.md)**，旧站先到 V33，再用网页版 2.0.0 手动迁入空库。不能直接替换镜像。
 
-远程访问或修改端口时，将 `BOOKMARK_HOST` 改为浏览器实际访问地址。使用已有 MySQL 或 Redis、切换镜像仓库和固定版本见[部署指南](DEPLOY.md)。
+新装请先在 [Releases](https://github.com/FleyX/bookmark/releases) 确认已有 Go 正式版。开发分支沿用上一版版本号，试用请按[本地开发](docs/development.md)构建。在 Linux AMD64 或 ARM64 上准备 Docker 和 Compose v2，将所选正式标签的 docker-compose.yml 下载到独立空目录。按[部署指南](DEPLOY.md)限制文件权限、固定同版镜像，填写 JWT 密钥、管理员初始密码和 PostgreSQL 密码，将 `BOOKMARK_HOST` 设为浏览器实际访问地址。然后在部署目录执行
 
 ```sh
 docker compose up -d --wait

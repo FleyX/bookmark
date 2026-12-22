@@ -171,7 +171,7 @@ async function setup(java, size) {
     ...(java
       ? [
           "-v",
-          realpathSync("bookMarkService/web/target/bookmark-web-1.0-SNAPSHOT.jar") + ":/app.jar:ro",
+          realpathSync(baseline + "/bookMarkService/web/target/bookmark-web-1.0-SNAPSHOT.jar") + ":/app.jar:ro",
           "-e",
           "SPRING_DATASOURCE_PASSWORD=" + password,
           "eclipse-temurin:25-jre",
@@ -377,7 +377,9 @@ process.on("exit", () => {
 });
 process.on("SIGINT", () => process.exit(130));
 process.on("SIGTERM", () => process.exit(143));
-for (const engine of process.argv.length > 3 ? process.argv.slice(3) : ["java", "go"]) {
+const engines = process.argv.length > 3 ? process.argv.slice(3) : ["go"];
+const baseline = engines.includes("java") && execFileSync("bash", ["scripts/java-baseline.sh"], { encoding: "utf8" }).trim();
+for (const engine of engines) {
   assert.ok(["java", "go"].includes(engine));
   for (const size of [1000, 10000, 50000]) {
     await bench(engine, size);

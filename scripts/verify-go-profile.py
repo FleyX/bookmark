@@ -203,7 +203,7 @@ def java_site(work):
         cmd = ["docker", "exec", "-e", "MYSQL_PWD=local-only", mysql, "mysql", "-h127.0.0.1", "-uroot",
                "--default-character-set=utf8mb4", "-BN", "bookmark", "-e"]
         wait(lambda: subprocess.run(cmd+["SELECT 1"], capture_output=True).returncode == 0)
-        jar = next((ROOT/"bookMarkService/web/target").glob("bookmark-web-*.jar"))
+        jar = next((BASE/"bookMarkService/web/target").glob("bookmark-web-*.jar"))
         with app(work, ["java", "-jar", jar, "--server.address=127.0.0.1", "--server.port=0",
                         f"--spring.datasource.url=jdbc:mysql://127.0.0.1:{port}/bookmark?sslMode=DISABLED&allowPublicKeyRetrieval=true",
                         "--spring.datasource.password=local-only", f"--spring.data.redis.port={redis}",
@@ -240,6 +240,7 @@ def go_site(work, image):
 
 
 if __name__ == "__main__":
+    BASE = Path(subprocess.check_output(["bash", "scripts/java-baseline.sh"], text=True).strip())
     with tempfile.TemporaryDirectory(dir=TEMP) as tmp, HTTPServer(("127.0.0.1", 0), Bing) as bing_server:
         threading.Thread(target=bing_server.serve_forever, daemon=True).start()
         os.environ["BOOKMARK_BING_HOST"] = f"http://127.0.0.1:{bing_server.server_port}"

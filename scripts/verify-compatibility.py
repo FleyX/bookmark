@@ -29,7 +29,7 @@ os.environ.update(GOMAXPROCS="2", BOOKMARK_ICON_ALLOW_PRIVATE="false",
 
 def routes():
     java = set()
-    for source in ROOT.glob("bookMarkService/**/src/main/java/**/*Controller.java"):
+    for source in BASE.glob("bookMarkService/**/src/main/java/**/*Controller.java"):
         mappings = re.findall(r'@(Get|Post|Put|Delete|Request)Mapping(?:\("([^"]*)"\))?', source.read_text())
         if not mappings:
             continue
@@ -41,7 +41,7 @@ def routes():
             java.add(verb.upper() + " " + prefix + ("/" + path.lstrip("/") if path else ""))
     go = set(re.findall(r'"((?:GET|POST|PUT|DELETE) /[^"]+)"', (ROOT/"internal/api/api.go").read_text()))
     assert java == go, java ^ go
-    registry = (ROOT/"bookMarkService/web/src/main/resources/permissions.yml").read_text()
+    registry = (BASE/"bookMarkService/web/src/main/resources/permissions.yml").read_text()
     public, admin = [set(x.replace(":", " ") for x in re.findall(r'"([^"]+)"', group))
                      for group in registry.split("admin:")]
     assert public | admin <= java
@@ -146,7 +146,7 @@ def site(work, java):
             _, redis = start(6379, "redis:7-alpine")
             sql = ["docker", "exec", "-e", "MYSQL_PWD=local-only", cid, "mysql", "-h127.0.0.1", "-uroot",
                    "--default-character-set=utf8mb4", "-BN", "bookmark", "-e"]
-            jar = next((ROOT/"bookMarkService/web/target").glob("bookmark-web-*.jar"))
+            jar = next((BASE/"bookMarkService/web/target").glob("bookmark-web-*.jar"))
             command = ["java", "-jar", jar, "--server.address=127.0.0.1", "--server.port=0",
                        f"--spring.datasource.url=jdbc:mysql://127.0.0.1:{port}/bookmark?sslMode=DISABLED&allowPublicKeyRetrieval=true",
                        "--spring.datasource.password=local-only", f"--spring.data.redis.port={redis}",
@@ -305,6 +305,7 @@ def run(java):
 
 
 if __name__ == "__main__":
+    BASE = Path(subprocess.check_output(["bash", "scripts/java-baseline.sh"], text=True).strip())
     with helpers["HTTPServer"](("127.0.0.1", 0), helpers["Bing"]) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         os.environ["BOOKMARK_BING_HOST"] = f"http://127.0.0.1:{server.server_port}"

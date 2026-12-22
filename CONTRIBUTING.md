@@ -8,8 +8,8 @@
 
 ## 按改动范围验证
 
-- **后端**　在 `bookMarkService` 执行 `mvn clean install`。新增或修改业务逻辑时用 JUnit 5 和 Mockito 补单测，模拟外部依赖。跨业务模块走 `business/api`。新增公共或管理员接口同步登记 [permissions.yml](bookMarkService/web/src/main/resources/permissions.yml)，未登记接口默认要求登录。
-- **数据库**　在 [Flyway 目录](bookMarkService/web/src/main/resources/db/migration)追加 `V{n}__中文描述.sql`，不要改已发布的迁移。说明旧数据影响、备份和回退条件。
+- **后端**　在根目录执行 `go test -count=1 ./...` 和 `go vet ./...`。使用 gofmt，业务变更补单元测试。新增公共 URL 或管理员 URL 更新 [permissions](internal/api/api.go) 及授权测试，其他请求默认要求登录。
+- **数据库**　在 [PostgreSQL 迁移目录](internal/postgres/migrations)追加连续的 `V数字__中文描述.sql`，不要改已发布的迁移。执行 `bash scripts/verify-go-postgres.sh`，说明旧数据影响、备份和回退条件。
 - **前端**　在 `bookmark_front` 执行 `pnpm build` 和 `pnpm lint`，验证相关页面和交互。
 - **插件**　用[本地打包命令](docs/development.md#插件和集成验证)生成站点专用 ZIP，检查授权范围、登录、侧栏和收藏。涉及同步时用测试目录验证合并、覆盖和删除。
 - **部署或文档**　核对公开示例与实际配置，检查链接。修改安装或迁移步骤时，用独立数据演练并记录结果。

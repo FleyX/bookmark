@@ -160,6 +160,7 @@ async function run(legacy) {
     }
     const open = async url => connect(await (await fetch(debug + "/json/new?" + encodeURIComponent(url), { method: "PUT" })).json());
     const worker = await connect(await find(ext + "/background.js"));
+    await worker.wait('typeof globalThis.chrome?.runtime?.getManifest === "function" && !!chrome.action');
     if (!legacy) assert(await worker.evalJS('chrome.runtime.getManifest().optional_permissions.includes("bookmarks") && chrome.permissions.contains({permissions:["bookmarks"]})'));
     const showPopup = async () => {
       await worker.evalJS("chrome.action.openPopup()");

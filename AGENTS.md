@@ -1,57 +1,27 @@
-# AGENTS.md — 签签世界（在线书签管理）
+# AGENTS.md — 签签世界
 
-本文件是 agent 开发本仓库的总入口。**在子目录内工作时，优先遵守该目录下更近的 AGENTS.md。**
+在子目录内优先遵守更近的 AGENTS.md。先读相邻代码、[术语](CONTEXT.md)和[相关 ADR](docs/adr/)，保持存量风格。线上地址 https://bm.fleyx.com，测试使用独立站点和合成数据。
 
-## 项目简介
+## 代码与验证
 
-平台无关的在线书签管理器，线上地址 https://bm.fleyx.com。功能：浏览器书签导入/导出、树型多级目录、拼音检索、浏览器插件右键添加书签。
+- Go 1.25+ 单进程提供网页、API、公开文件、本站插件包、网站图标及后台任务。入口在 `cmd/bookmark`，HTTP 契约与权限表在 `internal/api/api.go`，业务在 `internal/accounts`、`internal/bookmarks`，文件、网页与图标在 `internal/site` 和 `internal/siteicons`。服务仅依赖 PostgreSQL 16+，Compose 默认 18。
+- 后端用 gofmt。修改业务逻辑必须补 Go 单测，模拟外部依赖。保留 jwt-token、业务码 1、0、-1、-2、-3 和 JSON 空值契约。新增公共或管理员接口更新 permissions 和权限测试，其他接口要求登录。修改后在根目录跑 `go test -count=1 ./...` 和 `go vet ./...`。
+- 数据库变更在 `internal/postgres/migrations` 追加连续的 `V数字__中文描述.sql`，同步升级版本与测试，不改已发布脚本。使用 PostgreSQL 16 可事务化语法，跑 `bash scripts/verify-go-postgres.sh`。跨库逻辑在 `internal/migration`，只允许网页版 2.0.0 手动读取 MySQL V33 并写入独立空库，禁止在普通启动时导入。
+- [前端](bookmark_front/AGENTS.md)使用 Vue 3、ant-design-vue 4、Vite 和 pnpm。改动后在 bookmark_front 执行 `pnpm build` 与 `pnpm lint`。
+- [浏览器插件](浏览器插件/AGENTS.md)使用 MV3 和原生 JS，无需编译。改动后运行 `bash scripts/package-plugin.sh "$TMPDIR/plugin.zip" http://127.0.0.1:4531`。涉及客户端契约、权限或同步时用隔离账号验证网页与插件。
+- 不新增依赖，确需引入先确认并说明理由。所有相关验证必须全绿。开发完成后在根目录执行 `bash start-local.sh`，确认前后端及代理就绪。不可结束无关端口进程。见[开发指南](docs/development.md)。
 
-## 仓库结构
+## 隔离与部署
 
-| 目录 | 说明 | 详细规则 |
-|---|---|---|
-| `bookMarkService/` | 后端，Maven 多模块（Spring Boot 3.5 / Java 25） | `bookMarkService/AGENTS.md` |
-| `bookmark_front/` | 前端，Vue 3 + ant-design-vue 4 + Vite，pnpm | `bookmark_front/AGENTS.md` |
-| `浏览器插件/bookmarkBrowserPlugin/` | Chrome 插件（MV3，原生 JS，无构建） | `浏览器插件/AGENTS.md` |
-| `data/` | 部署用数据/配置（mysql、nginx、maven 仓库缓存等），不要改业务代码时动它 | — |
-
-## 构建与验证命令（本地）
-
-本机已具备 JDK 25、Maven 3.9、Node + pnpm，验证一律用本地命令：
+临时文件仅在项目内操作，默认放在 `./.scratch/temp/`。开始时从根目录运行以下命令，工具可配置的临时目录均设在项目内。自动生成且位置不可配置的临时文件除外。
 
 ```bash
-# 后端：编译 + 单元测试（改后端代码后必须全绿）
-cd bookMarkService && mvn clean install
-
-# 前端：构建 + lint（改前端代码后必须全绿）
-cd bookmark_front && pnpm build
-cd bookmark_front && pnpm lint
+mkdir -p .scratch/temp
+export TMPDIR="$PWD/.scratch/temp" GOTMPDIR="$PWD/.scratch/temp"
 ```
 
-不要运行历史 `build.sh`。本地开发见 [开发指南](docs/development.md)，正式发布见 [发布流程](docs/release-workflow.md)。
+严禁读取、打印或提交根目录 `.env` 内容，包括 Compose 隐式加载。不得在源码根目录执行 Compose。演练使用项目内独立目录中的模板副本、显式空环境文件、随机端口、测试凭据和独立数据。禁止操作真实部署数据。新增配置核对 Go 入口、Dockerfile、Compose、启动与验证脚本、[部署](DEPLOY.md)和[升级说明](docs/upgrade.md)。
 
-## 部署
+## 分支与发布
 
-`docker-compose.yml` 使用 app（Nginx、网页和 Java）、mysql、redis、iconserver。**严禁读取、打印或提交根目录 `.env` 的内容**，包括 Compose 隐式加载。演练时在项目内独立目录使用 `docker-compose.yml` 副本、测试凭据和隔离数据。新增配置须核对 Compose 的 environment、`deploy/application-prd.properties`、入口脚本和部署文档。
-
-## 分支与提交
-
-- 分支模型：日常 PR 面向 `dev`。仅正式发布时定版，合入 `master` 并创建 `vX.Y.Z` 标签，经 GitHub Actions 发布双仓镜像和 Release。普通推送不发布，官网仅部署已核验的正式版。
-- commit message：中文，前缀类型如 `fix: ` / `deploy: ` / 功能描述，参照 `git log` 现有风格。
-
-## Agent 工作流约束（必须遵守）
-
-1. **代码风格与存量保持一致**：先读相邻代码再动手；本仓无 Java 格式化工具，风格规则靠各子模块 AGENTS.md 明文约定。
-2. **改完必须验证**：后端 `mvn clean install`（含单测）全绿；前端 `pnpm build` 与 `pnpm lint` 全绿。没有验证通过不算完成。
-3. **后端增量单测强制**：新增或修改的 service/业务逻辑必须配单元测试（JUnit 5 + Mockito，外部依赖全部 mock，不连真实 MySQL/Redis）。存量代码暂不强求补测。
-4. **数据库变更必须加 Flyway 迁移**：`web/src/main/resources/db/migration/V{n}__中文描述.sql`，编号顺延，不改已发布的迁移文件。
-5. **跨模块调用必须走 `business/api`**：禁止 business 子模块之间直接依赖实现类。
-6. **不引入新依赖前先确认**：优先使用已有依赖；确需新增时在变更说明中列出理由。
-7. **插件无构建工具**：改完不需要编译。调用 `scripts/package-plugin.sh` 验证打包，集成镜像启动时按本站地址生成 ZIP。
-8. **临时文件仅在项目内操作**：禁止在项目外目录创建、读取、修改或删除临时文件。默认使用项目根目录下的 `./.scratch/temp/`，也可使用项目内其他目录。调用可配置临时目录的工具时，必须将临时目录设在项目内。工具自动生成且位置不可配置的临时文件除外。
-9. **开发完成后必须启动项目**：完成代码修改并通过相关验证后，在仓库根目录执行 `bash start-local.sh`，确认前后端均已就绪后再交付。
-
-## 已知现状（历史遗留，除非任务要求否则不要动）
-
-- ES 检索与独立拼音服务已废弃：compose 中已移除 `es.host`、`pinyin.*` 配置；拼音现用本地库 `houbb pinyin`。代码中残留的 `BookmarkEs`、`EsConstant`、`EsException` 等类暂保留。
-- 后端运行时镜像为 `eclipse-temurin:25-jre`（与代码 Java 25 匹配）。
+日常 PR 面向 dev，提交信息使用中文，前缀如 `fix: `、`deploy: `，参考 git log。开发期间沿用上次正式版版本号。仅[正式发布](docs/release-workflow.md)时定版，插件独立定版。合入 master 后创建 vX.Y.Z 标签，由 GitHub Actions 校验双架构并发布双仓镜像和 Release。普通推送不发布，官网只部署已核验正式版。历史 Java 可通过 v1.6.0 追溯，仅供可选对照与迁移演练。

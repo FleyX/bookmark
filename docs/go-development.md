@@ -1,6 +1,6 @@
 # Go 后端本地开发与 1.6.0 对照
 
-可构建自带网页和插件的独立程序，或仅启动 API 做接口对照。普通启动只需要 PostgreSQL，不加载根目录环境文件，不连接 MySQL、Redis 或外部图标服务。只有手动执行[存量站点预检或迁移](#存量站点迁移预检)时才需要连接 MySQL。请使用独立的空数据库和空闲端口。根目录 Compose 用于 Go 集成站点。Java 对照保留[原模板](../deploy/docker-compose.java.yml)、根目录 Dockerfile、正式发布流程和 [start-local.sh](development.md)。开发构建仍沿用上次正式版的网页版和插件版本，不能用于存量站点切换。
+可构建自带网页和插件的独立程序，或仅启动 API 做接口对照。普通启动只需要 PostgreSQL，不加载根目录环境文件，不连接 MySQL、Redis 或外部图标服务。只有手动执行[存量站点预检或迁移](#存量站点迁移预检)时才需要连接 MySQL。请使用独立的空数据库和空闲端口。根目录 Compose 用于 Go 集成站点。本地使用 [start-local.sh](development.md)。需要历史对照的脚本会[按标签构建](development.md#可选的历史对照)。开发构建仍沿用上次正式版的网页版和插件版本，不能用于存量站点切换。
 
 [兼容性与停机迁移演练](compatibility-rehearsal.md)列出了 Java 1.6.0 的逐项接口对照、隔离浏览器与本站下载包验证，以及 PostgreSQL 16、17、18 的迁移和故障恢复记录。
 
@@ -46,11 +46,11 @@ install -m 600 docker-compose.yml "$site/docker-compose.yml"
 echo "$site"
 ```
 
-仅在此独立目录编辑[模板](../docker-compose.yml)副本，分别填写 JWT 密钥、管理员初始密码和 PostgreSQL 密码。配置 `BOOKMARK_HOST` 和空闲端口，本机测试可将端口映射改成 `127.0.0.1:18088:8080`，地址填 `http://127.0.0.1:18088`。需要关闭外部背景请求时在 app 环境中加入 `BOOKMARK_BING_HOST: ""`。在副本目录执行 `docker compose up -d --wait`，再通过上文的全局配置接口确认应用可用。不要在仓库根目录执行 Compose。
+仅在此独立目录编辑[模板](../docker-compose.yml)副本，将 app.image 替换为 `bookmark-go:local` 并在同级添加 `pull_policy: never`，分别填写 JWT 密钥、管理员初始密码和 PostgreSQL 密码。配置 `BOOKMARK_HOST` 和空闲端口，本机测试可将端口映射改成 `127.0.0.1:18088:8080`，地址填 `http://127.0.0.1:18088`。需要关闭外部背景请求时在 app 环境中加入 `BOOKMARK_BING_HOST: ""`。在副本目录执行 `docker compose --env-file /dev/null up -d --wait`，再通过上文的全局配置接口确认应用可用。不要在仓库根目录执行 Compose。
 
-- 默认只启动本地 `bookmark-go:local` 和 PostgreSQL 18。数据库使用 `./storage/postgres` 挂载到 `/var/lib/postgresql`，上传使用 `./storage/uploads`，重建容器保留这两处数据。只用隔离数据或副本。上传目录下的 `files/public` 和内部文件不能使用符号链接。
+- 此副本只启动本地 `bookmark-go:local` 和 PostgreSQL 18。数据库使用 `./storage/postgres` 挂载到 `/var/lib/postgresql`，上传使用 `./storage/uploads`，重建容器保留这两处数据。只用隔离数据或副本。上传目录下的 `files/public` 和内部文件不能使用符号链接。
 - 外置 PostgreSQL 16 或更高版本时，预建专用库，移除 app 的 `depends_on` 和整个 `postgres` 服务。修改 `BOOKMARK_DATABASE_URL` 中的用户、主机、端口、库名及 TLS 选项。密码由 `PGPASSWORD` 引用顶部的 `postgres-password`，无需拼进 URL。跨主机连接请配置可信 CA 和 `sslmode=verify-full`。
-- 先在副本目录执行 `docker compose down` 再结束演练。该命令保留绑定目录。不要将开发镜像作为正式版推送或用于升级旧站。
+- 先在副本目录执行 `docker compose --env-file /dev/null down` 再结束演练。该命令保留绑定目录。不要将开发镜像作为正式版推送或用于升级旧站。
 
 ### 隔离验证
 
@@ -139,7 +139,7 @@ umask 077
 
 ### 隔离迁移演练
 
-完成 Java 1.6.0 的 `mvn clean install` 后，在仓库根目录使用 Docker、Go、Node.js 24 及以上和 curl 执行 `bash scripts/verify-migration-transfer.sh`。脚本只在临时构建副本设置 2.0.0，使用一次性 MySQL、Redis 和 PostgreSQL 容器、随机回环端口和合成上传目录。它通过 `verify-sync-pairing.mjs` 在 Java 端制造响应丢失及后续网页修改，在 PostgreSQL 16、17、18 上迁移、重新登录、重放并重启复查。另测版本与非空库拒绝、账号和关联异常、复制书签时强制中断、并发启动、换库重试、已删高位 ID、恢复目录、源库快照及报告脱敏。脚本退出时清理本次资源。
+准备好[可选的历史对照环境](development.md#可选的历史对照)后，在仓库根目录使用 Docker、Go、Node.js 24 及以上和 curl 执行 `bash scripts/verify-migration-transfer.sh`。脚本只在临时构建副本设置 2.0.0，使用一次性 MySQL、Redis 和 PostgreSQL 容器、随机回环端口和合成上传目录。它通过 `verify-sync-pairing.mjs` 在 Java 端制造响应丢失及后续网页修改，在 PostgreSQL 16、17、18 上迁移、重新登录、重放并重启复查。另测版本与非空库拒绝、账号和关联异常、复制书签时强制中断、并发启动、换库重试、已删高位 ID、恢复目录、源库快照及报告脱敏。脚本退出时清理本次资源。
 
 ## 增量验证
 
@@ -152,7 +152,7 @@ go test -count=1 ./...
 bash scripts/verify-go-postgres.sh
 ```
 
-矩阵脚本使用独立容器、内存数据目录和随机回环端口，退出时清理。分别验证 PostgreSQL 16、17、18 的空库、V1 升级、重启保留配置、权限不足、失败回滚、迁移中断和异常状态，另用 15 验证拒绝启动。高于 18 的版本下限判断由单测覆盖。Java 仍可独立执行 `(cd bookMarkService && mvn clean install)`，临时目录配置见[开发指南](development.md)。
+矩阵脚本使用独立容器、内存数据目录和随机回环端口，退出时清理。分别验证 PostgreSQL 16、17、18 的空库、V1 升级、重启保留配置、权限不足、失败回滚、迁移中断和异常状态，另用 15 验证拒绝启动。高于 18 的版本下限判断由单测覆盖。
 
 ### 复用客户端对照用例
 
@@ -195,10 +195,10 @@ bash scripts/verify-bookmark-extras.sh --java http://127.0.0.1:18088
 
 V8 沿用 V6 的书签归属约束。覆盖时保留匹配节点的 ID、Pin 和其他浏览器的映射，删除节点时级联清理关联记录。V7 触发器为新增的缺图链接及 URL 发生变化的链接安排图标获取。同步树不返回图标，普通书签树和首页 Pin 可读到默认网站图标或已获取的图标。
 
-完成 Java 对照构建后，使用 Docker、Node.js 24 及以上和 Chrome for Testing 执行以下命令。脚本自动查找 Playwright 缓存中的 Chromium，也可用环境变量 `CHROME` 指定可执行文件。每次启动独立的数据库和站点，打包本站插件并使用临时浏览器配置。仅在测试副本中预授予书签权限。
+使用 Docker、Node.js 24 及以上和 Chrome for Testing 执行以下命令。脚本自动查找 Playwright 缓存中的 Chromium，也可用环境变量 `CHROME` 指定可执行文件。每次启动独立的数据库和站点，打包本站插件并使用临时浏览器配置。仅在测试副本中预授予书签权限。
 
 ```bash
-bash scripts/verify-sync-pairing.sh --java
+# 仅历史对照需要 JDK 和 Maven，可单独执行 bash scripts/verify-sync-pairing.sh --java
 for image in 16-alpine 17-alpine 18; do
   bash scripts/verify-sync-pairing.sh "$image" || exit 1
 done

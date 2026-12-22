@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Requires Docker, Node 22+, Chrome for Testing, and (with --java) the
-# unmodified v1.6.0 jar from mvn clean install.
+# unmodified v1.6.0 jar from scripts/java-baseline.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export TMPDIR="$PWD/.scratch/temp" GOTMPDIR="$PWD/.scratch/temp"
@@ -30,7 +30,7 @@ if [[ ${1:-} == --java ]]; then
         if docker exec -e MYSQL_PWD=test-root "$mysql" mysql -h127.0.0.1 -uroot -e 'SELECT 1' >/dev/null 2>&1; then break; fi
         sleep 0.2
     done
-    jar=("$PWD"/bookMarkService/web/target/bookmark-web-*.jar)
+    jar=("$(bash scripts/java-baseline.sh)"/bookMarkService/web/target/bookmark-web-*.jar)
     (cd "$work" && exec java -Djava.io.tmpdir="$work" -jar "${jar[0]}" \
         --server.address=127.0.0.1 --server.port=0 --fileSavePath="$work/uploads/" \
         --spring.datasource.url="jdbc:mysql://$(docker port "$mysql" 3306/tcp)/bookmark?sslMode=DISABLED&allowPublicKeyRetrieval=true&serverTimezone=UTC" \

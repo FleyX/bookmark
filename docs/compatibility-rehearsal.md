@@ -4,9 +4,13 @@
 
 **本轮结论**　两端 59 个有效方法与路径均实际返回过成功，51 个需要登录的接口均拒绝匿名，11 个管理员接口均拒绝普通用户。两端观察到的各路由业务码集合相同。PostgreSQL 16、17、18 均通过独立空库安装和从 V33 停机迁移、重启、原配对重放。下文列出兼容边界。该结论只适用于演练样本和列出的操作。正式切换还需单独核对[性能](backend-performance.md)、部署和发布条件。
 
+## 接管复验
+
+2026-12-22 在 3f4cf3d 工作树切换默认应用后，用 v1.6.0 标签归档重新构建旧版，复跑下方两组命令。59 条接口、权限拒绝、业务码集合、两个插件版本、三版 PostgreSQL 的同步与跨库重放通过。独立程序和双架构 OCI 镜像均通过[集成验证](release-workflow.md#本地验证发布链路)，包括 Compose 重建后的会话与上传。AMD64 原生运行，ARM64 使用静态 QEMU。另在外置 PostgreSQL 16 上启动单应用 Compose，备份并恢复至空库，核对状态 V9、ready 和账号已初始化。两仓失败重试使用本地 OCI 替身，未实际发布或更新官网。
+
 ## 复验方法
 
-本机使用 JDK 25.0.5、Maven 3.9、Go 1.27.5、Node 26.13.1、pnpm 12.21、Firefox 162、Chrome for Testing 156.0.8078.4、Docker 29.10.1 和 Compose 5.8.1。需 Python 3、OpenSSL、keytool、jq、curl、zip/unzip、tar、Git 标签及 Docker 镜像 `mysql:8.0`、`redis:7-alpine`、`postgres:15-alpine`、`16-alpine`、`17-alpine`、`18`。Chrome 默认从 Playwright 缓存查找，也可设置 `CHROME`。使用包含 Java 对照的工作树，从根目录执行以下 Bash 命令。
+本机使用 JDK 25.0.5、Maven 3.9、Go 1.27.5、Node 26.13.1、pnpm 12.21、Firefox 162、Chrome for Testing 156.0.8078.4、Docker 29.10.1 和 Compose 5.8.1。需 Python 3、OpenSSL、keytool、jq、curl、zip/unzip、tar、Git 标签及 Docker 镜像 `mysql:8.0`、`redis:7-alpine`、`postgres:15-alpine`、`16-alpine`、`17-alpine`、`18`。Chrome 默认从 Playwright 缓存查找，也可设置 `CHROME`。按[历史对照说明](development.md#可选的历史对照)准备标签，从根目录执行以下 Bash 命令。
 
 ```bash
 set -euo pipefail
@@ -14,7 +18,7 @@ mkdir -p .scratch/temp
 export TMPDIR="$PWD/.scratch/temp" GOTMPDIR="$PWD/.scratch/temp"
 export TMP="$TMPDIR" TEMP="$TMPDIR" JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=$TMPDIR -XX:ActiveProcessorCount=2"
 export MAVEN_OPTS="-Djava.io.tmpdir=$TMPDIR" GOMAXPROCS=2
-(cd bookMarkService && mvn clean install)
+bash scripts/java-baseline.sh  # 只在临时目录构建 v1.6.0
 (cd bookmark_front && pnpm install --frozen-lockfile && pnpm lint)
 go test -count=1 ./...
 python3 -u scripts/verify-compatibility.py

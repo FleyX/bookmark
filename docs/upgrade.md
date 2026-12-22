@@ -1,78 +1,71 @@
-# 迁移、备份和回滚
+# 迁移、备份和回退
 
-[首次安装](../DEPLOY.md) · [更新日志](../CHANGELOG.md) · [正式版本与升级注意事项](https://github.com/FleyX/bookmark/releases)
+[首次安装](../DEPLOY.md) · [迁移规则和演练](go-development.md#从-160-手动迁移到-200) · [正式版本](https://github.com/FleyX/bookmark/releases)
 
-**启动新应用就可能执行 Flyway 迁移。** 先在隔离环境用备份演练，确认能恢复、能登录、数据完整，再安排正式切换。演练时使用独立网络、项目名、端口和数据目录，关闭外发邮件，不连接真实站点或浏览器同步配置。
+**MySQL 只能先升级到 Flyway V33，再用网页版恰为 2.0.0 的正式程序迁入独立空的 PostgreSQL 16+。** 即使已有更高版本，也要先完成这个步骤。开发构建不能替代正式版。普通启动只初始化或升级 PostgreSQL，绝不读取 MySQL。迁移命令退出后不会启动服务。
 
-## 升级前备份
+## 停写与备份
 
-1. 记录当前镜像版本和摘要、端口、公开地址、外层代理、数据库、Redis 和实际挂载路径。安全保存原配置、密钥及旧应用产物。不要在公开工单粘贴配置。查看目标标签的[迁移目录](../bookMarkService/web/src/main/resources/db/migration)，对照库中 `flyway_schema_history` 的版本和执行结果。
-2. 暂停客户端同步，关闭入口、停止写入，等待队列处理完。集成版执行 `docker compose stop app`，旧版执行 `docker compose stop front backend`。保持数据库可用。下列命令在**原部署目录**按默认服务名运行，外置服务请用相应备份工具。
-3. 按实际路径修改变量，在有读权限的 Bash 会话执行。示例备份整个上传目录及 Redis 数据。若数据库管理账号已轮换，先确认容器内的凭据仍有效。
+1. 先记录原版本、镜像摘要、数据库版本、挂载、域名、代理、密钥、邮件和 OAuth 配置。备份数据库、完整上传根目录、配置和旧版 Redis，在独立环境验证可恢复、能登录、目录完整。演练用独立项目名、网络、测试凭据和端口，关闭邮件外发和真实同步。
+2. 查看旧库 `SELECT installed_rank,version,success FROM flyway_schema_history ORDER BY installed_rank`。未到 V33 时按原版指南逐步升级到 [v1.6.0](https://github.com/FleyX/bookmark/tree/v1.6.0)，再次备份。跨 V29 要核实可信管理员身份和启用状态。高于 V33、失败或历史不明时停止，不手改历史。迁移会检查脚本和校验值。
+3. 通知用户暂停所有浏览器同步，关闭外部入口，禁止其他写入。保留旧应用运行直至处理中任务完成。旧版 Redis 使用实际库号检查 `LLEN bookmark_visit_num_plus`、`LLEN bookmark_update_version`、`LLEN bookmark_DELETE_es` 和 `ZCARD user:use_time_set`，确认持续为零、消费日志无错误、最近访问和变更已落库。未排空先排障，勿清队列。
+4. 停止旧应用并防止自动重启，在原部署目录执行 `docker compose stop app`，分体部署改用 `docker compose stop front backend`。保留 MySQL 在线只读供转换。做停写后的最终备份，保留源库、旧上传和原站点文件不动。以下 Bash 示例针对旧集成版默认布局，先按现场修正路径、账号与实际服务名。外置服务用对应备份工具。
 
 ```bash
 set -e
 umask 077
 backup="$PWD/backup-$(date +%Y%m%d-%H%M%S)"
 mkdir "$backup"
-uploads="$PWD/storage/uploads"  # 旧版改为原 BOOKMARK_FILE_SAVE_PATH
-redis_dir="$PWD/storage/redis"  # 旧版通常为 $PWD/data/redis
-
 docker compose exec -T mysql sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --set-gtid-purged=OFF --no-tablespaces bookmark' > "$backup/bookmark.sql"
 test -s "$backup/bookmark.sql"
-test -d "$uploads" && test -d "$redis_dir" || exit 1
-docker run --rm --network none --entrypoint sh -v "$uploads:/source:ro" redis:7-alpine -ec 'tar -C /source -czf - .' > "$backup/uploads.tar.gz"
-docker compose exec -T redis redis-cli SAVE
+tar -C storage/uploads -czf "$backup/uploads.tar.gz" .
+docker compose exec -T redis redis-cli SAVE | grep -qx OK
 docker compose stop redis
-docker run --rm --network none --entrypoint sh -v "$redis_dir:/source:ro" redis:7-alpine -ec 'tar -C /source -czf - .' > "$backup/redis.tar.gz"
-tar -tzf "$backup/uploads.tar.gz" >/dev/null
-tar -tzf "$backup/redis.tar.gz" >/dev/null
+tar -C storage/redis -czf "$backup/redis.tar.gz" .
 ```
 
-确认 Redis 保存返回 `OK`。将备份和配置加密另存到独立位置。**任一步失败就停止升级**，确认原库未发生迁移后用原配置恢复原服务。文件非空不足以证明可用，以下恢复步骤也可用于定期验证备份。
+加密异机保存。验证时在独立空 MySQL 导入 SQL，使用相同版本与大小写配置。在空目录解开上传和 Redis 备份，用匹配的旧应用核对数据。任何一步失败先停止升级。不要覆盖唯一副本或将两套应用接到同一个可写目录。
 
-## 从旧版分体部署迁移
+## 手动转换
 
-旧版由 `front` 和 `backend` 分别挂载静态文件和 JAR，新版改为一个 `app`。保留旧项目以便核对，不要覆盖原目录或让两套应用同时写同一个库。
+按[部署指南](../DEPLOY.md)另建独立目录与项目名，固定核验过的 2.0.0 应用镜像，保持原公开地址，留空初始化管理员密码，设置新 JWT 密钥并恢复必要业务配置。上传备份完整解至新 `storage/uploads`，保留 `files/public` 层级与文件权限。迁移只保留引用，不复制文件。**不要先启动 app。**
 
-1. 在名称不同的新目录按[首次安装](../DEPLOY.md#首次安装)下载目标标签的 `docker-compose.yml`、配置新环境，**先不要启动 app**。沿用公开地址、文件结构和必要的邮件、代理、OAuth 配置。内置 MySQL 的 root 和应用账号共用顶部的 `mysql-password`。已有用户时留空 `admin-password`。如选择轮换 `jwt-secret`，通知用户重新登录。
-2. 恢复到空的 MySQL 数据目录。旧版常用 MySQL 8.0.16，使用逻辑导出导入，避免直接让新数据库打开原始数据文件。以下示例在新目录执行，`backup` 指向上一步的绝对路径。导入前确认目标库为空，此操作会替换同名表。
-3. 上传目录必须保留 `files/public` 这一层。Redis 的示例适用于已验证兼容的独立快照；旧版 Redis 3.x、AOF、自定义持久化或共享实例需先确认格式、权限和恢复方案。不能确认时保留原实例与备份，暂停切换。
+只启动目标 PostgreSQL。外置库跳过第一条命令。为源 MySQL 准备仅有源库 SELECT 权限的账号，用受控的本地网络或安全隧道连接。下例的 mysql-source 必须能从迁移容器访问，不能填容器自身的 localhost。旧库只在 Docker 网络可见时，可将旧库所在网络作为 external 网络附加给临时 app 服务，保留目标库的默认网络，迁移后移除附加网络。不要将 MySQL 暴露到公网。
 
 ```bash
-set -e
-test -s "$backup/bookmark.sql"
-mkdir -p storage/uploads
-chmod 755 storage/uploads
-docker compose up -d --wait mysql redis iconserver
-docker compose exec -T mysql sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot bookmark' < "$backup/bookmark.sql"
-tar -C storage/uploads -xzpf "$backup/uploads.tar.gz"
-docker compose stop redis
-docker run --rm --network none --entrypoint sh -v "$PWD/storage/redis:/target" -v "$backup:/source:ro" redis:7-alpine -ec 'tar -C /target -xzf /source/redis.tar.gz'
-docker compose up -d --wait --wait-timeout 240
-```
-
-确认容器内 Nginx 能遍历上传目录并读取公开文件，非公开文件仍须限制访问。对照迁移前后账号、书签数量和公开文件，使用**原账号**登录并确认书签目录、检索、管理员入口。再做[上线检查](../DEPLOY.md#上线检查与常见问题)，通过后切换代理入口并恢复写入。
-
-**跨越 V29 的旧库**需提前记录可信管理员账号及其 ID。V29 删除旧角色表并将新增的 `isAdmin` 默认为 0，非空用户表不会再次初始化管理员。迁移后先由数据库管理员核对启用状态及身份，必要时为已确认的账号恢复管理员标记，验证至少一名管理员能登录后再开放入口。
-
-## 已用集成镜像的常规更新
-
-先保存当前配置和可回退的镜像摘要，阅读目标 Release，核对新版 Compose 与现有配置的差异。完成上面的备份后，在部署目录更新 `docker-compose.yml` 中的 `app.image` 标签（去掉 `v`），保留原有凭据和挂载。只拉取应用，避免顺带升级数据库。
-
-```bash
-docker compose config --quiet
-docker compose config --images
+docker compose up -d --wait postgres
 docker compose pull app
-docker compose up -d --wait --wait-timeout 240 app
-docker compose ps
+source_args=(--mysql-host mysql-source --mysql-port 3306 --mysql-database bookmark --mysql-user bookmark_reader)
+docker compose run --rm --no-deps app migrate preflight "${source_args[@]}"
+docker compose run --rm --no-deps app migrate transfer "${source_args[@]}"
 ```
 
-完成与首次安装相同的上线检查。若使用 `latest`，也需主动拉取和重建。不要用容器重启代替更新。
+交互时在终端隐藏输入密码，预检和转换分别输入。非交互时由密钥管理器临时注入 `BOOKMARK_MYSQL_PASSWORD`，在 `run` 后附加 `-T -e BOOKMARK_MYSQL_PASSWORD`，用 `umask 077` 和重定向另存每次报告，随后执行 `unset BOOKMARK_MYSQL_PASSWORD`。勿把密码写入参数、日志或常驻配置。独立程序沿用目标应用的 BOOKMARK_DATABASE_URL 和 PGPASSWORD，以上两条 run 命令的 `docker compose run --rm --no-deps app` 换成 `./bookmark`。
 
-## 失败与回滚
+## 核验与启动
 
-- **拉取失败、尚未启动新应用**：恢复原配置和镜像，启动之前停下的服务，检查原版本。
-- **迁移失败、历史异常或兼容性未知**：保持入口关闭，立即停止 `app`，保存脱敏日志和当前数据库状态。MySQL 可能已执行部分 DDL。不要反复启动、手改迁移历史、自动倒库或直接换回旧应用。先在副本核查已执行步骤，再人工决定修复或成套恢复。
-- **仅应用异常**：只有确认没有待执行迁移、迁移历史未变且旧应用能读写当前数据时，才换回已记录的旧镜像和配置。重新核对容器实际版本及对外版本。
-- **必须恢复备份时**：人工确认丢失备份后写入的影响，在隔离的空库和目录恢复同一时间点的数据库、上传文件、Redis 与配置，使用匹配的旧应用验证后再切换。保留故障现场，不覆盖唯一副本。
+- 两次退出码均须为零。预检只检查准入。转换报告末行须包含「迁移完成」，逐类核对源数、导入数、跳过数、引用、归属、后续编号和差异。确认孤立子树按用户进入根下的「迁移恢复」目录，新增目录单列；核实失效 Pin、配对和映射的跳过原因。报告含内部编号，仅管理员保存。
+- 在目标库查询 `SELECT schema_version,status,accounts_initialized FROM public.site_state`，核对版本、ready 和初始化状态。核对账号 ID、权限、禁用状态、目录和顺序、个人设置、统计、反馈公告、同步目录对及最近操作回执。发现差异先停止。
+- 保持入口关闭，单独执行 `docker compose up -d --wait app` 或 `./bookmark`。旧会话、验证码和验证链接失效。用原账号重新登录，完成[上线检查](../DEPLOY.md#上线检查与常见问题)，抽查搜索、头像、图标、Pin、私有文件拒绝访问和原配对状态。先在演练副本验证新增、重启和响应丢失后的重放。确认后再开放入口，逐台重新登录插件、恢复原配对同步，无需重新配对或首次覆盖。
+
+## 失败与回退
+
+- 保持停写，停用新应用，保留脱敏报告、失败库和上传副本。确认迁移进程和事务已结束。源历史、凭据、归属或身份异常应在受控副本中核实，不能猜测归属或自动授予管理员。
+- 提交结果不明时先查 `SELECT to_regclass('public.site_state')`，表存在再查状态。importing 拒绝启动与重复导入。ready 可能已提交但报告丢失，必须完整核验，成功库不能再次导入。状态缺失不证明为空。不能确认时保留现场，换另一个独立空库和新报告文件，从同一份停写源重试。禁止改状态、清表或开放半成品。
+- 新站未接收写入时，可停用新应用，按原配置恢复旧库、Redis、原上传和旧应用，核对后再切入口。**开放新写入后直接切回旧库会遗漏新增、修改和删除，也会丢失后续同步结果。** 先暂停同步与写入，备份两边，核对差异并人工制定恢复方案。没有自动反向同步。
+
+## Go 站点常规升级与恢复
+
+阅读目标 Release 和[增量 SQL](../internal/postgres/migrations/)，固定目标镜像，暂停同步和写入，执行 `docker compose stop app` 并等待正常退出。备份配置、密钥、上传和 PostgreSQL。内置库在部署目录使用新建的私有备份目录执行
+
+```bash
+umask 077
+backup="$PWD/backup-$(date +%Y%m%d-%H%M%S)"
+mkdir "$backup"
+docker compose exec -T postgres pg_dump -U bookmark -Fc bookmark > "$backup/bookmark.dump"
+tar -C storage/uploads -czf "$backup/uploads.tar.gz" .
+```
+
+恢复演练时在独立项目中只启动空白 postgres，执行 `docker compose exec -T postgres pg_restore -U bookmark -d bookmark --exit-on-error < "$backup/bookmark.dump"`，恢复同一时间点的上传目录和配置。先用匹配版本验证，再演练升级。外置库使用对应客户端与账号。
+
+正式升级只执行 `docker compose pull app` 和 `docker compose up -d --no-deps --wait app`，不同时升级数据库主版本。核对健康、镜像摘要、业务和两个版本入口后再开放。失败先停 app，确认旧程序兼容当前结构才可回退镜像，否则在独立空库恢复整套备份并评估备份后写入损失。

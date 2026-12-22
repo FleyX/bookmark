@@ -58,15 +58,15 @@ sed -E \
     docker-compose.yml > "$work/docker-compose.yml"
 echo 'volumes: {pgdata: {}}' >> "$work/docker-compose.yml"
 if [[ $target != binary ]]; then
-    sed -i -e "s|image: bookmark-go:local|image: $image\n    platform: linux/$target\n    user: \"$(id -u):$(id -g)\"|" "$work/docker-compose.yml"
+    sed -i -e "s|image: ghcr.io/fleyx/bookmark:latest|image: $image\n    pull_policy: never\n    platform: linux/$target\n    user: \"$(id -u):$(id -g)\"|" "$work/docker-compose.yml"
     # Optional static user-mode emulator, without global binfmt changes.
     if [[ -n ${BOOKMARK_TEST_QEMU:-} ]]; then
         cp "$BOOKMARK_TEST_QEMU" "$work/qemu"
-        sed -i -e '/^  app:$/a\    entrypoint: ["/qemu", "/bookmark"]' \
+        sed -i -e '/^  app:$/a\    entrypoint: ["/qemu", "/bookmark"]\n    healthcheck: {test: ["CMD", "/qemu", "/bookmark", "healthcheck"]}' \
             -e '/storage\/uploads/a\      - ./qemu:/qemu:ro' "$work/docker-compose.yml"
     fi
 fi
-compose config --format json | jq -e --arg image "${image:-bookmark-go:local}" '
+compose config --format json | jq -e --arg image "${image:-ghcr.io/fleyx/bookmark:latest}" '
     (.services | keys) == ["app","postgres"] and .services.app.image == $image and
     .services.postgres.image == "postgres:18" and
     all(.services[].ports[]; .host_ip == "127.0.0.1" and .published == null)
@@ -82,7 +82,7 @@ start() {
         pid=$!
         base=
     else
-        compose up -d --wait
+        compose up -d --wait --wait-timeout 120
         base="http://$(compose port app 8080)"
     fi
     for ((attempt=0; attempt<300; attempt++)); do
