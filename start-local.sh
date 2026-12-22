@@ -53,16 +53,30 @@ export BACKEND_PORT=${BACKEND_PORT:-8088} FRONTEND_PORT=${FRONTEND_PORT:-4531}
 stop_apps
 node <<'NODE'
 const net = require("node:net");
-for (const port of [process.env.BACKEND_PORT, process.env.FRONTEND_PORT]) {
+for (const [port, host] of [[process.env.BACKEND_PORT, "127.0.0.1"], [process.env.FRONTEND_PORT, "0.0.0.0"]]) {
     if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) throw Error("端口无效");
     net.createServer().on("error", () => {
         console.error("端口不可用", port, "请设置 BACKEND_PORT 和 FRONTEND_PORT");
         process.exit(1);
-    }).listen(Number(port), "127.0.0.1").unref();
+    }).listen(Number(port), host).unref();
 }
 NODE
 front="http://127.0.0.1:$FRONTEND_PORT"
-origin=${BOOKMARK_PLUGIN_ORIGIN:-$front}
+lan_ip=$(node <<'NODE'
+const interfaces = require("node:os").networkInterfaces();
+for (const [name, addresses] of Object.entries(interfaces)) {
+    if (/^(docker|br-[0-9a-f]{12}$|veth|virbr)/.test(name)) continue;
+    const lan = addresses.find(({ family, internal, address }) =>
+        family === "IPv4" && !internal && /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/.test(address)
+    );
+    if (lan) {
+        console.log(lan.address);
+        break;
+    }
+}
+NODE
+)
+origin=${BOOKMARK_PLUGIN_ORIGIN:-http://${lan_ip:-127.0.0.1}:$FRONTEND_PORT}
 (cd bookmark_front && pnpm install --frozen-lockfile)
 bash scripts/package-plugin.sh bookmark_front/public/static/bookmarkBrowserPlugin.zip "$origin"
 go build -o "$state/bookmark" ./cmd/bookmark
@@ -109,6 +123,7 @@ for ((i=0; i<60; i++)); do
     if curl -fs --max-time 2 "$front/" | grep -q 'id="app"' &&
        curl -fs --max-time 2 "$front/bookmark/api/common/config/global" | jq -e '.code == 1' >/dev/null; then
         trap - EXIT
+        [[ -z $lan_ip ]] || echo "局域网 http://$lan_ip:$FRONTEND_PORT"
         echo "前端 $front，Go API http://127.0.0.1:$BACKEND_PORT，代理已就绪"
         echo "admin 初始密码文件 $state/admin-password"
         exit

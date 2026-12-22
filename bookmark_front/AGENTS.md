@@ -8,7 +8,7 @@ Vue 3.5（**Options API，不要写 Composition API / `<script setup>`**）+ ant
 
 ```bash
 pnpm install   # 装依赖；若因 pnpm 新版本拦截依赖 postinstall 脚本而失败，用 pnpm install --ignore-scripts（pnpm-workspace.yaml 的 allowBuilds 已放行 esbuild、禁用 core-js）
-pnpm dev       # 本地开发（Vite dev server 回环端口 FRONTEND_PORT 默认 4531，API、公开文件和默认图标代理到 BACKEND_PORT 默认 8088）
+pnpm dev       # 本地开发（Vite dev server 监听 0.0.0.0，端口 FRONTEND_PORT 默认 4531，API、公开文件和默认图标代理到 BACKEND_PORT 默认 8088）
 pnpm build     # 改完必跑，必须全绿，产物在 dist/
 pnpm lint      # eslint 9（flat config）+ prettier --check，改完必跑，必须全绿
 ```
