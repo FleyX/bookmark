@@ -34,6 +34,38 @@ func checkVersion(number int) error {
 	return nil
 }
 
+func checkServer(ctx context.Context, tx pgx.Tx) error {
+	var number int
+	if err := tx.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&number); err != nil {
+		return errors.New("无法读取 PostgreSQL 版本")
+	}
+	return checkVersion(number)
+}
+
+func hasRelations(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var occupied bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (
+            SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+        )`).Scan(&occupied)
+	return occupied, err
+}
+
+// CheckTarget also accepts a future import transaction holding the bootstrap lock.
+func CheckTarget(ctx context.Context, tx pgx.Tx) error {
+	if err := checkServer(ctx, tx); err != nil {
+		return err
+	}
+	occupied, err := hasRelations(ctx, tx)
+	if err != nil {
+		return errors.New("无法判断 PostgreSQL 目标库是否为空")
+	}
+	if occupied {
+		return errors.New("PostgreSQL 目标库非空，请使用独立空库")
+	}
+	return nil
+}
+
 //go:embed migrations/*.sql
 var migrations embed.FS
 
@@ -45,11 +77,7 @@ func Initialize(ctx context.Context, db *pgxpool.Pool) error {
 	}
 	defer tx.Rollback(ctx)
 
-	var number int
-	if err := tx.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&number); err != nil {
-		return err
-	}
-	if err := checkVersion(number); err != nil {
+	if err := checkServer(ctx, tx); err != nil {
 		return err
 	}
 
@@ -99,11 +127,7 @@ func currentVersion(ctx context.Context, tx pgx.Tx) (int, error) {
 		return 0, err
 	}
 	if !initialized {
-		var occupied bool
-		err := tx.QueryRow(ctx, `SELECT EXISTS (
-            SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
-        )`).Scan(&occupied)
+		occupied, err := hasRelations(ctx, tx)
 		if err != nil {
 			return 0, err
 		}

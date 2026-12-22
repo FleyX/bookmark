@@ -1,6 +1,6 @@
 # Go 后端本地开发与 1.6.0 对照
 
-当前阶段可独立启动 API，验证 PostgreSQL 生命周期、全局配置和 HTTP 契约。Java 站点、Compose、发布镜像和 `start-local.sh` 仍沿用[现有开发流程](development.md)。Go 进程只需要 PostgreSQL，不加载根目录环境文件，不连接 MySQL、Redis 或外部图标服务。请使用独立的空数据库和空闲端口。
+当前阶段可独立启动 API，验证 PostgreSQL 生命周期、全局配置和 HTTP 契约。Java 站点、Compose、发布镜像和 `start-local.sh` 仍沿用[现有开发流程](development.md)。普通启动只需要 PostgreSQL，不加载根目录环境文件，不连接 MySQL、Redis 或外部图标服务。请使用独立的空数据库和空闲端口。
 
 ## 构建和启动
 
@@ -30,6 +30,21 @@ export BOOKMARK_LISTEN=127.0.0.1:18088
 - [PostgreSQL 迁移](../internal/postgres/migrations/)独立编号，与 Java MySQL Flyway V33 分开维护。只追加连续的 `V数字__中文描述.sql`，每个版本一个文件，使用可在事务内执行的 PostgreSQL 16 语法。启动先核对主版本下限，再用事务级咨询锁串行化初始化。未提交前不监听 HTTP。
 - 仅空库可创建新站。已有站点读取 `public.site_state` 的唯一记录，按 `schema_version` 补齐迁移。DDL、版本推进与结构校验在同一事务中完成。失败时检查日志、连接权限和备份，修复原因后重启。不要删除版本记录或手工跳过迁移。
 - 独立迁移命令后续应在首次建表的同一事务中设置 `status='importing'`，与首批数据一起或更早提交，最终校验成功后才改为 `ready`。普通启动对未完成迁移、状态缺失的非空库和高于当前程序的结构版本一律拒绝。不要先用普通服务启动待导入的空库。
+
+## 存量站点迁移预检
+
+仅网页版版本号恰为 `2.0.0` 的程序允许预检。当前开发版本会拒绝，勿修改仓库的发布版本。先备份并暂停同步与写入，等待旧队列清空后停用旧应用，保留源库和上传目录。使用可读取源库的只读账号，按上文设置目标 `BOOKMARK_DATABASE_URL`，不要先启动 Go 服务。
+
+```bash
+"$TMPDIR/bookmark" migrate preflight --mysql-host 127.0.0.1 --mysql-port 3306 \
+  --mysql-database bookmark --mysql-user bookmark_reader
+```
+
+默认在终端隐藏输入 MySQL 密码。非交互调用由调用方安全注入 `BOOKMARK_MYSQL_PASSWORD`，不接受密码参数。命令使用 go-sql-driver/mysql 连接源库，使用 x/term 控制终端回显。这两个新增依赖仅用于手动命令，无需安装 MySQL 客户端。
+
+预检核对 Flyway V1 至 V33 连续成功的历史、脚本名、描述及校验值，允许旧应用默认的 V1 基线。PostgreSQL 至少为 16，所有非系统模式中均不能有表、视图、序列等关系。两端事务均只读。通过时退出码为 0，拒绝时输出原因并返回非零。通过只代表检查时满足准入条件，未导入或验证业务数据，也不会启动服务。后续写入命令仍须在导入事务内重新核对目标。
+
+在完成 Java 对照构建后，运行 `bash scripts/verify-migration-preflight.sh`。脚本使用 Java 包内的 Flyway 创建两种 MySQL 8.0 历史，在临时副本中构建网页版 2.0.0 和 2.0.1，使用随机回环端口和一次性 PostgreSQL 15 至 18 容器验证准入、拒绝和只读行为。
 
 ## 增量验证
 

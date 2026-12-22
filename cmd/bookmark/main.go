@@ -19,16 +19,23 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx); err != nil {
+	if err := run(ctx, os.Args[1:]); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context) error {
+func run(ctx context.Context, args []string) error {
 	release, err := bookmark.ReleaseVersion()
 	if err != nil {
 		return err
 	}
+	if len(args) != 0 {
+		return runCommand(ctx, args, release)
+	}
+	return serve(ctx, release)
+}
+
+func serve(ctx context.Context, release bookmark.Release) error {
 	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	db, err := postgres.Open(startup, os.Getenv("BOOKMARK_DATABASE_URL"))
