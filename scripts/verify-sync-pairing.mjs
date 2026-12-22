@@ -1,4 +1,6 @@
 // Run against disposable 1.6.0 and Go sites with the same HTTP assertions.
+import { readFile, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
@@ -17,6 +19,26 @@ async function request(method, path, body, token = "", message = null, code = 0)
   const result = await response.json();
   assert.deepEqual(result, { code: message ? (token ? code : -1) : 1, data: message ? null : result.data, message }, path);
   return result.data;
+}
+async function verifyReplay({ username, body, replay, version, state }) {
+  const token = await request("POST", "/user/login", { str: username, password: "Sample_123" });
+  const { operationId, pairId, profileUuid } = body;
+  const current = () => request("GET", "/bookmark/sync/state?" + new URLSearchParams({ operationId, pairId, profileUuid }), undefined, token);
+  const snapshot = () => request("GET", "/bookmark/currentUser/snapshot", undefined, token);
+  // Compare full web snapshots on the same site only. Icons and pinyin
+  // can differ across migration, while revisions and receipts must match.
+  const before = await snapshot();
+  assert.equal(before.version, version);
+  assert.deepEqual(await current(), state);
+  assert.deepEqual(await request("POST", "/bookmark/sync/apply", body, token), replay);
+  assert.deepEqual(await current(), state);
+  assert.deepEqual(await snapshot(), before);
+}
+
+if (process.argv[3] === "--restart") {
+  await verifyReplay(JSON.parse(await readFile(process.argv[4], "utf8")));
+  console.log("Restart, relogin and durable replay passed");
+  process.exit(0);
 }
 const username = "T" + randomUUID().slice(0, 8);
 const register = (username) => request("PUT", "/user", { username, email: username + "@test.invalid", password: "Sample_123" });
@@ -215,3 +237,106 @@ if (process.argv[3] !== "--java") {
   }, "同步目录范围重叠，请先移开重叠目录");
   assert.deepEqual((await state(guarded)).tree, accepted.tree);
 }
+
+const incremental = pair(await add("", "增量"));
+const basePath = "." + incremental.appRootBookmarkId;
+const original = await add(basePath, "云端副本", link().url);
+incremental.chromeTree = [{ id: "A", title: "父目录", children: [link("B"), link("C")] }];
+await merge(incremental);
+const { profileUuid, pairId } = incremental;
+const apply = (body, message, key, code) => post("apply", body, message, key, code);
+const read = (operationId) => request("GET", "/bookmark/sync/state?" +
+  new URLSearchParams({ pairId, profileUuid, operationId }), undefined, token);
+const plan = ({ revision, tree }) => ({ pairId, profileUuid, operationId: randomUUID(), revision, tree });
+const start = await state(incremental);
+const bind = { ...plan(start), copyAssociations: [{ appBookmarkId: original.bookmarkId, chromeId: "D", chromeParentId: "1" }] };
+const version = (await snapshot()).version;
+await apply(bind, "您尚未登录", "");
+await apply(bind, "同步目录对与当前账号或 Chrome 配置文件不匹配", other);
+await apply({ ...bind, profileUuid: randomUUID() }, "同步目录对与当前账号或 Chrome 配置文件不匹配");
+await apply({ ...bind, revision: "" }, "应用侧修订号不能为空", token, -2);
+await apply({ ...bind, tree: null }, "同步子树不能为空", token, -2);
+await apply({ ...bind, tree: [null] }, "同步书签节点不能为空");
+await apply({ ...bind, tree: [{ title: "越界", appId: root.bookmarkId }] }, "应用书签不在当前同步目录内：" + root.bookmarkId);
+await apply({ ...bind, copyAssociations: [{ ...bind.copyAssociations[0], chromeParentId: "A" }] }, "复制条目不在当前 Chrome 同步目录位置");
+assert.deepEqual(await read(bind.operationId), start);
+const bound = await apply(bind);
+assert.equal(bound.tree[0].chromeId, "D");
+assert.notEqual(bound.revision, start.revision);
+assert.equal((await state(incremental)).appRevision, start.appRevision);
+const rediscover = plan(bound);
+rediscover.tree = bound.tree.map(n => ({ ...n, appId: null }));
+const same = await apply(rediscover);
+assert.deepEqual(same, { ...bound, operationId: rediscover.operationId });
+assert.equal((await read(bind.operationId)).acceptedOperation, null);
+assert.equal((await snapshot()).version, version);
+const staleMessage = "应用书签已在其他位置更新，请重新同步";
+await apply({ ...bind, operationId: randomUUID() }, staleMessage);
+const nestedPair = { ...pair({ bookmarkId: bound.tree[1].appId }), chromeTree: [link("x"), link("y")] };
+await merge(nestedPair);
+const inner = (await state(nestedPair)).tree;
+const moveOut = plan(same);
+moveOut.tree = [same.tree[0], { ...same.tree[1], children: [same.tree[1].children[1]] }, same.tree[1].children[0]];
+const moved = await apply(moveOut);
+assert.deepEqual((await state(nestedPair)).tree, [inner[1]]);
+assert.equal((await snapshot()).version, version + 1);
+if (process.argv[3] !== "--java") {
+  const back = await apply({ ...plan(moved), tree: same.tree });
+  assert.deepEqual((await state(nestedPair)).tree, [{ ...inner[0], chromeId: null }, inner[1]]);
+  assert.deepEqual(back.tree, same.tree);
+  const peer = { ...pair(await add("", "同一配置文件")), profileUuid, chromeRootId: "peer", chromeTree: [link("peer-link")] };
+  await merge(peer);
+  const unchanged = await snapshot();
+  for (const chromeId of ["peer", "peer-link"]) {
+    const foreign = { ...plan(back), replacementPairId: peer.pairId, tree: [{ title: "跨配对", chromeId }] };
+    await apply(foreign, "同步目录范围重叠，请先移开重叠目录");
+    assert.equal((await read(foreign.operationId)).acceptedOperation, null);
+  }
+  assert.deepEqual(await snapshot(), unchanged);
+  await move(peer.appRootBookmarkId, "", basePath);
+  const overlap = plan(await state(incremental));
+  await apply({ ...overlap, tree: [] }, "同步目录范围重叠，请先移开重叠目录");
+  assert.deepEqual((await state(incremental)).tree, overlap.tree);
+  await move(peer.appRootBookmarkId, basePath, "");
+  const beforeRace = (await snapshot()).version;
+  const requests = ["one", "two"].map(title => ({ ...plan(back), tree: [...back.tree, { title }] }));
+  const codes = await Promise.all(requests.map(async body => (await (await fetch(origin + "/bookmark/api/bookmark/sync/apply", {
+    method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json", "jwt-token": token },
+  })).json()).code));
+  assert.deepEqual(codes.slice().sort(), [0, 1]);
+  assert.equal((await snapshot()).version, beforeRace + 1);
+  assert.equal((await read(requests[codes.indexOf(0)].operationId)).acceptedOperation, null);
+}
+const beforeLoss = (await snapshot()).version;
+const lost = plan(await state(incremental));
+lost.tree = [{ title: "新目录", chromeId: "E", children: [{ ...same.tree[1].children[0], title: "移动后保留" },
+  { title: "新增链接", chromeId: "F", url: "https://new.invalid/" }] }];
+// Discard the response at the HTTP header boundary, before decoding any body.
+await new Promise((resolve, reject) => {
+  const req = httpRequest(origin + "/bookmark/api/bookmark/sync/apply", {
+    method: "POST", headers: { "Content-Type": "application/json", "jwt-token": token },
+  }, response => {
+    response.destroy();
+    resolve();
+  });
+  req.on("error", reject);
+  req.end(JSON.stringify(lost));
+});
+const committed = await read(lost.operationId);
+const { acceptedAt, ...accepted } = committed.acceptedOperation;
+assert.match(acceptedAt, /^\d{13}$/);
+assert.deepEqual(accepted, { operationId: lost.operationId, tree: committed.tree, revision: committed.revision });
+assert.deepEqual(committed.tree, [{ ...lost.tree[0], url: null, appId: committed.tree[0].appId,
+  children: [lost.tree[0].children[0], { ...lost.tree[0].children[1], children: null, appId: committed.tree[0].children[1].appId }] }]);
+assert.equal((await snapshot()).version, beforeLoss + 1);
+const replay = { ...accepted, replayed: true };
+assert.deepEqual(await apply(lost), replay);
+await add(basePath, "后续网页更改");
+const later = await read(lost.operationId);
+assert.notEqual(later.revision, accepted.revision);
+assert.deepEqual(later.acceptedOperation, committed.acceptedOperation);
+const fixture = { username, body: lost, replay, state: later, version: (await snapshot()).version };
+assert.equal(fixture.version, beforeLoss + 2);
+await verifyReplay(fixture);
+if (process.argv[4]) await writeFile(process.argv[4], JSON.stringify(fixture));
+console.log("Incremental apply, mapping recovery, moves, versions, response loss and replay passed", process.argv[3]);

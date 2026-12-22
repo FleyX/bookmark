@@ -43,9 +43,10 @@ type syncSession struct {
 	tree                []*SyncNode
 	current             map[int64]*SyncNode
 	sorts               map[int64]int64
+	paths               map[int64]string
 	parents             map[string]string
 	affected            []affectedProfile
-	changed             bool
+	changed, moved      bool
 }
 
 func (s Service) Sync(ctx context.Context, owner int64, action string, in *SyncInput) (any, error) {
@@ -89,10 +90,10 @@ func (s *syncSession) run(action string) (any, error) {
 	var user int64
 	// State polling normally needs no receipt. Do not fetch a large tree
 	// from another owner or deserialize it for a different operation.
-	needReceipt := action == "overwrite/confirm" || action == "overwrite/finalize" || (action == "state" && in.OperationID != "")
+	overwrite := action == "overwrite/confirm" || action == "overwrite/finalize"
 	err := s.tx.QueryRow(s.ctx, `SELECT user_id,profile_uuid,chrome_root_id,app_root_bookmark_id,
- COALESCE(last_operation_id,''),CASE WHEN user_id=$2 AND $3 THEN last_operation_result END
- FROM bookmark_sync_pair WHERE pair_id=$1`, in.PairID, s.owner, needReceipt).
+ COALESCE(last_operation_id,''),CASE WHEN user_id=$2 AND ($3 OR last_operation_id=$4) THEN last_operation_result END
+ FROM bookmark_sync_pair WHERE pair_id=$1`, in.PairID, s.owner, overwrite, in.OperationID).
 		Scan(&user, &pair.ProfileUUID, &pair.ChromeRoot, &pair.Root, &pair.LastID, &pair.Receipt)
 	if err == nil {
 		pair.PairID = in.PairID
@@ -101,7 +102,7 @@ func (s *syncSession) run(action string) (any, error) {
 		return nil, err
 	}
 
-	if action == "state" || action == "overwrite/finalize" {
+	if action == "state" || action == "apply" || action == "overwrite/finalize" {
 		if s.pair == nil {
 			return nil, Error("同步目录对不存在")
 		}
@@ -114,6 +115,15 @@ func (s *syncSession) run(action string) (any, error) {
 		return nil, Error("配对标识已绑定到其他目录或账号")
 	}
 	switch action {
+	case "apply":
+		r, err := s.accepted()
+		if err != nil {
+			return nil, err
+		}
+		if r != nil {
+			return r.response(true), nil
+		}
+		in.ReplacementPairID, in.ChromeRootParentID = nil, nil
 	case "unpair":
 		return nil, s.removePair(in.PairID)
 	case "overwrite/confirm":
@@ -126,7 +136,7 @@ func (s *syncSession) run(action string) (any, error) {
 	if err := s.loadRoot(); err != nil {
 		return nil, err
 	}
-	if action != "state" {
+	if action != "state" && action != "apply" {
 		if err := s.checkScope(action); err != nil {
 			return nil, err
 		}
@@ -137,6 +147,8 @@ func (s *syncSession) run(action string) (any, error) {
 	switch action {
 	case "state":
 		return s.state()
+	case "apply":
+		return s.apply()
 	case "merge":
 		return s.merge()
 	case "overwrite/preview":
@@ -216,6 +228,9 @@ func (s *syncSession) checkScope(action string) error {
 	if conflict {
 		return Error("同步目录范围重叠，请先移开重叠目录")
 	}
+	if err == nil && action == "apply" {
+		return s.checkLegacyMappings(ids)
+	}
 	return err
 }
 
@@ -251,6 +266,7 @@ func (s *syncSession) loadTree() error {
 	defer rows.Close()
 	s.current = map[int64]*SyncNode{}
 	s.sorts = map[int64]int64{}
+	s.paths = map[int64]string{}
 	s.tree = []*SyncNode{}
 	children := map[string]*[]*SyncNode{s.rootPath: &s.tree}
 	for rows.Next() {
@@ -263,6 +279,7 @@ func (s *syncSession) loadTree() error {
 		id := *n.AppID
 		s.current[id] = n
 		s.sorts[id] = sort
+		s.paths[id] = path
 		siblings := children[path]
 		if siblings == nil {
 			return staleFolder
@@ -277,18 +294,9 @@ func (s *syncSession) loadTree() error {
 }
 
 func (s *syncSession) state() (any, error) {
-	var accepted any
-	if s.in.OperationID != "" && s.in.OperationID == s.pair.LastID {
-		var result struct {
-			OperationID string      `json:"operationId"`
-			Revision    string      `json:"revision"`
-			Tree        []*SyncNode `json:"tree"`
-			AcceptedAt  int64       `json:"acceptedAt,string"`
-		}
-		if json.Unmarshal(s.pair.Receipt, &result) != nil || result.OperationID != s.in.OperationID || result.Tree == nil || result.Revision == "" {
-			return nil, Error("同步操作记录异常，请联系管理员")
-		}
-		accepted = result
+	accepted, err := s.accepted()
+	if err != nil {
+		return nil, err
 	}
 	return map[string]any{"pairId": s.in.PairID, "revision": revision(s.tree, true), "appRevision": revision(s.tree, false), "tree": s.tree, "acceptedOperation": accepted}, nil
 }

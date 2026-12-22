@@ -69,6 +69,7 @@ func checkContract(t *testing.T, origin, token, pluginVersion string) {
 		{"private tree", "GET", "/bookmark/currentUser/snapshot", "", "", unauthenticated},
 		{"private version", "GET", "/user/version", "", "", unauthenticated},
 		{"private add", "PUT", "/bookmark", "{}", "", unauthenticated},
+		{"private sync apply", "POST", "/bookmark/sync/apply", "{}", "", unauthenticated},
 		{"private move", "POST", "/bookmark/moveNode", "{}", "invalid", unauthenticated},
 		{"missing token", "GET", "/user/loginStatus", "", "", unauthenticated},
 		{"invalid token", "GET", "/user/manage/page", "", "invalid", unauthenticated},

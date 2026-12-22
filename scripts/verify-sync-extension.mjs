@@ -1,14 +1,48 @@
 // Chrome for Testing with an isolated profile and the packaged MV3 extension.
 // Only the disposable manifest pre-grants the optional bookmarks permission.
 import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
+import { createServer, request } from "node:http";
+import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { readFile, writeFile, glob, mkdtemp } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { resolve } from "node:path";
 
-const [origin, work] = process.argv.slice(2);
-if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin) || !resolve(work).startsWith(resolve(".scratch/temp") + "/pairing.")) throw Error("expected isolated test");
+const [upstream, work] = process.argv.slice(2);
+if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(upstream) || !resolve(work).startsWith(resolve(".scratch/temp") + "/pairing.")) throw Error("expected isolated test");
+// Drop one response after the site has committed. The extension still uses
+// its normal fetch, local operation journal and retry path.
+let dropNext = false, offline = false;
+const proxy = createServer((req, res) => {
+  if (req.url === "/drop-next-apply") {
+    dropNext = true;
+    return res.end();
+  }
+  if (req.url === "/reconnect") {
+    offline = false;
+    return res.end();
+  }
+  if (offline && req.url.startsWith("/bookmark/api/bookmark/sync/")) return res.destroy();
+  if (!req.url.startsWith("/")) return res.destroy();
+  const site = request(upstream + req.url, { method: req.method, headers: req.headers }, response => {
+    if (dropNext && req.url === "/bookmark/api/bookmark/sync/apply") {
+      dropNext = false;
+      offline = true;
+      response.resume();
+      return res.destroy();
+    }
+    res.writeHead(response.statusCode, response.headers);
+    response.pipe(res);
+  });
+  site.on("error", () => res.destroy());
+  req.pipe(site);
+});
+proxy.listen(0, "127.0.0.1");
+await once(proxy, "listening");
+proxy.unref();
+const origin = "http://127.0.0.1:" + proxy.address().port;
+execFileSync("bash", ["scripts/package-plugin.sh", work + "/plugin.zip", origin]);
+execFileSync("unzip", ["-q", work + "/plugin.zip", "-d", work + "/plugin"]);
 const manifest = work + "/plugin/manifest.json";
 const data = JSON.parse(await readFile(manifest));
 data.permissions.push(...data.optional_permissions);
@@ -63,13 +97,13 @@ async function scenario(origin) {
   for (const mode of ["MERGE", "KEEP_BROWSER", "KEEP_APP"]) {
     const root = await add("", mode);
     const path = "." + root.bookmarkId;
-    // A shared folder with an app-only child and a browser-only sibling
-    // exercises both copy directions without requesting incremental /apply.
+    // Chrome has the same siblings in reverse order. The plugin has to
+    // run /apply immediately after merge to align them.
     const appFolder = mode === "MERGE" ? await add(path, "共享") : null;
     await add(appFolder ? path + "." + appFolder.bookmarkId : path, "云端", "https://app.invalid/");
     const local = await chrome.bookmarks.create({ parentId, title: mode });
+    const link = await chrome.bookmarks.create({ parentId: local.id, title: "本地", url: "https://local.invalid/" });
     const shared = appFolder && await chrome.bookmarks.create({ parentId: local.id, title: "共享" });
-    await chrome.bookmarks.create({ parentId: local.id, title: "本地", url: "https://local.invalid/" });
     const cloud = async () => (await api("GET", "bookmark/currentUser"))[path].map(n => n.name).join();
     const browser = async () => (await chrome.bookmarks.getChildren(local.id)).map(n => n.title).join();
     if (mode === "KEEP_BROWSER") {
@@ -103,13 +137,54 @@ async function scenario(origin) {
     check(await browser() === expected && await cloud() === expected, mode + " contents");
     if (shared) check((await chrome.bookmarks.getChildren(shared.id))[0]?.title === "云端", "copied child");
     const pairId = currentPairs[0].pairId;
+    async function reconnect() {
+      token = await api("POST", "user/login", { str: username, password });
+      await chrome.storage.local.set({ token });
+      await settle();
+      check(currentPairs[0]?.pairId === pairId, "relogin");
+      const result = await sendToBackground("syncNow", { pairId });
+      check(result.ok && result.pair.syncStatus === "ready", result.message || "syncNow");
+    }
     await chrome.storage.local.remove("token");
-    token = await api("POST", "user/login", { str: username, password });
-    await chrome.storage.local.set({ token });
-    await settle();
-    check(currentPairs[0]?.pairId === pairId, "relogin");
+    if (shared) {
+      const edit = (bookmarkId, name, url) => api("POST", "bookmark/updateOne", { bookmarkId, type: 0, name, url });
+      const cloudLink = async () => (await api("GET", "bookmark/currentUser"))[path][1];
+      const id = (await cloudLink()).bookmarkId;
+      await chrome.bookmarks.update(link.id, { title: "离线标题" });
+      await edit(id, null, "https://changed.invalid/");
+      await reconnect();
+      const merged = await cloudLink();
+      const [projected] = await chrome.bookmarks.get(link.id);
+      check(merged.bookmarkId === id && merged.name === "离线标题" && merged.url === "https://changed.invalid/"
+        && projected.title === merged.name && projected.url === merged.url, "different fields");
+      await chrome.storage.local.remove("token");
+      await chrome.bookmarks.update(link.id, { title: "最后提交" });
+      await edit(id, "网页先提交", null);
+      await reconnect();
+      check((await cloudLink()).name === "最后提交", "same field");
+      await chrome.storage.local.remove("token");
+      await chrome.bookmarks.move(link.id, { parentId: shared.id });
+      await api("POST", "bookmark/batchDelete", { pathList: [], bookmarkIdList: [id] });
+      const nestedPath = path + "." + appFolder.bookmarkId;
+      const nested = (await api("GET", "bookmark/currentUser"))[nestedPath][0];
+      await edit(nested.bookmarkId, "并发编辑", null);
+      await chrome.bookmarks.remove((await chrome.bookmarks.getChildren(shared.id)).find(n => n.id !== link.id).id);
+      await reconnect();
+      check((await chrome.bookmarks.getChildren(shared.id)).length === 0 && await browser() === "共享"
+        && await cloud() === "共享" && !(await api("GET", "bookmark/currentUser"))[nestedPath]?.length, "delete wins");
+      await fetch(origin + "/drop-next-apply");
+      await chrome.bookmarks.create({ parentId: local.id, title: "丢包", url: "https://lost.invalid/" });
+      const failed = await sendToBackground("syncNow", { pairId });
+      check(!failed.ok && failed.pair?.syncStatus === "retryable" && await cloud() === "共享,丢包", "lost response");
+      const created = await cloudLink();
+      await edit(created.bookmarkId, "丢包后网页编辑", null);
+      await fetch(origin + "/reconnect");
+      await chrome.storage.local.remove("token");
+    }
+    await reconnect();
     check((await sendToBackground("unpairSyncPair", { pairId })).removed, "unpair");
-    check(await cloud() === expected && await browser() === expected, "unpair contents");
+    const remaining = shared ? "共享,丢包后网页编辑" : expected;
+    check(await cloud() === remaining && await browser() === remaining, "unpair contents");
     check((await chrome.bookmarks.get(outside.id))[0].title === "范围外", "scope");
   }
 }
@@ -139,6 +214,7 @@ try {
   ws.close();
   console.log("MV3 extension options in isolated Chrome profile passed");
 } finally {
+  proxy.close();
   chrome.kill();
   await exited;
 }

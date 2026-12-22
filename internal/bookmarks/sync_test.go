@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -169,5 +170,107 @@ func TestPairingRollback(t *testing.T) {
 		if _, err = s.Sync(ctx, owner, "state", &in); err != Error("同步目录对不存在") {
 			t.Fatalf("pair survived %s: %v", action, err)
 		}
+	}
+
+	// A V33 receipt is independent from the live tree. Import one directly
+	// and make the next apply fail after saving its replacement.
+	in.ChromeTree = []*ChromeNode{}
+	if _, err := s.Sync(ctx, owner, "merge", &in); err != nil {
+		t.Fatal(err)
+	}
+	const legacy = `{"operationId":"20000000-0000-4000-9000-000000000000","revision":"9d0225662ca70c81f39f09af9fa361de00c8db94c2814752e8681b1232ed8ff1","tree":[{"appId":21,"chromeId":"2","title":"空🌿","url":null,"children":[]},{"appId":22,"chromeId":"3","title":"云端","url":"https://test.invalid","children":null}],"acceptedAt":"1780000000123"}`
+	if _, err = db.Exec(ctx, `UPDATE bookmark_sync_pair SET last_operation_id=$2,last_operation_accepted_at=1780000000123,last_operation_result=$3 WHERE pair_id=$1`, in.PairID, in.OperationID, legacy); err != nil {
+		t.Fatal(err)
+	}
+	in.Tree = []*SubmittedNode{{Title: &title, ChromeID: &parent}}
+	in.Revision = "obsolete"
+	replay, err := s.Sync(ctx, owner, "apply", &in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accepted acceptedOperation
+	if err = json.Unmarshal([]byte(legacy), &accepted); err != nil || !reflect.DeepEqual(replay, accepted.response(true)) {
+		t.Fatalf("legacy replay: %v %v", replay, err)
+	}
+	in.Revision = revision([]*SyncNode{}, true)
+	in.OperationID = "30000000-0000-4000-9000-000000000000"
+	if _, err = s.Sync(ctx, owner, "apply", &in); err == nil || !strings.Contains(err.Error(), "22003") {
+		t.Fatalf("expected rollback after acceptance, got %v", err)
+	}
+	// Simulate a V33 mapping left behind by a move to a sibling folder.
+	var outside int64
+	if err = db.QueryRow(ctx, `INSERT INTO bookmark(user_id,path,type,name,url,sort,search_key,add_time,create_time)
+ VALUES($1,'',1,'外部','',2,'',0,0) RETURNING bookmark_id`, owner).Scan(&outside); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(ctx, `INSERT INTO bookmark_sync_item(user_id,pair_id,app_bookmark_id,chrome_id,create_time)
+ VALUES($1,$2,$3,$4,0)`, owner, in.PairID, outside, parent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Sync(ctx, owner, "apply", &in); err != Error("应用书签不在当前同步目录内："+strconv.FormatInt(outside, 10)) {
+		t.Fatalf("moved mapping: %v", err)
+	}
+	in.OperationID = accepted.OperationID
+	state, err := s.Sync(ctx, owner, "state", &in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := state.(map[string]any)
+	if !reflect.DeepEqual(live["acceptedOperation"], &accepted) || live["revision"] != in.Revision || len(live["tree"].([]*SyncNode)) != 0 {
+		t.Fatalf("partial apply: %+v", state)
+	}
+}
+
+func TestApplyLimits(t *testing.T) {
+	name, url := "链接", "https://example.invalid/"
+	input := SyncInput{ChromeRootID: "root", Tree: make([]*SubmittedNode, 10000)}
+	for i := range input.Tree {
+		input.Tree[i] = &SubmittedNode{Title: &name, URL: &url}
+	}
+	s := syncSession{in: &input}
+	if _, err := s.resolveTree(); err != nil {
+		t.Fatal(err)
+	}
+	input.Tree = append(input.Tree, input.Tree[0])
+	if _, err := s.resolveTree(); err != Error("同步书签数量超过限制") {
+		t.Fatal(err)
+	}
+	input.Tree = nil
+	for range 101 {
+		input.Tree = []*SubmittedNode{{Title: &name, Children: input.Tree}}
+	}
+	if _, err := s.resolveTree(); err != Error("书签目录层级过深，无法保存") {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyAssociations(t *testing.T) {
+	id, other := int64(10), int64(11)
+	title, cid, url := "目录", "folder", "https://example.invalid/"
+	s := syncSession{current: map[int64]*SyncNode{id: {AppID: &id, ChromeID: &cid}, other: {AppID: &other, URL: &url}}}
+	for _, tc := range []struct {
+		tree string
+		want Error
+	}{
+		{`[{"appId":10,"title":"目录"},{"chromeId":"folder","title":"重复"}]`, "同步子树存在重复 Chrome 节点 id：folder"},
+		{`[{"appId":10,"title":"目录","children":[{"appId":10,"title":"重复"}]}]`, "同步子树存在重复应用书签 id：10"},
+		{`[{"chromeId":"root","title":"重复"}]`, "同步子树存在重复 Chrome 节点 id：root"},
+		{`[{"appId":11,"chromeId":"folder","title":"错配"}]`, "Chrome 节点已绑定到其他应用书签：folder"},
+		{`[{"appId":11,"title":"错配"}]`, "书签类型与现有应用记录不一致：错配"},
+		{`[{"title":"链接","url":"","children":[{"title":"目录"}]}]`, "书签节点不能包含子节点：链接"},
+	} {
+		s.in = &SyncInput{ChromeRootID: "root"}
+		if err := json.Unmarshal([]byte(tc.tree), &s.in.Tree); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.resolveTree(); err != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.tree, err, tc.want)
+		}
+	}
+	s.in = &SyncInput{ChromeRootID: "root", Tree: []*SubmittedNode{{ChromeID: &cid, Title: &title, Children: []*SubmittedNode{{AppID: &other, Title: &title, URL: &url}}}},
+		CopyAssociations: []*CopyAssociation{{AppBookmarkID: &other, ChromeID: "copy", ChromeParentID: cid}}}
+	tree, err := s.resolveTree()
+	if err != nil || *tree[0].AppID != id || *tree[0].Children[0].ChromeID != "copy" || s.current[other].ChromeID != nil {
+		t.Fatalf("resolve: %v %v", tree, err)
 	}
 }

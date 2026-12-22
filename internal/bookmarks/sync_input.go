@@ -8,8 +8,9 @@ import (
 )
 
 const (
-	keepApp     = "KEEP_APP"
-	keepBrowser = "KEEP_BROWSER"
+	maxSyncNodes = 10000
+	keepApp      = "KEEP_APP"
+	keepBrowser  = "KEEP_BROWSER"
 )
 
 var (
@@ -23,7 +24,7 @@ type SyncInput struct {
 	ChromeTree                                             []*ChromeNode
 	CopyAssociations                                       []*CopyAssociation
 	ReplacementPairID, ChromeRootTitle, ChromeRootParentID *string
-	Direction, Fingerprint, OperationID                    string
+	Direction, Fingerprint, OperationID, Revision          string
 	ReceiptOnly                                            bool
 	ConfirmationID, FinalizeOperationID                    string
 	Tree                                                   []*SubmittedNode
@@ -75,6 +76,24 @@ func (in *SyncInput) FormError(action string) string {
 	if msg := idError(in.ProfileUUID, "Chrome 配置文件 id ", true); msg != "" {
 		return msg
 	}
+	if action == "apply" {
+		if strings.TrimSpace(in.Revision) == "" {
+			return "应用侧修订号不能为空"
+		}
+		if javaLength(in.Revision) > 64 {
+			return "应用侧修订号格式不正确"
+		}
+		if msg := idError(in.OperationID, "同步操作 id ", true); msg != "" {
+			return msg
+		}
+		if in.Tree == nil {
+			return "同步子树不能为空"
+		}
+		if msg := submittedFormError(in.Tree); msg != "" {
+			return msg
+		}
+		return in.copyFormError()
+	}
 	if action == "overwrite/finalize" {
 		if msg := idError(in.ConfirmationID, "确认操作 id ", true); msg != "" {
 			return msg
@@ -115,24 +134,7 @@ func (in *SyncInput) FormError(action string) string {
 		}
 	}
 	if action == "merge" {
-		for _, c := range in.CopyAssociations {
-			if c == nil {
-				continue
-			}
-			if c.AppBookmarkID == nil {
-				return "应用书签 id 不能为空"
-			}
-			if *c.AppBookmarkID <= 0 {
-				return "应用书签 id 必须为正数"
-			}
-			if msg := idError(c.ChromeID, "Chrome 节点 id ", false); msg != "" {
-				return msg
-			}
-			if msg := idError(c.ChromeParentID, "Chrome 父目录 id ", false); msg != "" {
-				return msg
-			}
-		}
-		return ""
+		return in.copyFormError()
 	}
 	if in.ReplacementPairID != nil && !syncUUID.MatchString(*in.ReplacementPairID) {
 		return "待替换配对 id 格式不正确"
@@ -225,4 +227,25 @@ func validateChrome(nodes []*ChromeNode, parent string, parents map[string]strin
 		}
 	}
 	return nil
+}
+
+func (in *SyncInput) copyFormError() string {
+	for _, c := range in.CopyAssociations {
+		if c == nil {
+			continue
+		}
+		if c.AppBookmarkID == nil {
+			return "应用书签 id 不能为空"
+		}
+		if *c.AppBookmarkID <= 0 {
+			return "应用书签 id 必须为正数"
+		}
+		if msg := idError(c.ChromeID, "Chrome 节点 id ", false); msg != "" {
+			return msg
+		}
+		if msg := idError(c.ChromeParentID, "Chrome 父目录 id ", false); msg != "" {
+			return msg
+		}
+	}
+	return ""
 }

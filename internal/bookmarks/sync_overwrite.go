@@ -58,8 +58,11 @@ func (s *syncSession) receipt() *overwriteReceipt {
 }
 
 func (s *syncSession) saveOperation(id string, acceptedAt int64, result any) error {
-	_, err := s.tx.Exec(s.ctx, `UPDATE bookmark_sync_pair SET last_operation_id=$3,last_operation_accepted_at=$4,
+	tag, err := s.tx.Exec(s.ctx, `UPDATE bookmark_sync_pair SET last_operation_id=$3,last_operation_accepted_at=$4,
  last_operation_result=$5,update_time=$4 WHERE user_id=$1 AND pair_id=$2`, s.owner, s.in.PairID, id, acceptedAt, result)
+	if err == nil && tag.RowsAffected() != 1 {
+		return Error("保存同步操作结果失败，请重试")
+	}
 	return err
 }
 
@@ -207,7 +210,7 @@ func checkPlan(nodes []*SyncNode, count *int, depth int) error {
 	}
 	for _, n := range nodes {
 		*count++
-		if *count > 10000 {
+		if *count > maxSyncNodes {
 			return Error("同步书签数量超过限制")
 		}
 		if n.URL == nil {
@@ -225,6 +228,13 @@ func (s *syncSession) replaceTree(tree []*SyncNode) error {
 	retained := map[int64]bool{}
 	if err := s.writeChildren(tree, s.rootPath, retained); err != nil {
 		return err
+	}
+	// An outer profile may move whole branches across an inner pair's
+	// boundary. Prune only after all descendants have their final paths.
+	if s.moved {
+		if err := pruneMovedMappings(s.ctx, s.tx, s.owner, *s.in.AppRootBookmarkID, s.rootPath); err != nil {
+			return err
+		}
 	}
 	var obsolete []int64
 	for id := range s.current {
@@ -253,22 +263,41 @@ func (s *syncSession) writeChildren(nodes []*SyncNode, path string, retained map
 				return staleNode
 			}
 			retained[id] = true
-			value := ""
-			if n.URL != nil {
-				value = *n.URL
-			}
-			tag, err := s.tx.Exec(s.ctx, `UPDATE bookmark SET path=$3,sort=$4,name=$5,url=$6,
- search_key=CASE WHEN name<>$5 OR url<>$6 THEN $7 ELSE search_key END
- WHERE user_id=$1 AND bookmark_id=$2 AND (path<>$3 OR sort<>$4 OR name<>$5 OR url<>$6)`,
-				s.owner, id, path, sort, n.Title, value, SearchKey(n.Title, value))
-			if err != nil {
+			if err := s.updateNode(n, path, sort); err != nil {
 				return err
 			}
-			s.changed = s.changed || tag.RowsAffected() > 0
 		}
 		if err := s.writeChildren(n.Children, childPath(path, *n.AppID), retained); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (s *syncSession) updateNode(n *SyncNode, path string, sort int64) error {
+	if len(path) > 500 {
+		return Error("Chrome 目录路径超过数据库长度限制：" + n.Title)
+	}
+	id := *n.AppID
+	old := s.current[id]
+	sameURL := old.URL == nil && n.URL == nil || old.URL != nil && n.URL != nil && *old.URL == *n.URL
+	if s.paths[id] == path && s.sorts[id] == sort && old.Title == n.Title && sameURL {
+		return nil
+	}
+	value := ""
+	if n.URL != nil {
+		value = *n.URL
+	}
+	search := SearchKey(n.Title, value)
+	if len(search) > 65535 {
+		return Error("Chrome 节点搜索索引超过数据库长度限制：" + n.Title)
+	}
+	tag, err := s.tx.Exec(s.ctx, `UPDATE bookmark SET path=$3,sort=$4,name=$5,url=$6,
+ search_key=CASE WHEN name<>$5 OR url<>$6 THEN $7 ELSE search_key END
+ WHERE user_id=$1 AND bookmark_id=$2 AND (path<>$3 OR sort<>$4 OR name<>$5 OR url<>$6)`, s.owner, id, path, sort, n.Title, value, search)
+	s.changed = s.changed || tag.RowsAffected() > 0
+	if s.paths[id] != path {
+		s.moved = true
+	}
+	return err
 }

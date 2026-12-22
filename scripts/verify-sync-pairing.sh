@@ -57,17 +57,27 @@ else
     "$work/bookmark" > "$work/server.log" 2>&1 &
     pid=$!
 fi
-for ((i=0; i<400; i++)); do
-    origin=$(sed -nE 's/.*已监听 //p;s/.*Tomcat started on port ([0-9]+).*/http:\/\/127.0.0.1:\1/p' "$work/server.log" | tail -1)
-    [[ -n $origin ]] && break
-    kill -0 "$pid" || exit 1
-    sleep 0.1
-done
-[[ $origin =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
+wait_site() {
+    for ((i=0; i<400; i++)); do
+        origin=$(sed -nE 's/.*已监听 //p;s/.*Tomcat started on port ([0-9]+).*/http:\/\/127.0.0.1:\1/p' "$work/server.log" | tail -1)
+        [[ -n $origin ]] && break
+        kill -0 "$pid" || exit 1
+        sleep 0.1
+    done
+    [[ $origin =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
+}
+wait_site
 if [[ ${1:-} != --java ]]; then
     BOOKMARK_TEST_PAIR_DB="$BOOKMARK_DATABASE_URL" go test -count=1 -run "^TestPairing(Rollback|IconQueue)$" ./internal/bookmarks
 fi
-node scripts/verify-sync-pairing.mjs "$origin" "${1:-18}"
-bash scripts/package-plugin.sh "$work/plugin.zip" "$origin"
-unzip -q "$work/plugin.zip" -d "$work/plugin"
+node scripts/verify-sync-pairing.mjs "$origin" "${1:-18}" "$work/replay.json"
+if [[ ${1:-} != --java ]]; then
+    kill "$pid"
+    wait "$pid" || true
+    : > "$work/server.log"
+    "$work/bookmark" > "$work/server.log" 2>&1 &
+    pid=$!
+    wait_site
+    node scripts/verify-sync-pairing.mjs "$origin" --restart "$work/replay.json"
+fi
 node scripts/verify-sync-extension.mjs "$origin" "$work"
