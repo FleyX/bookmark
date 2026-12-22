@@ -261,7 +261,7 @@ export default {
         });
         if (request !== this.listRequest) return;
         this.list = data.list || [];
-        this.pagination.total = data.total || 0;
+        this.pagination.total = Number(data.total) || 0;
       } catch (err) {
         if (request !== this.listRequest) return;
         this.list = [];
@@ -283,7 +283,7 @@ export default {
       this.loadList();
     },
     formatTime(time) {
-      return time ? dayjs(time).format("YYYY-MM-DD HH:mm:ss") : "-";
+      return time ? dayjs(Number(time)).format("YYYY-MM-DD HH:mm:ss") : "-";
     },
     handleMore(key, record) {
       if (key === "toggle") {

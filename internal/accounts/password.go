@@ -119,13 +119,17 @@ func (s *Service) ResetPassword(ctx context.Context, email, password, code strin
 		if tag.RowsAffected() != 1 {
 			return form("验证码错误")
 		}
-		if err = setPassword(ctx, tx, id, password); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(ctx, "DELETE FROM sessions WHERE user_id=$1", id); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, "DELETE FROM login_failures WHERE identifier IN(lower($1),lower($2))", name, address)
-		return err
+		return resetCredentials(ctx, tx, id, name, address, password)
 	})
+}
+
+func resetCredentials(ctx context.Context, tx pgx.Tx, id int64, name, address, password string) error {
+	if err := setPassword(ctx, tx, id, password); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM sessions WHERE user_id=$1", id); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, "DELETE FROM login_failures WHERE identifier IN(lower($1),lower($2))", name, address)
+	return err
 }

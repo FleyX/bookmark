@@ -53,9 +53,8 @@ func Run(ctx context.Context, db *pgxpool.Pool, files *os.Root, allowPrivate boo
 // Fetch once per authority per batch. The queue lives in PostgreSQL, so a
 // restart needs no replay and large imports never create unbounded goroutines.
 func (s service) batch(ctx context.Context) (int, error) {
-	rows, err := s.db.Query(ctx, `SELECT b.bookmark_id,b.user_id,b.url FROM bookmark b
- JOIN users u ON u.user_id=b.user_id WHERE b.icon_pending AND u.status=1
- ORDER BY b.bookmark_id LIMIT 64`)
+	rows, err := s.db.Query(ctx, `SELECT bookmark_id,user_id,url FROM bookmark WHERE icon_pending
+ ORDER BY bookmark_id LIMIT 64`)
 	if err != nil {
 		return 0, err
 	}
@@ -146,7 +145,7 @@ func (s service) finish(ctx context.Context, owner int64, items []task, icon str
 		ids[i], urls[i] = t.id, t.target
 	}
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "SELECT FROM users WHERE user_id=$1 AND status=1 FOR UPDATE", owner)
+		tag, err := tx.Exec(ctx, "SELECT FROM users WHERE user_id=$1 FOR UPDATE", owner)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}

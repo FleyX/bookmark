@@ -3,6 +3,7 @@ package accounts
 import (
 	"context"
 	"errors"
+	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -115,8 +116,10 @@ func (s *Service) Login(ctx context.Context, identifier, password string, rememb
 	return token, rejected
 }
 
-// Expiration checks are synchronous. Cleanup only bounds storage.
-func (s *Service) Cleanup(ctx context.Context) {
+// Expiration checks are synchronous. Retry pending avatar removals even
+// when the previous process stopped before its first cleanup tick.
+func (s *Service) Cleanup(ctx context.Context, files *os.Root) {
+	s.CleanupAvatars(ctx, files)
 	ticker := time.NewTicker(15 * time.Minute)
 	defer ticker.Stop()
 	for {
@@ -124,6 +127,7 @@ func (s *Service) Cleanup(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			s.CleanupAvatars(ctx, files)
 			_, _ = s.DB.Exec(ctx, `DELETE FROM sessions WHERE expires_at<=now();
  DELETE FROM login_failures WHERE expires_at<=now();
  DELETE FROM password_checks WHERE expires_at<=now();

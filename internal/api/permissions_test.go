@@ -21,12 +21,12 @@ func TestPermissionBoundaries(t *testing.T) {
 		"POST /user/dealAllUserBookmark", "POST /bookmark/allPinyinCreate",
 	} {
 		method, route, _ := strings.Cut(resource, " ")
-		for token, want := range map[string]string{"invalid": "您尚未登录", "user": "无权限访问", "admin": ""} {
+		for token, want := range map[string]string{"invalid": "您尚未登录", "user": "无权限访问"} {
 			r := httptest.NewRequest(method, prefix+route, nil)
 			r.Header.Set("jwt-token", token)
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)
-			if (want == "" && w.Code != 501) || !strings.Contains(w.Body.String(), want) {
+			if w.Code != 200 || !strings.Contains(w.Body.String(), want) {
 				t.Errorf("%s %s: %d %s", resource, token, w.Code, w.Body)
 			}
 		}

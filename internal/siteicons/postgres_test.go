@@ -155,11 +155,14 @@ func TestPostgresIcons(t *testing.T) {
 		t.Fatal(b, other, err)
 	}
 	add(2, good.URL+"/also")
+	// Site maintenance includes disabled accounts. Their login remains blocked.
+	exec("UPDATE users SET status=0 WHERE user_id=2")
 	refresh("/user/updateAllUserIcon", "admin", 1)
 	stop = start(true)
 	defer stop()
 	drain()
 	stop()
+	exec("UPDATE users SET status=1 WHERE user_id=2")
 	other, err = s.Snapshot(ctx, 2)
 	if err != nil || other.Version != 3 || other.Tree[""][1].Icon != first.Tree[""][0].Icon || other.Tree[""][0].Icon != first.Tree[""][0].Icon || hits.Load() != 2 {
 		t.Fatal(other, err, hits.Load())

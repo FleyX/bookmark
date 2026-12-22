@@ -91,6 +91,13 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.Activity.Record(user.ID)
 	}
 	switch resource {
+	case "GET /user/manage/page", "GET /user/manage/detail", "PUT /user/manage", "POST /user/manage",
+		"POST /user/manage/status", "POST /user/manage/admin", "POST /user/manage/resetPassword", "DELETE /user/manage":
+		write(w, outcome(a.manageRequest(w, r, resource)))
+	case "POST /bookmark/dealBadBookmark", "POST /user/dealAllUserBookmark":
+		write(w, outcome(a.problemRequest(w, r, resource, user.ID)))
+	case "POST /bookmark/allPinyinCreate":
+		write(w, outcome(nil, a.Bookmarks.RebuildSearch(r.Context())))
 	case "POST /baseInfo/username", "POST /user/icon", "POST /baseInfo/updateSearchEngine",
 		"GET /searchEngine/list", "POST /searchEngine/insert", "POST /searchEngine/edit", "POST /searchEngine/delete", "POST /searchEngine/setChecked",
 		"PUT /feedback", "GET /announce/user", "POST /announce/user/read":
@@ -102,10 +109,6 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"PUT /bookmark", "POST /bookmark/updateOne", "POST /bookmark/moveNode", "POST /bookmark/batchDelete":
 		write(w, outcome(a.bookmarkRequest(w, r, resource, user.ID)))
 	case "POST /bookmark/updateCurrentUserIcon", "POST /user/updateAllUserIcon":
-		if a.Bookmarks == nil {
-			w.WriteHeader(http.StatusNotImplemented)
-			return
-		}
 		write(w, outcome(nil, a.Bookmarks.RefreshIcons(r.Context(), user.ID, access == admin)))
 	case "GET /common/config/global":
 		write(w, a.config(r.Context()))
@@ -120,16 +123,11 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "PUT /home/pin", "DELETE /home/pin", "POST /bookmark/visitNum", "GET /bookmark/user/popular", "POST /bookmark/uploadBookmarkFile":
 		write(w, outcome(a.bookmarkExtras(w, r, resource, user.ID)))
 	default:
-		if access == admin {
-			w.WriteHeader(http.StatusNotImplemented)
-			return
-		}
 		a.accountRequest(w, r, resource, user, token)
 	}
 }
 
-// Unlisted routes require authentication. Keep method and path together,
-// including the administrator operations implemented in later modules.
+// Unlisted routes require authentication. Keep method and path together.
 type accessLevel int
 
 const (

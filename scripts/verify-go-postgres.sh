@@ -87,6 +87,9 @@ for image in 15-alpine 16-alpine 17-alpine 18; do
         start_server
         [[ $(sql -c "SELECT count(*) FROM users WHERE username='admin' AND is_admin") == 1 ]]
         [[ $(sql -c "SELECT count(*) FROM search_engine") == 3 ]]
+        BOOKMARK_TEST_MANAGEMENT="$origin" BOOKMARK_TEST_STATE="$work" \
+          go test -count=1 -run '^TestLiveManagement$' ./internal/api
+        BOOKMARK_TEST_MANAGE_DB="$BOOKMARK_DATABASE_URL" go test -count=1 -run '^TestManagementStorage$' ./internal/api
         BOOKMARK_TEST_ACCOUNTS="$origin" go test -count=1 -run '^TestLiveAccounts$' ./internal/api
         BOOKMARK_TEST_DB="$BOOKMARK_DATABASE_URL" BOOKMARK_TEST_STATE="$work" \
           go test -count=1 -run '^TestPostgresAccounts$' ./internal/api
@@ -99,9 +102,11 @@ for image in 15-alpine 16-alpine 17-alpine 18; do
         sql -c "INSERT INTO global_config(code,value) VALUES ('saved','重启保留')"
         start_server
         grep -q '重启保留' "$work/global.json"
-        for session in revoked reset disabled deleted; do
+        for session in revoked reset disabled deleted managed-inactive managed-disabled managed-reset managed-deleted; do
             curl -fsS -H "jwt-token: $(cat "$work/$session")" "$origin/bookmark/api/user/loginStatus" | grep -q '"code":-1'
         done
+        [[ $(sql -c "SELECT status FROM users WHERE username='Inactive09'") == 0 ]]
+        curl -fsS -H "jwt-token: $(cat "$work/managed-valid")" "$origin/bookmark/api/user/loginStatus" | grep -q '"code":1'
         curl -fsS -H "jwt-token: $(cat "$work/valid")" "$origin/bookmark/api/user/loginStatus" | grep -q '"code":1'
         curl -fsS -H 'Content-Type: application/json' -d '{"str":"admin","password":"Admin_123"}' \
           "$origin/bookmark/api/user/login" | grep -q '"code":1'

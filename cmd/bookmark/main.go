@@ -62,7 +62,6 @@ func serve(ctx context.Context, release bookmark.Release) error {
 		return err
 	}
 	cancel()
-	go accountService.Cleanup(ctx)
 
 	addr := os.Getenv("BOOKMARK_LISTEN")
 	if addr == "" {
@@ -89,6 +88,7 @@ func serve(ctx context.Context, release bookmark.Release) error {
 	activity := new(site.Activity)
 	jobs, stopJobs := context.WithCancel(ctx)
 	var wg sync.WaitGroup
+	wg.Go(func() { accountService.Cleanup(jobs, files) })
 	wg.Go(func() { site.RunBackground(jobs, files, host) })
 	wg.Go(func() { activity.Run(jobs, db) })
 	wg.Go(func() { siteicons.Run(jobs, db, files, os.Getenv("BOOKMARK_ICON_ALLOW_PRIVATE") == "true") })
