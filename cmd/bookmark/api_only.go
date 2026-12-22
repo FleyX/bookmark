@@ -8,5 +8,5 @@ import (
 	"github.com/FleyX/bookmark"
 )
 
-// API development and migration preflight builds need no frontend toolchain.
+// API development and manual migration builds need no frontend toolchain.
 func registerWeb(*http.ServeMux, bookmark.Release) error { return nil }

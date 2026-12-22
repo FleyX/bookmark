@@ -12,6 +12,7 @@ import (
 	"github.com/FleyX/bookmark/internal/postgres"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type Source struct {
@@ -20,7 +21,21 @@ type Source struct {
 }
 
 func Preflight(ctx context.Context, src Source, targetURL string) error {
+	return withSource(ctx, src, targetURL, func(_ *sql.Tx, pool *pgxpool.Pool) error {
+		target, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return errors.New("无法连接 PostgreSQL，请检查数据库地址和凭据")
+		}
+		defer target.Rollback(ctx)
+		return postgres.CheckTarget(ctx, target)
+	})
+}
+
+func withSource(ctx context.Context, src Source, targetURL string, run func(*sql.Tx, *pgxpool.Pool) error) error {
 	cfg := mysql.NewConfig()
+	cfg.ParseTime = true
+	// Read current AUTO_INCREMENT counters, not cached information_schema statistics.
+	cfg.Params = map[string]string{"information_schema_stats_expiry": "0"}
 	cfg.Net = "tcp"
 	cfg.Addr = net.JoinHostPort(src.Host, strconv.Itoa(src.Port))
 	cfg.DBName, cfg.User, cfg.Passwd = src.Database, src.User, src.Password
@@ -31,7 +46,7 @@ func Preflight(ctx context.Context, src Source, targetURL string) error {
 	}
 	db := sql.OpenDB(connector)
 	defer db.Close()
-	source, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	source, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return errors.New("无法连接 MySQL 或开启只读事务，请检查地址、库名和凭据")
 	}
@@ -45,12 +60,7 @@ func Preflight(ctx context.Context, src Source, targetURL string) error {
 		return err
 	}
 	defer pool.Close()
-	target, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return errors.New("无法连接 PostgreSQL，请检查数据库地址和凭据")
-	}
-	defer target.Rollback(ctx)
-	return postgres.CheckTarget(ctx, target)
+	return run(source, pool)
 }
 
 type entry struct {

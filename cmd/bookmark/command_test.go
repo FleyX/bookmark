@@ -21,10 +21,13 @@ func TestParseSource(t *testing.T) {
 			t.Fatal("expected sanitized usage error")
 		}
 	}
-	for _, version := range []string{"1.6.0", "2.0.0-dev", "2.0.1", " 2.0.0"} {
-		err := runCommand(t.Context(), args, bookmark.Release{AppVersion: version, PluginVersion: "2.0.0"})
-		if err == nil || !strings.Contains(err.Error(), "网页版版本号") {
-			t.Fatal("wrong web version must fail before reading credentials")
+	for _, action := range []string{"preflight", "transfer"} {
+		args[1] = action
+		for _, version := range []string{"1.6.0", "2.0.0-dev", "2.0.1", " 2.0.0"} {
+			err := runCommand(t.Context(), args, bookmark.Release{AppVersion: version, PluginVersion: "2.0.0"})
+			if err == nil || !strings.Contains(err.Error(), "网页版版本号") {
+				t.Fatal("wrong web version must fail before reading credentials")
+			}
 		}
 	}
 }

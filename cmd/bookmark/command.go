@@ -15,14 +15,14 @@ import (
 	"golang.org/x/term"
 )
 
-const usage = "用法：bookmark migrate preflight --mysql-host 地址 --mysql-port 端口 --mysql-database 库名 --mysql-user 账号（密码由终端或 BOOKMARK_MYSQL_PASSWORD 提供）"
+const usage = "用法：bookmark migrate {preflight|transfer} --mysql-host 地址 --mysql-port 端口 --mysql-database 库名 --mysql-user 账号（密码由终端或 BOOKMARK_MYSQL_PASSWORD 提供）"
 
 func parseSource(args []string) (migration.Source, error) {
 	var src migration.Source
-	if len(args) < 2 || args[0] != "migrate" || args[1] != "preflight" {
+	if len(args) < 2 || args[0] != "migrate" || (args[1] != "preflight" && args[1] != "transfer") {
 		return src, errors.New(usage)
 	}
-	flags := flag.NewFlagSet("preflight", flag.ContinueOnError)
+	flags := flag.NewFlagSet(args[1], flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // flag errors can contain the supplied credentials.
 	flags.StringVar(&src.Host, "mysql-host", "", "")
 	flags.IntVar(&src.Port, "mysql-port", 0, "")
@@ -46,6 +46,9 @@ func runCommand(ctx context.Context, args []string, release bookmark.Release) er
 	src.Password, err = mysqlPassword(ctx)
 	if err != nil {
 		return err
+	}
+	if args[1] == "transfer" {
+		return migration.Transfer(ctx, src, os.Getenv("BOOKMARK_DATABASE_URL"), release, os.Stdout)
 	}
 	timeout, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -85,6 +88,6 @@ func mysqlPassword(ctx context.Context) (string, error) {
 		}
 		return string(password), nil
 	case <-ctx.Done():
-		return "", errors.New("已取消迁移预检")
+		return "", errors.New("已取消迁移命令")
 	}
 }
