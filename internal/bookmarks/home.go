@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/FleyX/bookmark/internal/siteicons"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -80,6 +81,7 @@ func (s Service) Home(ctx context.Context, owner int64) ([]HomeItem, error) {
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (HomeItem, error) {
 		var item HomeItem
 		err := row.Scan(&item.ID, &item.BookmarkID, &item.Name, &item.URL, &item.Icon)
+		item.Icon = siteicons.Display(0, item.Icon)
 		return item, err
 	})
 }
@@ -102,6 +104,7 @@ func (s Service) Popular(ctx context.Context, owner int64) ([]PopularItem, error
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (PopularItem, error) {
 		var n PopularItem
 		err := row.Scan(&n.ID, &n.Name, &n.URL, &n.Icon)
+		n.Icon = siteicons.Display(0, n.Icon)
 		return n, err
 	})
 }

@@ -45,6 +45,14 @@ Go 直接读取进程环境，沿用集成镜像和 Java 部署配置中的变�
 - 通过鉴权的非公共请求按账号记录最近活动，每五分钟批量写入 PostgreSQL，正常停服时再写入一次。进程异常退出可能丢失上次写入后的活动时间。反馈、公告已读状态和个人搜索设置在请求内持久化。
 - 完成 Java 对照构建后，在仓库根目录运行 `python3 scripts/verify-go-profile.py`。脚本使用 Python 标准库、本地背景替身、随机回环端口和一次性容器，对照 Java 1.6.0 与 PostgreSQL 16、17、18 上的 Go 服务，验证个人信息、头像、搜索引擎、公告、反馈、全局配置及 Go 重启后的持久化。换邮箱成功路径和过期链接使用下方 PostgreSQL 矩阵的邮件替身验证。
 
+## 网站图标
+
+Go 内置默认网站图标 `/static/img/default-website-icon.svg`。书签事务只标记缺少图标的 HTTP(S) 目标，后台按域名和端口复用结果。使用 `golang.org/x/net/html` 解析网页声明，使用 `golang.org/x/image` 解码 WebP、ICO 中的位图并缩放。成功后保存 32px PNG 至公开上传目录的 `site-icons/`，在更新书签的同一事务内推进用户版本。客户端提供的有效 Base64 图片仅用于该书签。
+
+默认拒绝内网和特殊用途地址。只有信任全部用户及其书签目标时才设置 `BOOKMARK_ICON_ALLOW_PRIVATE=true` 并重启 Go 服务。这会允许用户触发向内网服务的请求。每次连接均检查解析结果，直接连接已检查的地址，不使用出站代理。最多同时处理 4 个域名，每个任务限时 8 秒，每次请求最多重定向 4 次。网页上限 512 KiB，图片上限 1 MiB、宽高各 1024px。失败后保留默认图标，可通过 `POST /bookmark/updateCurrentUserIcon` 重试本人缺失的图标，管理员通过 `POST /user/updateAllUserIcon` 重试全站缺失的图标。
+
+按下节安装网页依赖和 Firefox，在仓库根目录执行 `bash scripts/verify-site-icons.sh`，验证 PostgreSQL 16、17、18、回环站点替身和真实书签管理页。当前 Compose 和 Java 入口仍使用原配置。
+
 ## 个人书签树和检索
 
 - 同一用户的树写入先锁定账号行，在一个事务中完成变更并递增版本。整树快照在可重复读事务中返回同一时点的用户 ID、版本和树。网页与插件继续按目录路径和完整 URL 检索。
@@ -100,7 +108,7 @@ unset token
 
 对照按 JSON 字段和值比较，区分键缺失和显式 null。虽然 Java YAML 声明 non_null，1.6.0 的 JacksonConfiguration 实际调用 JsonUtil.configMapper 设置 ALWAYS。实测全局配置成功时包含 `"message":null`，无数据成功和错误响应保留 `"data":null`。五种业务码均返回 HTTP 200。
 
-矩阵在每个受支持版本上创建隔离账号，验证管理员初始化、1.6.0 凭据、独立网页登录和插件授权、登录失败限制、禁用和删除、注销、改密及重置后重启。邮件与 GitHub 通过进程内替身验证，包含并发消费验证码、过期及重复验证、绑定和首次授权，无需配置真实外部服务。管理员 URL 已校验权限，具体管理业务尚未接入，授权后暂返回 HTTP 501。首页 Pin 允许匿名读取空列表，登录后只显示本人固定的书签和常用书签。
+矩阵在每个受支持版本上创建隔离账号，验证管理员初始化、1.6.0 凭据、独立网页登录和插件授权、登录失败限制、禁用和删除、注销、改密及重置后重启。邮件与 GitHub 通过进程内替身验证，包含并发消费验证码、过期及重复验证、绑定和首次授权，无需配置真实外部服务。管理员 URL 已校验权限，尚未接入的管理业务在授权后暂返回 HTTP 501。首页 Pin 允许匿名读取空列表，登录后只显示本人固定的书签和常用书签。
 
 另有一组会注册临时账号并修改密码的对照用例，限一次性回环站点。Java 站点使用 `BOOKMARK_TEST_JAVA=1` 仅放宽上述密码字段差异。Go 站点不要设置该变量。
 
@@ -111,7 +119,7 @@ BOOKMARK_TEST_JAVA=1 BOOKMARK_TEST_ACCOUNTS=http://127.0.0.1:8088 go test -count
 
 ### 书签导入、Pin 与访问计数
 
-浏览器 HTML 由 `golang.org/x/net/html` 分词，支持省略结束标签的 Netscape 文件和 Firefox 描述。Java 忽略导入文件的 ICON。Go 保留本站 favicon 路径及通过类型检查的内嵌位图，过滤外站地址、SVG 和默认地球占位，以便后续补全图标。OneEnv 备份由纯 Go 的 `modernc.org/sqlite` 在私有临时目录只读打开，结束后删除副本，无需 SQLite 服务或 CGO。上传请求沿用 10 MiB 限制。
+浏览器 HTML 由 `golang.org/x/net/html` 分词，支持省略结束标签的 Netscape 文件和 Firefox 描述。Java 忽略导入文件的 ICON。Go 保留本站 favicon 路径及完整解码并转为 32px PNG 的内嵌位图，过滤外站地址、SVG 和默认地球占位，以便后续补全图标。OneEnv 备份由纯 Go 的 `modernc.org/sqlite` 在私有临时目录只读打开，结束后删除副本，无需 SQLite 服务或 CGO。上传请求沿用 10 MiB 限制。
 
 访问次数在 PostgreSQL 中按账号原子递增，成功响应时即可读回排序。常用书签按访问次数降序，同分按书签 ID 升序。Java 查询未指定同分顺序，响应中的 `visitNum` 仍按原契约为 0。
 

@@ -17,6 +17,7 @@ import (
 	"github.com/FleyX/bookmark/internal/bookmarks"
 	"github.com/FleyX/bookmark/internal/postgres"
 	"github.com/FleyX/bookmark/internal/site"
+	"github.com/FleyX/bookmark/internal/siteicons"
 )
 
 func main() {
@@ -86,12 +87,14 @@ func serve(ctx context.Context, release bookmark.Release) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { site.RunBackground(jobs, files, host) })
 	wg.Go(func() { activity.Run(jobs, db) })
+	wg.Go(func() { siteicons.Run(jobs, db, files, os.Getenv("BOOKMARK_ICON_ALLOW_PRIVATE") == "true") })
 	defer func() {
 		stopJobs()
 		wg.Wait()
 		activity.Flush(db)
 	}()
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+siteicons.Default, siteicons.ServeDefault)
 	mux.Handle("GET /files/public/", site.Public(files))
 	mux.Handle("/bookmark/api/", api.API{
 		PluginVersion: release.PluginVersion,

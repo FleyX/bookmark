@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/FleyX/bookmark/internal/siteicons"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -45,6 +47,7 @@ type Input struct {
 	BookmarkID               int64
 	Type                     *int
 	Path, Name, URL, IconURL *string
+	Icon                     string
 }
 
 type Move struct {
@@ -121,6 +124,10 @@ func fitsBookmark(name, url string) bool {
 
 func (s Service) Add(ctx context.Context, owner int64, in Input) (Node, error) {
 	var n Node
+	var icon string
+	if in.Type != nil && *in.Type == 0 {
+		icon = siteicons.Inline(in.Icon)
+	}
 	err := s.Mutate(ctx, owner, func(tx pgx.Tx) error {
 		if in.Path == nil || *in.Path != "" {
 			if _, err := requireFolder(ctx, tx, owner, in.Path); err != nil {
@@ -135,11 +142,12 @@ func (s Service) Add(ctx context.Context, owner int64, in Input) (Node, error) {
 			return err
 		}
 		now := time.Now().UnixMilli()
-		n = Node{Type: *in.Type, UserID: &owner, Path: *in.Path, Name: *in.Name, URL: *in.URL, IconURL: in.IconURL,
+		n = Node{Type: *in.Type, UserID: &owner, Path: *in.Path, Name: *in.Name, URL: *in.URL, IconURL: in.IconURL, Icon: icon,
 			Sort: sort, SearchKey: SearchKey(*in.Name, *in.URL), AddTime: &now, CreateTime: &now}
-		return tx.QueryRow(ctx, `INSERT INTO bookmark(user_id,path,type,name,url,sort,search_key,add_time,create_time)
-   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8) RETURNING bookmark_id`, owner, n.Path, n.Type, n.Name, n.URL, n.Sort, n.SearchKey, now).Scan(&n.ID)
+		return tx.QueryRow(ctx, `INSERT INTO bookmark(user_id,path,type,name,url,sort,search_key,add_time,create_time,icon)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8,$9) RETURNING bookmark_id`, owner, n.Path, n.Type, n.Name, n.URL, n.Sort, n.SearchKey, now, icon).Scan(&n.ID)
 	})
+	n.Icon = siteicons.Display(n.Type, n.Icon)
 	return n, err
 }
 
@@ -172,6 +180,7 @@ func (s Service) Update(ctx context.Context, owner int64, in Input) (Edit, error
 			n.SearchKey = SearchKey(n.Name, n.URL)
 		}
 		_, err = tx.Exec(ctx, `UPDATE bookmark SET name=$3,url=$4,icon=$5,search_key=$6 WHERE user_id=$1 AND bookmark_id=$2`, owner, n.ID, n.Name, n.URL, n.Icon, n.SearchKey)
+		n.Icon = siteicons.Display(kind, n.Icon)
 		return err
 	})
 	return n, err

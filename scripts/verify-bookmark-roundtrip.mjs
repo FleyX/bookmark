@@ -36,7 +36,9 @@ export async function roundtrip(java) {
     <DT><H3>空目录</H3><DL></DL></DL></DL>`);
   const initial = JSON.stringify(shape());
   const html = exportBookmarkHtml(store.totalTreeData);
-  if (html.includes(icon) === java) throw Error("Unexpected ICON handling");
+  const embedded = html.includes('ICON="data:image/png;base64,');
+  const placeholder = html.includes('ICON="/static/img/default-website-icon.svg"');
+  if (embedded === java || placeholder === java) throw Error("Unexpected ICON handling");
   const root = store.totalTreeData[""][0];
   await http.post("/bookmark/batchDelete", null, { bookmarkIdList: [], pathList: ["." + root.bookmarkId] });
   await store.treeDataCheck(true);

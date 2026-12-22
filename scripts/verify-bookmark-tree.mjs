@@ -106,14 +106,15 @@ await post("batchDelete", { pathList: [], bookmarkIdList: [root.bookmarkId] }, s
 assert.deepEqual(await snapshot(), before);
 assert.deepEqual(await snapshot(other), theirs);
 
+const placeholder = process.argv.includes("--java") ? "" : "/static/img/default-website-icon.svg";
 const edit = { bookmarkId: link.bookmarkId, type: 0 };
-assert.equal(await post("updateOne", { ...edit, name: null, url: url + "2" }), "");
+assert.equal(await post("updateOne", { ...edit, name: null, url: url + "2" }), placeholder);
 const updated = await post("updateOne?detail=true", { ...edit, name: "学习资料", url: null });
 assert.deepEqual(updated, {
   bookmarkId: link.bookmarkId,
   name: "学习资料",
   url: url + "2",
-  icon: "",
+  icon: placeholder,
   searchKey: "学习资料||xuexiziliao||xxzl||" + url.slice(0, 50),
 });
 assert.equal((await snapshot()).treeData[moved][0].searchKey, updated.searchKey);

@@ -98,6 +98,12 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET /user/version", "GET /bookmark/currentUser", "GET /bookmark/currentUser/snapshot", "GET /bookmark/currentUser/path",
 		"PUT /bookmark", "POST /bookmark/updateOne", "POST /bookmark/moveNode", "POST /bookmark/batchDelete":
 		write(w, outcome(a.bookmarkRequest(w, r, resource, user.ID)))
+	case "POST /bookmark/updateCurrentUserIcon", "POST /user/updateAllUserIcon":
+		if a.Bookmarks == nil {
+			w.WriteHeader(http.StatusNotImplemented)
+			return
+		}
+		write(w, outcome(nil, a.Bookmarks.RefreshIcons(r.Context(), user.ID, access == admin)))
 	case "GET /common/config/global":
 		write(w, a.config(r.Context()))
 	case "GET /user/loginStatus":

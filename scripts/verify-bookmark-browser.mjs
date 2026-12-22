@@ -86,7 +86,7 @@ const vite = await viteServer({
   root: resolve("bookmark_front"),
   cacheDir: work + "/vite",
   envFile: false,
-  server: { middlewareMode: true, hmr: false, proxy: { "/bookmark/api": { target, changeOrigin: true } } },
+  server: { middlewareMode: true, ws: false, hmr: false, proxy: { "/bookmark/api": { target, changeOrigin: true } } },
 });
 const { promise, resolve: done, reject } = Promise.withResolvers();
 const server = createServer(async (req, res) => {

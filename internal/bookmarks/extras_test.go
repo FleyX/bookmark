@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/FleyX/bookmark/internal/postgres"
+	"github.com/FleyX/bookmark/internal/siteicons"
 )
 
 const pngIcon = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -34,7 +35,7 @@ func TestHTMLImport(t *testing.T) {
 		return []byte(`<dl><dt><a href="u" add_date="123" ICON="` + pngIcon + `">` + title + `</a></dl>`)
 	}
 	nodes, err := readHTML(makeHTML(name))
-	if err != nil || len(nodes) != 1 || nodes[0].name != name || nodes[0].added != 123000 || nodes[0].icon != pngIcon {
+	if err != nil || len(nodes) != 1 || nodes[0].name != name || nodes[0].added != 123000 || nodes[0].icon == "" || nodes[0].icon != siteicons.Inline(pngIcon) {
 		t.Fatalf("wrong link: %v", err)
 	}
 	if _, err = readHTML(makeHTML(name + "x")); err != Error("书签名称超过 2000 个字符") {
@@ -47,14 +48,17 @@ func TestHTMLImport(t *testing.T) {
 		"/files/public/favicon/%2e%2e/bad.png",
 		"data:image/svg+xml;base64,PHN2Zy8+",
 		"data:image/png;base64,PHN2Zy8+",
+		pngIcon[:50],
+		strings.Replace(pngIcon, "image/png", "image/jpeg", 1),
 	} {
 		if importedIcon(icon) != "" {
 			t.Errorf("accepted %s", icon)
 		}
 	}
-	local := "/files/public/favicon/ex/example.invalid.png"
-	if importedIcon(local) != local {
-		t.Fatal("lost local favicon")
+	for _, local := range []string{"/files/public/favicon/ex/example.invalid.png", "/files/public/site-icons/abc.png"} {
+		if importedIcon(local) != local {
+			t.Fatal("lost local favicon")
+		}
 	}
 }
 
@@ -132,7 +136,7 @@ func TestPostgresExtras(t *testing.T) {
 	}
 	wg.Wait()
 	snap, err := s.Snapshot(ctx, owner)
-	if err != nil || snap.Version != 2 || len(snap.Tree[""]) != 24 || snap.Tree[""][0].Icon != pngIcon {
+	if err != nil || snap.Version != 2 || len(snap.Tree[""]) != 24 || snap.Tree[""][0].Icon != siteicons.Inline(pngIcon) {
 		t.Fatal("duplicate or missing links", err)
 	}
 	id := snap.Tree[""][0].ID

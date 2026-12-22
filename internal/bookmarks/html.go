@@ -2,15 +2,14 @@ package bookmarks
 
 import (
 	"bytes"
-	"encoding/base64"
 	"io"
-	"net/http"
 	"path"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/FleyX/bookmark/internal/siteicons"
 	"golang.org/x/net/html"
 )
 
@@ -22,31 +21,16 @@ func importedIcon(value string) string {
 	if len(value) > 1<<20 {
 		return ""
 	}
-	if strings.HasPrefix(value, "/files/public/favicon/") && path.Clean(value) == value && !strings.ContainsAny(value, "%?#\\") {
+	if (strings.HasPrefix(value, "/files/public/favicon/") || strings.HasPrefix(value, "/files/public/site-icons/")) && path.Clean(value) == value && !strings.ContainsAny(value, "%?#\\") {
 		switch strings.ToLower(path.Ext(value)) {
 		case ".png", ".ico", ".jpg", ".jpeg", ".webp", ".gif":
 			return value
 		}
 	}
-	header, payload, ok := strings.Cut(value, ",")
-	if !ok {
+	if !strings.HasPrefix(strings.ToLower(value), "data:image/") {
 		return ""
 	}
-	b, err := base64.StdEncoding.DecodeString(payload)
-	if err != nil {
-		return ""
-	}
-	mime := http.DetectContentType(b)
-	if mime == "image/x-icon" && strings.EqualFold(header, "data:image/vnd.microsoft.icon;base64") {
-		return value
-	}
-	switch mime {
-	case "image/png", "image/jpeg", "image/webp", "image/gif", "image/x-icon":
-		if strings.EqualFold(header, "data:"+mime+";base64") {
-			return value
-		}
-	}
-	return ""
+	return siteicons.Inline(value)
 }
 
 func importTime(seconds int64) int64 {

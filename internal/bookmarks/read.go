@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/FleyX/bookmark/internal/siteicons"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -101,6 +103,7 @@ func tree(ctx context.Context, db reader, owner int64) (Tree, error) {
 		if err := rows.Scan(&n.ID, &n.Path, &n.Type, &n.Name, &n.URL, &n.Icon, &n.Sort, &n.SearchKey); err != nil {
 			return nil, err
 		}
+		n.Icon = siteicons.Display(n.Type, n.Icon)
 		t[n.Path] = append(t[n.Path], n)
 	}
 	return t, rows.Err()
@@ -132,6 +135,7 @@ func (s Service) List(ctx context.Context, owner int64, path *string) ([]Node, e
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Node, error) {
 		var n Node
 		err := row.Scan(&n.ID, &n.Path, &n.Type, &n.Name, &n.URL, &n.Icon, &n.Sort)
+		n.Icon = siteicons.Display(n.Type, n.Icon)
 		return n, err
 	})
 }
