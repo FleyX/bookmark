@@ -14,6 +14,7 @@ import (
 
 	"github.com/FleyX/bookmark"
 	"github.com/FleyX/bookmark/internal/api"
+	"github.com/FleyX/bookmark/internal/bookmarks"
 	"github.com/FleyX/bookmark/internal/postgres"
 	"github.com/FleyX/bookmark/internal/site"
 )
@@ -97,6 +98,7 @@ func serve(ctx context.Context, release bookmark.Release) error {
 		Files:         files,
 		Activity:      activity,
 		Accounts:      accountService,
+		Bookmarks:     &bookmarks.Service{DB: db},
 		GlobalConfig: func(ctx context.Context) (map[string]string, error) {
 			return postgres.GlobalConfig(ctx, db)
 		},

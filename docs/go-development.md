@@ -1,6 +1,6 @@
 # Go 后端本地开发与 1.6.0 对照
 
-当前阶段可独立启动 API，验证 PostgreSQL 生命周期、全局配置、账号、会话与个人中心的 HTTP 契约。普通启动只需要 PostgreSQL，不加载根目录环境文件，不连接 MySQL、Redis 或外部图标服务。只有手动执行[存量站点迁移预检](#存量站点迁移预检)时才需要连接 MySQL。请使用独立的空数据库和空闲端口。Java 站点、Compose、发布镜像和 `start-local.sh` 仍沿用[现有开发流程](development.md)。
+当前阶段可独立启动 API，验证 PostgreSQL 生命周期、全局配置、账号、会话、个人中心与书签树的 HTTP 契约。普通启动只需要 PostgreSQL，不加载根目录环境文件，不连接 MySQL、Redis 或外部图标服务。只有手动执行[存量站点迁移预检](#存量站点迁移预检)时才需要连接 MySQL。请使用独立的空数据库和空闲端口。Java 站点、Compose、发布镜像和 `start-local.sh` 仍沿用[现有开发流程](development.md)。
 
 ## 构建和启动
 
@@ -44,6 +44,12 @@ Go 直接读取进程环境，沿用集成镜像和 Java 部署配置中的变�
 - `BOOKMARK_BING_HOST` 未设置时使用 `https://cn.bing.com`，设为空字符串可关闭下载，继续使用已有背景。启动后异步获取每日一图，随后每两小时及本地午夜刷新，下载失败保留上次的 `/files/public/bing.jpg`。全局配置读取数据库中的本站业务值，插件版本由构建时嵌入的发布文件提供。
 - 通过鉴权的非公共请求按账号记录最近活动，每五分钟批量写入 PostgreSQL，正常停服时再写入一次。进程异常退出可能丢失上次写入后的活动时间。反馈、公告已读状态和个人搜索设置在请求内持久化。
 - 完成 Java 对照构建后，在仓库根目录运行 `python3 scripts/verify-go-profile.py`。脚本使用 Python 标准库、本地背景替身、随机回环端口和一次性容器，对照 Java 1.6.0 与 PostgreSQL 16、17、18 上的 Go 服务，验证个人信息、头像、搜索引擎、公告、反馈、全局配置及 Go 重启后的持久化。换邮箱成功路径和过期链接使用下方 PostgreSQL 矩阵的邮件替身验证。
+
+## 个人书签树和检索
+
+- 同一用户的树写入先锁定账号行，在一个事务中完成变更并递增版本。整树快照在可重复读事务中返回同一时点的用户 ID、版本和树。网页与插件继续按目录路径和完整 URL 检索。
+- Go 标准库没有汉字转拼音功能，使用纯 Go 本地字典 `github.com/mozillazg/go-pinyin` 生成全拼和首字母，沿用 `标题小写||全拼||首字母||URL 前缀` 格式。多音字按字典首读音处理。对照样本「重庆银行音乐」在 Java 1.6.0 为 `chongqingyinhangyinyue||cqyhyy`，Go 为 `zhongqingyinxingyinle||zqyxyl`。
+- 安装 Firefox、Node.js 和网页依赖（在 `bookmark_front` 执行 `pnpm install --frozen-lockfile`）后，在仓库根目录运行 `bash scripts/verify-bookmark-tree.sh`。脚本在 PostgreSQL 16、17、18 上验证接口、并发和回滚，在 18 上用 Firefox 验证网页缓存与侧栏检索逻辑。对照 Java 时运行 `bash scripts/verify-bookmark-tree.sh --java http://127.0.0.1:端口`，只传入一次性测试站点，脚本会注册用户并写入数据。Java 的 `urlIconAddress` 应指向只返回失败的本地替身，避免真实网络请求及异步图标更新干扰版本断言。
 
 ## 数据库生命周期
 

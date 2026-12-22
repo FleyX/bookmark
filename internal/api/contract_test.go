@@ -66,6 +66,10 @@ func checkContract(t *testing.T, origin, token, pluginVersion string) {
 	}{
 		{"global", "GET", "/common/config/global", "", "", fmt.Sprintf(`{"code":1,"message":null,"data":{"proxyExist":false,"bingImgSrc":"/files/public/bing.jpg","map":{"pluginVersion":%q,"githubClientId":""}}}`, pluginVersion)},
 		{"wrong method", "POST", "/common/config/global", "", "", unauthenticated},
+		{"private tree", "GET", "/bookmark/currentUser/snapshot", "", "", unauthenticated},
+		{"private version", "GET", "/user/version", "", "", unauthenticated},
+		{"private add", "PUT", "/bookmark", "{}", "", unauthenticated},
+		{"private move", "POST", "/bookmark/moveNode", "{}", "invalid", unauthenticated},
 		{"missing token", "GET", "/user/loginStatus", "", "", unauthenticated},
 		{"invalid token", "GET", "/user/manage/page", "", "invalid", unauthenticated},
 		{"malformed JSON", "POST", "/user/resetPassword", "{", "", `{"code":0,"message":"服务器异常","data":null}`},

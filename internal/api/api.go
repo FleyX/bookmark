@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/FleyX/bookmark/internal/accounts"
+	"github.com/FleyX/bookmark/internal/bookmarks"
 	"github.com/FleyX/bookmark/internal/site"
 )
 
@@ -24,6 +25,7 @@ type API struct {
 	PluginVersion string
 	GlobalConfig  func(context.Context) (map[string]string, error)
 	Accounts      *accounts.Service
+	Bookmarks     *bookmarks.Service
 	Authenticate  func(context.Context, string) (*User, error)
 }
 
@@ -93,6 +95,9 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"GET /searchEngine/list", "POST /searchEngine/insert", "POST /searchEngine/edit", "POST /searchEngine/delete", "POST /searchEngine/setChecked",
 		"PUT /feedback", "GET /announce/user", "POST /announce/user/read":
 		write(w, outcome(a.profileRequest(w, r, resource, user.ID)))
+	case "GET /user/version", "GET /bookmark/currentUser", "GET /bookmark/currentUser/snapshot", "GET /bookmark/currentUser/path",
+		"PUT /bookmark", "POST /bookmark/updateOne", "POST /bookmark/moveNode", "POST /bookmark/batchDelete":
+		write(w, outcome(a.bookmarkRequest(w, r, resource, user.ID)))
 	case "GET /common/config/global":
 		write(w, a.config(r.Context()))
 	case "GET /user/loginStatus":
@@ -152,6 +157,10 @@ func (a API) config(ctx context.Context) Result {
 func outcome(data any, err error) Result {
 	if err == nil {
 		return Success(data)
+	}
+	var treeError bookmarks.Error
+	if errors.As(err, &treeError) {
+		return Failure(0, treeError.Error())
 	}
 	var business *accounts.Error
 	if errors.As(err, &business) {
