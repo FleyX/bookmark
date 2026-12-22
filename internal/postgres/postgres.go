@@ -1,0 +1,142 @@
+package postgres
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"fmt"
+	"io/fs"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Open only configures the connection pool. Migration preflight must be able
+// to inspect an empty database without initializing a new site.
+func Open(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	if strings.TrimSpace(dsn) == "" {
+		return nil, errors.New("缺少 BOOKMARK_DATABASE_URL")
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		// Parse errors can include the complete connection string.
+		return nil, errors.New("BOOKMARK_DATABASE_URL 格式无效")
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = "public"
+	return pgxpool.NewWithConfig(ctx, cfg)
+}
+
+func checkVersion(number int) error {
+	if number < 160000 {
+		return fmt.Errorf("需要 PostgreSQL 16 或更高版本，当前主版本为 %d", number/10000)
+	}
+	return nil
+}
+
+//go:embed migrations/*.sql
+var migrations embed.FS
+
+// Initialize commits the entire upgrade before the caller opens a listener.
+func Initialize(ctx context.Context, db *pgxpool.Pool) error {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return errors.New("无法连接 PostgreSQL，请检查数据库地址和凭据")
+	}
+	defer tx.Rollback(ctx)
+
+	var number int
+	if err := tx.QueryRow(ctx, "SELECT current_setting('server_version_num')::int").Scan(&number); err != nil {
+		return err
+	}
+	if err := checkVersion(number); err != nil {
+		return err
+	}
+
+	// Serialize bootstrap even when there is no table to lock yet.
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(70616001)"); err != nil {
+		return err
+	}
+	version, err := currentVersion(ctx, tx)
+	if err != nil {
+		return err
+	}
+	files, err := migrations.ReadDir("migrations")
+	if err != nil {
+		return err
+	}
+	if version > len(files) {
+		return fmt.Errorf("数据库版本 V%d 高于程序支持的 V%d", version, len(files))
+	}
+	for next := version + 1; next <= len(files); next++ {
+		names, err := fs.Glob(migrations, fmt.Sprintf("migrations/V%d__*.sql", next))
+		if err != nil || len(names) != 1 {
+			return fmt.Errorf("数据库迁移 V%d 缺失或重复", next)
+		}
+		sql, err := migrations.ReadFile(names[0])
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, string(sql)); err != nil {
+			return fmt.Errorf("执行 V%d 失败: %w", next, err)
+		}
+		if _, err := tx.Exec(ctx, "UPDATE site_state SET schema_version = $1", next); err != nil {
+			return err
+		}
+	}
+	// Detect missing tables/columns even on a restart with no pending SQL.
+	if _, err := tx.Exec(ctx, "SELECT code, value, description FROM global_config LIMIT 0"); err != nil {
+		return fmt.Errorf("全局配置表不完整: %w", err)
+	}
+	return tx.Commit(ctx)
+}
+
+// Only an empty database may lack site_state. A missing row or any status
+// other than ready must never fall through to new-site initialization.
+func currentVersion(ctx context.Context, tx pgx.Tx) (int, error) {
+	var initialized bool
+	if err := tx.QueryRow(ctx, "SELECT to_regclass('public.site_state') IS NOT NULL").Scan(&initialized); err != nil {
+		return 0, err
+	}
+	if !initialized {
+		var occupied bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS (
+            SELECT FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+        )`).Scan(&occupied)
+		if err != nil {
+			return 0, err
+		}
+		if occupied {
+			return 0, errors.New("非空数据库缺少站点状态，拒绝初始化")
+		}
+		return 0, nil
+	}
+	var version int
+	var status string
+	err := tx.QueryRow(ctx, "SELECT schema_version, status FROM site_state WHERE singleton FOR UPDATE").Scan(&version, &status)
+	if err != nil || version < 1 {
+		return 0, errors.New("站点状态缺失或无效")
+	}
+	if status != "ready" {
+		return 0, errors.New("存量站点迁移未完成，拒绝启动")
+	}
+	return version, nil
+}
+
+func GlobalConfig(ctx context.Context, db *pgxpool.Pool) (map[string]string, error) {
+	rows, err := db.Query(ctx, "SELECT code, value FROM global_config")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	values := make(map[string]string)
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		values[key] = value
+	}
+	return values, rows.Err()
+}

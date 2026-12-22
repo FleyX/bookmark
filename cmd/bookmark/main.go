@@ -1,0 +1,84 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/FleyX/bookmark"
+	"github.com/FleyX/bookmark/internal/api"
+	"github.com/FleyX/bookmark/internal/postgres"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(ctx context.Context) error {
+	release, err := bookmark.ReleaseVersion()
+	if err != nil {
+		return err
+	}
+	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	db, err := postgres.Open(startup, os.Getenv("BOOKMARK_DATABASE_URL"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := postgres.Initialize(startup, db); err != nil {
+		return err
+	}
+	cancel()
+
+	addr := os.Getenv("BOOKMARK_LISTEN")
+	if addr == "" {
+		addr = "127.0.0.1:18088"
+	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/bookmark/api/", api.API{
+		PluginVersion: release.PluginVersion,
+		GlobalConfig: func(ctx context.Context) (map[string]string, error) {
+			return postgres.GlobalConfig(ctx, db)
+		},
+	})
+	server := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	log.Printf("已监听 http://%s", listener.Addr())
+	select {
+	case err := <-done:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		timeout, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if err := server.Shutdown(timeout); err != nil {
+			_ = server.Close()
+			return err
+		}
+		return nil
+	}
+}

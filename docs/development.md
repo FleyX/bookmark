@@ -2,6 +2,8 @@
 
 [贡献指南](../CONTRIBUTING.md) · [术语](../CONTEXT.md) · [架构决策](adr/) · [正式发布](release-workflow.md)
 
+Go API 的独立构建、启动、PostgreSQL 矩阵和 HTTP 对照见 [Go 后端本地开发](go-development.md)。以下步骤适用于 Java 对照站点和前端。
+
 准备 Git、Bash、JDK 25、Maven 3.9、Node.js 24、pnpm（工作流使用 12.21.0）、zip 和 unzip。临时文件放在项目内，以下命令从仓库根目录运行。
 
 ```bash
