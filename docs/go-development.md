@@ -100,11 +100,24 @@ unset token
 
 对照按 JSON 字段和值比较，区分键缺失和显式 null。虽然 Java YAML 声明 non_null，1.6.0 的 JacksonConfiguration 实际调用 JsonUtil.configMapper 设置 ALWAYS。实测全局配置成功时包含 `"message":null`，无数据成功和错误响应保留 `"data":null`。五种业务码均返回 HTTP 200。
 
-矩阵在每个受支持版本上创建隔离账号，验证管理员初始化、1.6.0 凭据、独立网页登录和插件授权、登录失败限制、禁用和删除、注销、改密及重置后重启。邮件与 GitHub 通过进程内替身验证，包含并发消费验证码、过期及重复验证、绑定和首次授权，无需配置真实外部服务。管理员 URL 已校验权限，具体管理业务尚未接入，授权后暂返回 HTTP 501。首页 Pin 目前按空站返回空列表。
+矩阵在每个受支持版本上创建隔离账号，验证管理员初始化、1.6.0 凭据、独立网页登录和插件授权、登录失败限制、禁用和删除、注销、改密及重置后重启。邮件与 GitHub 通过进程内替身验证，包含并发消费验证码、过期及重复验证、绑定和首次授权，无需配置真实外部服务。管理员 URL 已校验权限，具体管理业务尚未接入，授权后暂返回 HTTP 501。首页 Pin 允许匿名读取空列表，登录后只显示本人固定的书签和常用书签。
 
 另有一组会注册临时账号并修改密码的对照用例，限一次性回环站点。Java 站点使用 `BOOKMARK_TEST_JAVA=1` 仅放宽上述密码字段差异。Go 站点不要设置该变量。
 
 ```bash
 BOOKMARK_TEST_ACCOUNTS=http://127.0.0.1:18088 go test -count=1 -run '^TestLiveAccounts$' ./internal/api
 BOOKMARK_TEST_JAVA=1 BOOKMARK_TEST_ACCOUNTS=http://127.0.0.1:8088 go test -count=1 -run '^TestLiveAccounts$' ./internal/api
+```
+
+### 书签导入、Pin 与访问计数
+
+浏览器 HTML 由 `golang.org/x/net/html` 分词，支持省略结束标签的 Netscape 文件和 Firefox 描述。Java 忽略导入文件的 ICON。Go 保留本站 favicon 路径及通过类型检查的内嵌位图，过滤外站地址、SVG 和默认地球占位，以便后续补全图标。OneEnv 备份由纯 Go 的 `modernc.org/sqlite` 在私有临时目录只读打开，结束后删除副本，无需 SQLite 服务或 CGO。上传请求沿用 10 MiB 限制。
+
+访问次数在 PostgreSQL 中按账号原子递增，成功响应时即可读回排序。常用书签按访问次数降序，同分按书签 ID 升序。Java 查询未指定同分顺序，响应中的 `visitNum` 仍按原契约为 0。
+
+安装网页依赖后，使用 Node.js 24 及以上、Firefox 和 Docker 在仓库根目录运行。脚本覆盖 PostgreSQL 16、17、18，使用 Firefox 加载现有网页导出函数、HTTP 客户端和缓存，验证回导与检索。Java 对照站点应使用隔离 MySQL 和 Redis、可写的上传 `files` 子目录和本地图标替身。
+
+```bash
+bash scripts/verify-bookmark-extras.sh
+bash scripts/verify-bookmark-extras.sh --java http://127.0.0.1:18088
 ```

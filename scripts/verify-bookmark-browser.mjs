@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { createServer as viteServer } from "../bookmark_front/node_modules/vite/dist/node/index.js";
+import { roundtrip } from "./verify-bookmark-roundtrip.mjs";
 
 async function scenario(java) {
   const { pinia, loginInit, replaceSession, waitForNoLogin } = await import("/src/store/index.js");
@@ -76,6 +77,7 @@ async function scenario(java) {
   return expected;
 }
 
+const verify = process.argv.includes("--roundtrip") ? roundtrip : scenario;
 const target = process.argv[2];
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(target)) throw Error("expected isolated loopback site");
 const sidePanel = await readFile("浏览器插件/bookmarkBrowserPlugin/side-panel/search.js", "utf8");
@@ -98,7 +100,7 @@ const server = createServer(async (req, res) => {
     })()</script>`);
   } else if (req.url === "/") {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.end(`<script>${sidePanel}</script><script type="module">(${scenario})(${process.argv.includes("--java")})
+    res.end(`<script>${sidePanel}</script><script type="module">(${verify})(${process.argv.includes("--java")})
      .then(value=>fetch("/ok",{method:"POST",body:value}),err=>fetch("/error",{method:"POST",body:String(err)+" "+err.stack}));</script>`);
   } else if (req.url === "/ok" || req.url === "/error") {
     let result = "";
@@ -114,7 +116,8 @@ browser.on("error", reject);
 browser.on("exit", () => reject(Error("Firefox exited")));
 const timer = setTimeout(() => reject(Error("Firefox timeout")), 60000);
 try {
-  console.log("Firefox search and cache passed. 重庆银行音乐:", await promise);
+  const result = await promise;
+  console.log(verify === roundtrip ? result : "Firefox search and cache passed. 重庆银行音乐: " + result);
 } finally {
   clearTimeout(timer);
   server.close();

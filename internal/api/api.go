@@ -103,7 +103,13 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET /user/loginStatus":
 		write(w, Success(nil))
 	case "GET /home/pin":
-		write(w, Success([]any{})) // No bookmark data until the Pin service is installed.
+		if user == nil {
+			write(w, Success([]any{}))
+			return
+		}
+		write(w, outcome(a.Bookmarks.Home(r.Context(), user.ID)))
+	case "PUT /home/pin", "DELETE /home/pin", "POST /bookmark/visitNum", "GET /bookmark/user/popular", "POST /bookmark/uploadBookmarkFile":
+		write(w, outcome(a.bookmarkExtras(w, r, resource, user.ID)))
 	default:
 		if access == admin {
 			w.WriteHeader(http.StatusNotImplemented)
