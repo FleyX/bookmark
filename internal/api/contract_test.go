@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/FleyX/bookmark"
+	"github.com/FleyX/bookmark/internal/accounts"
 	"github.com/FleyX/bookmark/internal/api"
 )
 
@@ -25,6 +26,7 @@ func TestContract(t *testing.T) {
 	}
 	server := httptest.NewServer(api.API{
 		PluginVersion: version.PluginVersion,
+		Accounts:      &accounts.Service{},
 		GlobalConfig: func(context.Context) (map[string]string, error) {
 			return map[string]string{"pluginVersion": "0.1"}, nil
 		},

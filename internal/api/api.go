@@ -4,23 +4,23 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
-	"regexp"
+	"strings"
+
+	"github.com/FleyX/bookmark/internal/accounts"
 )
 
 const prefix = "/bookmark/api"
 
-type User struct {
-	ID    int64
-	Admin bool
-}
+type User = accounts.User
 
 type API struct {
 	PluginVersion string
 	GlobalConfig  func(context.Context) (map[string]string, error)
-	// Until a session provider is installed, every request is anonymous.
-	Authenticate func(context.Context, string) (*User, error)
+	Accounts      *accounts.Service
+	Authenticate  func(context.Context, string) (*User, error)
 }
 
 // Java's JacksonConfiguration uses JsonUtil.Include.ALWAYS, including for
@@ -57,41 +57,64 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if method == http.MethodHead {
 		method = http.MethodGet
 	}
-	resource := method + " " + r.URL.Path
-	switch resource {
-	case "GET " + prefix + "/common/config/global":
-		write(w, a.config(r.Context()))
-		return
-	case "POST " + prefix + "/user/resetPassword":
-		validateResetPassword(w, r)
-		return
-	}
-
+	resource := method + " " + strings.TrimPrefix(r.URL.Path, prefix)
 	var user *User
-	if token := r.Header.Get("jwt-token"); token != "" && a.Authenticate != nil {
+	token := r.Header.Get("jwt-token")
+	authenticate := a.Authenticate
+	if authenticate == nil && a.Accounts != nil {
+		authenticate = a.Accounts.Authenticate
+	}
+	if token != "" && authenticate != nil {
 		var err error
-		user, err = a.Authenticate(r.Context(), token)
+		user, err = authenticate(r.Context(), token)
 		if err != nil {
 			write(w, Failure(0, "服务器异常"))
 			return
 		}
 	}
-	if user == nil {
+	access := permissions[resource]
+	if access != public && user == nil {
 		write(w, Failure(-1, "您尚未登录"))
 		return
 	}
+	if access == admin && !user.Admin {
+		write(w, Failure(-3, "无权限访问"))
+		return
+	}
 	switch resource {
-	case "GET " + prefix + "/user/loginStatus":
+	case "GET /common/config/global":
+		write(w, a.config(r.Context()))
+	case "GET /user/loginStatus":
 		write(w, Success(nil))
-	case "GET " + prefix + "/user/manage/page":
-		if !user.Admin {
-			write(w, Failure(-3, "无权限访问"))
+	case "GET /home/pin":
+		write(w, Success([]any{})) // No bookmark data until the Pin service is installed.
+	default:
+		if access == admin {
+			w.WriteHeader(http.StatusNotImplemented)
 			return
 		}
-		w.WriteHeader(http.StatusNotImplemented)
-	default:
-		http.NotFound(w, r)
+		a.accountRequest(w, r, resource, user, token)
 	}
+}
+
+// Unlisted routes require authentication. Keep method and path together,
+// including the administrator operations implemented in later modules.
+type accessLevel int
+
+const (
+	public accessLevel = iota + 1
+	admin
+)
+
+var permissions = map[string]accessLevel{
+	"PUT /user": public, "POST /user/login": public, "GET /user/authCode": public,
+	"POST /user/resetPassword": public, "POST /user/oAuthLogin": public,
+	"GET /baseInfo/verifyEmail": public, "GET /common/config/global": public, "GET /home/pin": public,
+	"GET /user/manage/page": admin, "GET /user/manage/detail": admin,
+	"PUT /user/manage": admin, "POST /user/manage": admin, "POST /user/manage/status": admin,
+	"POST /user/manage/admin": admin, "POST /user/manage/resetPassword": admin,
+	"DELETE /user/manage": admin, "POST /user/updateAllUserIcon": admin,
+	"POST /user/dealAllUserBookmark": admin, "POST /bookmark/allPinyinCreate": admin,
 }
 
 type globalConfig struct {
@@ -106,26 +129,94 @@ func (a API) config(ctx context.Context) Result {
 		return Failure(0, "服务器异常")
 	}
 	values["pluginVersion"] = a.PluginVersion
+	config := globalConfig{BingImgSrc: "/files/public/bing.jpg", Map: values}
 	values["githubClientId"] = ""
-	return Success(globalConfig{BingImgSrc: "/files/public/bing.jpg", Map: values})
+	if a.Accounts != nil {
+		values["githubClientId"] = a.Accounts.GitHub.ClientID
+		config.ProxyExist = a.Accounts.GitHub.ProxyEnabled
+	}
+	return Success(config)
 }
 
-var passwordPattern = regexp.MustCompile(`^\w{6,18}$`)
+func outcome(data any, err error) Result {
+	if err == nil {
+		return Success(data)
+	}
+	var business *accounts.Error
+	if errors.As(err, &business) {
+		return Failure(business.Code, business.Message)
+	}
+	return Failure(0, "服务器异常")
+}
 
-// Preserve the input boundary of UserServiceImpl.resetPassword. Account
-// changes require the verification-code and session services.
-func validateResetPassword(w http.ResponseWriter, r *http.Request) {
+func (a API) accountRequest(w http.ResponseWriter, r *http.Request, resource string, user *User, token string) {
+	ctx := r.Context()
+	s := a.Accounts
 	var body *struct {
-		Password string `json:"password"`
+		Username, Email, Str, AuthCode, Code string
+		Password, Type                       *string
+		OldPassword                          *string
+		RememberMe                           bool
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 10<<20))
-	if decoder.Decode(&body) != nil || body == nil || decoder.Decode(new(any)) != io.EOF {
-		write(w, Failure(0, "服务器异常"))
+	switch resource {
+	case "PUT /user", "POST /user/login", "POST /user/oAuthLogin", "POST /user/resetPassword",
+		"POST /user/checkPassword", "POST /baseInfo/password", "POST /baseInfo/email":
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 10<<20))
+		if decoder.Decode(&body) != nil || body == nil || decoder.Decode(new(any)) != io.EOF {
+			write(w, Failure(0, "服务器异常"))
+			return
+		}
+	}
+	var password string
+	if body != nil && body.Password != nil {
+		password = *body.Password
+	}
+	if s == nil {
+		http.NotFound(w, r)
 		return
 	}
-	if !passwordPattern.MatchString(body.Password) {
-		write(w, Failure(-2, "密码为6-18位数字、字母或下划线"))
+	var data any
+	var err error
+	switch resource {
+	case "PUT /user":
+		data, err = s.Register(ctx, body.Username, body.Email, password)
+	case "POST /user/login":
+		data, err = s.Login(ctx, body.Str, password, body.RememberMe)
+	case "POST /user/oAuthLogin":
+		kind := "null"
+		if body.Type != nil {
+			kind = *body.Type
+		}
+		data, err = s.OAuth(ctx, kind, body.Code, body.RememberMe)
+	case "GET /user/authCode":
+		err = s.SendCode(ctx, r.URL.Query().Get("email"))
+	case "POST /user/resetPassword":
+		err = s.ResetPassword(ctx, body.Email, password, body.AuthCode)
+	case "GET /baseInfo/verifyEmail":
+		err = s.VerifyEmail(ctx, r.URL.Query().Get("secret"))
+	case "POST /user/checkPassword":
+		if body.Password == nil {
+			write(w, Failure(0, "服务器异常"))
+			return
+		}
+		data, err = s.CheckPassword(ctx, user.ID, password)
+	case "POST /baseInfo/password":
+		var old string
+		if body.OldPassword != nil {
+			old = *body.OldPassword
+		}
+		err = s.ChangePassword(ctx, user.ID, old, password)
+	case "POST /baseInfo/email":
+		err = s.UpdateEmail(ctx, user.ID, body.OldPassword, body.Email)
+	case "GET /user/currentUserInfo":
+		data, err = s.Profile(ctx, user.ID)
+	case "POST /user/logout":
+		err = s.Logout(ctx, token)
+	case "POST /user/pluginSession":
+		data, err = s.PluginSession(ctx, user.ID, token)
+	default:
+		http.NotFound(w, r)
 		return
 	}
-	w.WriteHeader(http.StatusNotImplemented)
+	write(w, outcome(data, err))
 }

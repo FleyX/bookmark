@@ -1,6 +1,6 @@
 # Go 后端本地开发与 1.6.0 对照
 
-当前阶段可独立启动 API，验证 PostgreSQL 生命周期、全局配置和 HTTP 契约。Java 站点、Compose、发布镜像和 `start-local.sh` 仍沿用[现有开发流程](development.md)。普通启动只需要 PostgreSQL，不加载根目录环境文件，不连接 MySQL、Redis 或外部图标服务。请使用独立的空数据库和空闲端口。
+当前阶段可独立启动 API，验证 PostgreSQL 生命周期、全局配置、账号和会话的 HTTP 契约。普通启动只需要 PostgreSQL，不加载根目录环境文件，不连接 MySQL、Redis 或外部图标服务。只有手动执行[存量站点迁移预检](#存量站点迁移预检)时才需要连接 MySQL。请使用独立的空数据库和空闲端口。Java 站点、Compose、发布镜像和 `start-local.sh` 仍沿用[现有开发流程](development.md)。
 
 ## 构建和启动
 
@@ -20,10 +20,22 @@ pg=$(docker run -d --rm --tmpfs /var/lib/postgresql -p 127.0.0.1::5432 \
 until docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres -d bookmark; do sleep 1; done
 export BOOKMARK_DATABASE_URL="postgres://postgres:local-only@$(docker port "$pg" 5432/tcp)/bookmark?sslmode=disable"
 export BOOKMARK_LISTEN=127.0.0.1:18088
+# 仅用于上述隔离站点。生产环境应单独生成并妥善保存密钥。
+export JWT_SECRET=local-test-signing-key INITIAL_ADMIN_PASSWORD=Local_123
 "$TMPDIR/bookmark"
 ```
 
 另开终端运行 `curl -fsS http://127.0.0.1:18088/bookmark/api/common/config/global`，确认 `code` 为 1。按 Ctrl+C 或发送 SIGTERM 停服，在原终端再次运行 `"$TMPDIR/bookmark"` 可复用数据。测试结束后停服并运行 `docker stop "$pg"`，上述临时库随容器销毁。监听地址默认是 `127.0.0.1:18088`，可设为 `127.0.0.1:0` 让系统分配端口，实际地址见日志。
+
+## 账号与会话配置
+
+Go 直接读取进程环境，沿用集成镜像和 Java 部署配置中的变量名。当前阶段没有切换 Compose、入口脚本或 Java 服务。
+
+- 普通启动需要非空的 `JWT_SECRET`。同一站点重启应沿用密钥。首次启动无用户时，需要设置 `INITIAL_ADMIN_PASSWORD`，由 6 到 18 位字母、数字或下划线组成，创建的用户名为 `admin`，邮箱为 `admin@example.com`。登录后请修改密码和邮箱。已有账号时不会覆盖密码或授予管理员权限，初始化后可清空该变量。
+- GitHub 登录使用 `GITHUB_CLIENT_ID` 和 `GITHUB_SECRET`。网页回调路径为 `/public/oauth/github`。如需出站 HTTP 代理，同时设置 `PROXY_IP`（主机名或 IP，不带协议）和 `PROXY_PORT`（1 至 65535）。换取令牌和获取用户资料均通过该代理，连接失败时不会回退直连。两项均非空但端口无效时拒绝启动。任一项为空时沿用 Go 默认 HTTP 传输行为。全局配置仅公开 GitHub 客户端 ID 和显式代理是否启用（`proxyExist`），不返回密钥、代理地址或端口。
+- 找回密码与换邮箱使用 `SMTP_HOST`、`SMTP_PORT`、`SMTP_USERNAME` 和 `SMTP_PASSWORD`。用户名兼作发件邮箱。默认 465 端口使用隐式 TLS，其他端口要求 STARTTLS。换邮箱还需设置包含协议及非默认端口的公开站点地址 `BOOKMARK_HOST`，确认页为 `/public/verifyEmail?key=…`。未配置邮件时不会启用固定验证码。
+- `jwt-token` 继续传递带有字符串 `userId` 和秒级 `exp` 的 JWT。短会话 2 小时，注册及记住登录为 300 天。插件会话继承原到期时间，独立退出。服务端按完整令牌的 SHA-256 摘要查询会话，实时校验账号状态与管理员身份。重置密码同时撤销该账号的全部会话，个人中心正常改密沿用原登录态。连续输错 5 次后，同一登录标识锁定 30 分钟。验证码有效期 15 分钟，换邮箱链接有效期 24 小时，重新申请会替换旧值。
+- 支持直接校验 Java 1.6.0 保存的密码。新设密码使用独立随机盐和 PBKDF2-HMAC-SHA256。**安全兼容差异**为 `GET /user/currentUserInfo` 保留 `password` 字符串键并固定返回空串，避免像 1.6.0 一样向客户端返回凭据哈希。客户端仍可通过 `noPassword` 判断是否设置了密码。
 
 ## 数据库生命周期
 
@@ -74,4 +86,11 @@ unset token
 
 对照按 JSON 字段和值比较，区分键缺失和显式 null。虽然 Java YAML 声明 non_null，1.6.0 的 JacksonConfiguration 实际调用 JsonUtil.configMapper 设置 ALWAYS。实测全局配置成功时包含 `"message":null`，无数据成功和错误响应保留 `"data":null`。五种业务码均返回 HTTP 200。
 
-当前 Go 二进制无会话提供方，受保护请求均按匿名处理。常规 `go test` 使用 httptest 和仅测试中注入的普通用户验证完整五种业务码，包括 -3。密码重置目前只验证输入，合法输入和已授权的用户管理查询暂返回 HTTP 501。账号会话、密码重置、用户管理和主页背景获取由后续业务工单接入。
+矩阵在每个受支持版本上创建隔离账号，验证管理员初始化、1.6.0 凭据、独立网页登录和插件授权、登录失败限制、禁用和删除、注销、改密及重置后重启。邮件与 GitHub 通过进程内替身验证，包含并发消费验证码、过期及重复验证、绑定和首次授权，无需配置真实外部服务。管理员 URL 已校验权限，具体管理业务尚未接入，授权后暂返回 HTTP 501。首页 Pin 目前按空站返回空列表。
+
+另有一组会注册临时账号并修改密码的对照用例，限一次性回环站点。Java 站点使用 `BOOKMARK_TEST_JAVA=1` 仅放宽上述密码字段差异。Go 站点不要设置该变量。
+
+```bash
+BOOKMARK_TEST_ACCOUNTS=http://127.0.0.1:18088 go test -count=1 -run '^TestLiveAccounts$' ./internal/api
+BOOKMARK_TEST_JAVA=1 BOOKMARK_TEST_ACCOUNTS=http://127.0.0.1:8088 go test -count=1 -run '^TestLiveAccounts$' ./internal/api
+```

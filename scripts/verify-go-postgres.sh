@@ -20,7 +20,8 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 go build -o "$work/bookmark" ./cmd/bookmark
 export BOOKMARK_LISTEN=127.0.0.1:0
-unset BOOKMARK_TEST_TOKEN
+unset BOOKMARK_TEST_TOKEN BOOKMARK_TEST_JAVA GITHUB_CLIENT_ID GITHUB_SECRET PROXY_IP PROXY_PORT SMTP_HOST SMTP_PORT SMTP_USERNAME SMTP_PASSWORD
+export JWT_SECRET=isolated-matrix-only INITIAL_ADMIN_PASSWORD=Admin_123 BOOKMARK_HOST=http://127.0.0.1
 
 sql() {
     docker exec -i "$container" psql -X -v ON_ERROR_STOP=1 -U postgres -d bookmark -Atq "$@"
@@ -79,14 +80,36 @@ for image in 15-alpine 16-alpine 17-alpine 18; do
         sql -c "CREATE ROLE restricted LOGIN PASSWORD 'test-only'; REVOKE CREATE ON SCHEMA public FROM PUBLIC"
         BOOKMARK_DATABASE_URL="postgres://restricted:test-only@$endpoint/bookmark?sslmode=disable" reject_start '执行 V1 失败'
         [[ $(sql -c "SELECT to_regclass('site_state') IS NULL") == t ]]
+        INITIAL_ADMIN_PASSWORD=bad reject_start INITIAL_ADMIN_PASSWORD
+        [[ $(sql -c "SELECT count(*) FROM users") == 0 ]]
+        JWT_SECRET= reject_start JWT_SECRET
         start_server
-        BOOKMARK_TEST_ORIGIN="$origin" go test -count=1 -run '^TestLiveContract$' ./internal/api
+        [[ $(sql -c "SELECT count(*) FROM users WHERE username='admin' AND is_admin") == 1 ]]
+        [[ $(sql -c "SELECT count(*) FROM search_engine") == 3 ]]
+        BOOKMARK_TEST_ACCOUNTS="$origin" go test -count=1 -run '^TestLiveAccounts$' ./internal/api
+        BOOKMARK_TEST_DB="$BOOKMARK_DATABASE_URL" BOOKMARK_TEST_STATE="$work" \
+          go test -count=1 -run '^TestPostgresAccounts$' ./internal/api
+        BOOKMARK_TEST_TOKEN=$(cat "$work/valid") BOOKMARK_TEST_ORIGIN="$origin" \
+          go test -count=1 -run '^TestLiveContract$' ./internal/api
         stop_server
         latest=$(sql -c 'SELECT schema_version FROM site_state')
-        [[ $latest -ge 2 ]]
+        [[ $latest -ge 3 ]]
+        export INITIAL_ADMIN_PASSWORD=Changed_123
         sql -c "INSERT INTO global_config(code,value) VALUES ('saved','重启保留')"
         start_server
         grep -q '重启保留' "$work/global.json"
+        for session in revoked reset disabled deleted; do
+            curl -fsS -H "jwt-token: $(cat "$work/$session")" "$origin/bookmark/api/user/loginStatus" | grep -q '"code":-1'
+        done
+        curl -fsS -H "jwt-token: $(cat "$work/valid")" "$origin/bookmark/api/user/loginStatus" | grep -q '"code":1'
+        curl -fsS -H 'Content-Type: application/json' -d '{"str":"admin","password":"Admin_123"}' \
+          "$origin/bookmark/api/user/login" | grep -q '"code":1'
+        # Existing users, even an ordinary user named admin, must never be promoted.
+        stop_server
+        sql -c "UPDATE users SET is_admin=false; UPDATE site_state SET accounts_initialized=false"
+        INITIAL_ADMIN_PASSWORD= start_server
+        [[ $(sql -c "SELECT count(*) FROM users WHERE is_admin") == 0 ]]
+        export INITIAL_ADMIN_PASSWORD=Admin_123
         stop_server
 
         # Create an actual V1 site, then interrupt before the upgrade.

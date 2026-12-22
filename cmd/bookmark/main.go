@@ -46,7 +46,15 @@ func serve(ctx context.Context, release bookmark.Release) error {
 	if err := postgres.Initialize(startup, db); err != nil {
 		return err
 	}
+	accountService, err := newAccounts(db)
+	if err != nil {
+		return err
+	}
+	if err := accountService.Initialize(startup, os.Getenv("INITIAL_ADMIN_PASSWORD")); err != nil {
+		return err
+	}
 	cancel()
+	go accountService.Cleanup(ctx)
 
 	addr := os.Getenv("BOOKMARK_LISTEN")
 	if addr == "" {
@@ -59,6 +67,7 @@ func serve(ctx context.Context, release bookmark.Release) error {
 	mux := http.NewServeMux()
 	mux.Handle("/bookmark/api/", api.API{
 		PluginVersion: release.PluginVersion,
+		Accounts:      accountService,
 		GlobalConfig: func(ctx context.Context) (map[string]string, error) {
 			return postgres.GlobalConfig(ctx, db)
 		},
