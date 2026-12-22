@@ -58,16 +58,17 @@ func (s *syncSession) apply() (any, error) {
 // V33 can retain a Chrome association after a web move out of scope.
 // The projection hides it. Do not treat that Chrome ID as a new bookmark.
 // A successful apply omitting the stale association prunes it in saveMappings.
-func (s *syncSession) checkLegacyMappings(ids []string) error {
+func (s *syncSession) checkLegacyMappings() error {
 	var outside int64
-	err := s.tx.QueryRow(s.ctx, `SELECT COALESCE(min(i.app_bookmark_id),0) FROM bookmark_sync_item i
- JOIN bookmark b ON b.user_id=i.user_id AND b.bookmark_id=i.app_bookmark_id
- WHERE i.user_id=$1 AND i.pair_id=$2 AND i.chrome_id=ANY($3)
- AND NOT starts_with(b.path||'.',$4||'.')`, s.owner, s.in.PairID, ids, s.rootPath).Scan(&outside)
+	for id, chrome := range s.mappings {
+		if _, claimed := s.parents[chrome]; claimed && s.current[id] == nil && (outside == 0 || id < outside) {
+			outside = id
+		}
+	}
 	if outside != 0 {
 		return Error("应用书签不在当前同步目录内：" + strconv.FormatInt(outside, 10))
 	}
-	return err
+	return nil
 }
 
 type applyPlan struct {

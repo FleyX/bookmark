@@ -42,6 +42,7 @@ type syncSession struct {
 	rootPath, rootTitle string
 	tree                []*SyncNode
 	current             map[int64]*SyncNode
+	mappings            map[int64]string
 	sorts               map[int64]int64
 	paths               map[int64]string
 	parents             map[string]string
@@ -183,6 +184,7 @@ func (s *syncSession) checkScope(action string) error {
 		return err
 	}
 	defer rows.Close()
+	var peers []string
 	for rows.Next() {
 		var p syncPair
 		if err := rows.Scan(&p.ProfileUUID, &p.PairID, &p.ChromeRoot, &p.Root, &p.Path); err != nil {
@@ -196,6 +198,7 @@ func (s *syncSession) checkScope(action string) error {
 		}
 		overlaps := strings.HasPrefix(p.Path+".", s.rootPath+".") || strings.HasPrefix(s.rootPath+".", p.Path+".")
 		if p.ProfileUUID == in.ProfileUUID {
+			peers = append(peers, p.PairID)
 			if p.ChromeRoot == in.ChromeRootID {
 				return Error("该 Chrome 目录已建立同步配对")
 			}
@@ -217,21 +220,29 @@ func (s *syncSession) checkScope(action string) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	var conflict bool
-	ids := make([]string, 0, len(s.parents))
-	for id := range s.parents {
-		ids = append(ids, id)
+	// The owner lock keeps the verified peer list stable. Plan for the actual
+	// array lengths so PostgreSQL can hash large ANY lists instead of testing
+	// each mapping against every submitted Chrome ID in a generic plan.
+	if len(peers) > 0 {
+		ids := make([]string, 0, len(s.parents))
+		for id := range s.parents {
+			ids = append(ids, id)
+		}
+		var conflict bool
+		err = s.tx.QueryRow(s.ctx, `SELECT EXISTS(SELECT FROM bookmark_sync_item
+ WHERE user_id=$1 AND pair_id=ANY($2::text[]) AND chrome_id=ANY($3::text[]))`,
+			pgx.QueryExecModeExec, s.owner, peers, ids).Scan(&conflict)
+		if err != nil {
+			return err
+		}
+		if conflict {
+			return Error("同步目录范围重叠，请先移开重叠目录")
+		}
 	}
-	err = s.tx.QueryRow(s.ctx, `SELECT EXISTS(SELECT FROM bookmark_sync_pair p JOIN bookmark_sync_item i USING(user_id,pair_id)
- WHERE p.user_id=$1 AND p.profile_uuid=$2 AND p.pair_id<>$3 AND p.pair_id<>COALESCE($4,'') AND i.chrome_id=ANY($5))`,
-		s.owner, in.ProfileUUID, in.PairID, in.ReplacementPairID, ids).Scan(&conflict)
-	if conflict {
-		return Error("同步目录范围重叠，请先移开重叠目录")
+	if action == "apply" {
+		return s.checkLegacyMappings()
 	}
-	if err == nil && action == "apply" {
-		return s.checkLegacyMappings(ids)
-	}
-	return err
+	return nil
 }
 
 func (s *syncSession) removePair(id string) error {
@@ -256,10 +267,36 @@ func (s *syncSession) register() error {
 
 func childPath(path string, id int64) string { return path + "." + strconv.FormatInt(id, 10) }
 
+// Read the entire pair once, including V33 mappings outside the current
+// subtree. Keep it separate from the mutable projection used during merge.
+func (s *syncSession) loadMappings() error {
+	rows, err := s.tx.Query(s.ctx, `SELECT app_bookmark_id,chrome_id FROM bookmark_sync_item
+ WHERE user_id=$1 AND pair_id=$2`, s.owner, s.in.PairID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	s.mappings = make(map[int64]string)
+	for rows.Next() {
+		var id int64
+		var chrome string
+		if err := rows.Scan(&id, &chrome); err != nil {
+			return err
+		}
+		s.mappings[id] = chrome
+	}
+	return rows.Err()
+}
+
 func (s *syncSession) loadTree() error {
-	rows, err := s.tx.Query(s.ctx, `SELECT b.bookmark_id,b.path,b.name,CASE WHEN b.type=0 THEN b.url END,b.sort,i.chrome_id
- FROM bookmark b LEFT JOIN bookmark_sync_item i ON i.user_id=b.user_id AND i.app_bookmark_id=b.bookmark_id AND i.pair_id=$3
- WHERE b.user_id=$1 AND (b.path=$2 OR b.path LIKE $2||'.%') ORDER BY b.path,b.sort,b.bookmark_id`, s.owner, s.rootPath, s.in.PairID)
+	if err := s.loadMappings(); err != nil {
+		return err
+	}
+	// path uses C collation. The half-open range covers precisely the "."
+	// prefix (next byte "/"), even in a generic plan with a parameterized root.
+	rows, err := s.tx.Query(s.ctx, `SELECT b.bookmark_id,b.path,b.name,CASE WHEN b.type=0 THEN b.url END,b.sort
+ FROM bookmark b
+ WHERE b.user_id=$1 AND (b.path=$2 OR (b.path >= $2||'.' AND b.path < $2||'/')) ORDER BY b.path,b.sort,b.bookmark_id`, s.owner, s.rootPath)
 	if err != nil {
 		return err
 	}
@@ -273,10 +310,13 @@ func (s *syncSession) loadTree() error {
 		n := new(SyncNode)
 		var path string
 		var sort int64
-		if err := rows.Scan(&n.AppID, &path, &n.Title, &n.URL, &sort, &n.ChromeID); err != nil {
+		if err := rows.Scan(&n.AppID, &path, &n.Title, &n.URL, &sort); err != nil {
 			return err
 		}
 		id := *n.AppID
+		if chrome, ok := s.mappings[id]; ok {
+			n.ChromeID = &chrome
+		}
 		s.current[id] = n
 		s.sorts[id] = sort
 		s.paths[id] = path

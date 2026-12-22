@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -272,5 +273,70 @@ func TestApplyAssociations(t *testing.T) {
 	tree, err := s.resolveTree()
 	if err != nil || *tree[0].AppID != id || *tree[0].Children[0].ChromeID != "copy" || s.current[other].ChromeID != nil {
 		t.Fatalf("resolve: %v %v", tree, err)
+	}
+}
+
+func TestMappingChanges(t *testing.T) {
+	node := func(id int64, chrome string) *SyncNode {
+		n := &SyncNode{AppID: &id}
+		if chrome != "" {
+			n.ChromeID = &chrome
+		}
+		return n
+	}
+	root := node(1, "keep")
+	root.Children = []*SyncNode{node(2, "b"), node(3, "a"), node(4, ""), node(5, "new")}
+	tree := []*SyncNode{root}
+	remove, ids, chrome := mappingChanges(map[int64]string{1: "keep", 2: "a", 3: "b", 4: "clear", 6: "outside"}, tree)
+	slices.Sort(remove)
+	if !slices.Equal(remove, []int64{2, 3, 4, 6}) || !slices.Equal(ids, []int64{2, 3, 5}) || !slices.Equal(chrome, []string{"b", "a", "new"}) {
+		t.Fatalf("remove %v, insert %v %v", remove, ids, chrome)
+	}
+	remove, ids, chrome = mappingChanges(map[int64]string{1: "keep", 2: "b", 3: "a", 5: "new"}, tree)
+	if len(remove)+len(ids)+len(chrome) != 0 {
+		t.Fatal("unchanged bindings should not be rewritten")
+	}
+}
+
+// Force a generic plan even on the first execution. A sibling
+// with the same numeric prefix must never enter the projection or its receipt.
+func TestPairingScope(t *testing.T) {
+	ctx := t.Context()
+	tx, err := pairingDB(t).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	in := SyncInput{PairID: "current", ProfileUUID: "profile", ChromeRootID: "root"}
+	s := syncSession{ctx: ctx, tx: tx, in: &in, rootPath: ".71", parents: map[string]string{"taken": "root"}}
+	if err := tx.QueryRow(ctx, `INSERT INTO users(username,email,create_time,last_login_time)
+ VALUES ('scope','scope@test.invalid',0,0) RETURNING user_id`).Scan(&s.owner); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		`INSERT INTO bookmark(bookmark_id,user_id,path,type,name,url,sort,search_key,add_time,create_time) VALUES
+ (71,$1,'',1,'root','',1,'',0,0),(710,$1,'',1,'peer','',2,'',0,0),
+ (72,$1,'.71',1,'child','',1,'',0,0),(73,$1,'.71.72',1,'inside','',1,'',0,0),
+ (74,$1,'.710',1,'outside','',1,'',0,0)`,
+		`INSERT INTO bookmark_sync_pair(pair_id,user_id,profile_uuid,chrome_root_id,app_root_bookmark_id,create_time,update_time)
+ VALUES ('peer',$1,'profile','other',710,0,0)`,
+		`INSERT INTO bookmark_sync_item VALUES ($1,'peer',74,'taken',0)`,
+	} {
+		if _, err := tx.Exec(ctx, query, s.owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(ctx, "SET LOCAL plan_cache_mode=force_generic_plan"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.loadTree(); err != nil || len(s.current) != 2 || s.current[72] == nil || s.current[73] == nil {
+		t.Fatalf("scope %v: %v", s.current, err)
+	}
+	if err := s.checkScope("apply"); err != Error("同步目录范围重叠，请先移开重叠目录") {
+		t.Fatalf("accepted a peer binding: %v", err)
+	}
+	in.ProfileUUID = "different"
+	if err := s.checkScope("apply"); err != nil {
+		t.Fatal(err)
 	}
 }

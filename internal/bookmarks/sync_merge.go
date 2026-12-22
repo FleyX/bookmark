@@ -145,29 +145,47 @@ func (s *syncSession) insertNode(n *SyncNode, path string, sort int64) error {
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8) RETURNING bookmark_id`, s.owner, path, kind, n.Title, url, sort, search, time.Now().UnixMilli()).Scan(&n.AppID)
 }
 
-// Keep creation times on retry. Remove stale bindings before inserting
-// replacements so swaps cannot violate either side of the one-to-one key.
+// The owner lock covers loading the original bindings and writing the
+// replacement. Cascaded deletes of obsolete rows are safe to repeat.
 func (s *syncSession) saveMappings(tree []*SyncNode) error {
-	ids := []int64{}
-	chrome := []string{}
+	// Keep creation times and remove stale bindings before inserting
+	// replacements so swaps cannot violate either one-to-one key.
+	remove, ids, chrome := mappingChanges(s.mappings, tree)
+	if len(remove) > 0 {
+		_, err := s.tx.Exec(s.ctx, `DELETE FROM bookmark_sync_item
+ WHERE user_id=$1 AND pair_id=$2 AND app_bookmark_id=ANY($3)`, s.owner, s.in.PairID, remove)
+		if err != nil {
+			return err
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := s.tx.Exec(s.ctx, `INSERT INTO bookmark_sync_item(user_id,pair_id,app_bookmark_id,chrome_id,create_time)
+ SELECT $1,$2,id,cid,$5 FROM unnest($3::bigint[],$4::text[]) AS m(id,cid)`, s.owner, s.in.PairID, ids, chrome, time.Now().UnixMilli())
+	return err
+}
+
+// Consume matching entries in a single walk. Only stale or replaced IDs remain.
+func mappingChanges(existing map[int64]string, tree []*SyncNode) (remove, ids []int64, chrome []string) {
 	var visit func([]*SyncNode)
 	visit = func(nodes []*SyncNode) {
 		for _, n := range nodes {
 			if n.ChromeID != nil {
-				ids = append(ids, *n.AppID)
-				chrome = append(chrome, *n.ChromeID)
+				id := *n.AppID
+				if old, ok := existing[id]; ok && old == *n.ChromeID {
+					delete(existing, id)
+				} else {
+					ids = append(ids, id)
+					chrome = append(chrome, *n.ChromeID)
+				}
 			}
 			visit(n.Children)
 		}
 	}
 	visit(tree)
-	_, err := s.tx.Exec(s.ctx, `DELETE FROM bookmark_sync_item i WHERE user_id=$1 AND pair_id=$2
- AND NOT EXISTS(SELECT FROM unnest($3::bigint[],$4::text[]) AS m(id,cid) WHERE m.id=i.app_bookmark_id AND m.cid=i.chrome_id)`, s.owner, s.in.PairID, ids, chrome)
-	if err != nil || len(ids) == 0 {
-		return err
+	for id := range existing {
+		remove = append(remove, id)
 	}
-	_, err = s.tx.Exec(s.ctx, `INSERT INTO bookmark_sync_item(user_id,pair_id,app_bookmark_id,chrome_id,create_time)
- SELECT $1,$2,id,cid,$5 FROM unnest($3::bigint[],$4::text[]) AS m(id,cid)
- ON CONFLICT (pair_id,app_bookmark_id) DO NOTHING`, s.owner, s.in.PairID, ids, chrome, time.Now().UnixMilli())
-	return err
+	return
 }

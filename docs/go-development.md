@@ -209,3 +209,5 @@ done
 跨库演练可在隔离的 1.6.0 测试站点运行 `node scripts/verify-sync-pairing.mjs "$java_origin" --java "$TMPDIR/replay.json"`，迁移后在目标测试站点运行 `node scripts/verify-sync-pairing.mjs "$go_origin" --restart "$TMPDIR/replay.json"`。脚本使用合成账号重新登录，验证历史回执、当前树、操作重放和版本。两个地址均须使用随机回环端口。
 
 性能验证按单用户 50,000 条书签准备数据。Java 1.6.0 与 Go 的 `/apply` 每次最多接收 10,000 个节点，目录和链接均计数，配对根不计数。插件提交整个配对子树，不能将同一目录的节点切成多批提交，否则缺席的节点会被删除。可选择五个互不重叠的目录分别同步，每个子树不超过上限，单独记录整树读取和每个目录对的同步耗时。
+
+单用户三档对照、优化前后数据和复测命令见[后端性能报告](backend-performance.md)。该测试使用 50 个各含 1,000 条链接的独立目录覆盖 50,000 条书签。

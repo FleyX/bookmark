@@ -68,7 +68,7 @@ wait_site() {
 }
 wait_site
 if [[ ${1:-} != --java ]]; then
-    BOOKMARK_TEST_PAIR_DB="$BOOKMARK_DATABASE_URL" go test -count=1 -run "^TestPairing(Rollback|IconQueue)$" ./internal/bookmarks
+    BOOKMARK_TEST_PAIR_DB="$BOOKMARK_DATABASE_URL" go test -count=1 -run "^TestPairing(Rollback|IconQueue|Scope)$" ./internal/bookmarks
 fi
 node scripts/verify-sync-pairing.mjs "$origin" "${1:-18}" "$work/replay.json"
 if [[ ${1:-} != --java ]]; then
