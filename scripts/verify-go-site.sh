@@ -128,3 +128,7 @@ for route in "$avatar" /files/public/site-icons/old.png; do
 done
 bash scripts/verify-integrated-site.sh "$base" "$origin"
 echo "$target 重启、挂载文件与会话验证通过"
+if [[ ${3:-} == --clients ]]; then
+    [[ $target == binary ]]
+    node scripts/verify-plugin-clients.mjs "$base" "$work"
+fi

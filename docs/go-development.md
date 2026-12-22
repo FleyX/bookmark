@@ -2,6 +2,8 @@
 
 可构建自带网页和插件的独立程序，或仅启动 API 做接口对照。普通启动只需要 PostgreSQL，不加载根目录环境文件，不连接 MySQL、Redis 或外部图标服务。只有手动执行[存量站点预检或迁移](#存量站点迁移预检)时才需要连接 MySQL。请使用独立的空数据库和空闲端口。根目录 Compose 用于 Go 集成站点。Java 对照保留[原模板](../deploy/docker-compose.java.yml)、根目录 Dockerfile、正式发布流程和 [start-local.sh](development.md)。开发构建仍沿用上次正式版的网页版和插件版本，不能用于存量站点切换。
 
+[兼容性与停机迁移演练](compatibility-rehearsal.md)列出了 Java 1.6.0 的逐项接口对照、隔离浏览器与本站下载包验证，以及 PostgreSQL 16、17、18 的迁移和故障恢复记录。
+
 ## 构建和启动
 
 在仓库根目录使用 Go 1.25 或更高版本。标准库提供 HTTP、JSON 和资源嵌入，新增的直接依赖 pgx/v5 提供 PostgreSQL 驱动和连接池。两种构建都嵌入[本站版本文件](../bookmark_front/public/static/version.json)及 SQL，运行二进制无需源码、Node.js 或 Java。以下集成构建还需 Node.js 24 或更高版本和 pnpm。

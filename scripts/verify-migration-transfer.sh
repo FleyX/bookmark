@@ -75,9 +75,18 @@ admin_login() {
 }
 old=$(admin_login)
 [[ -n $old ]]
+old_plugin=$(api user/pluginSession -X POST -H "jwt-token: $old" |
+    node -pe 'JSON.parse(require("fs").readFileSync(0)).data || ""')
+[[ -n $old_plugin && $old_plugin != "$old" ]]
+api "user/authCode?email=admin@example.com" | grep -q '"code":1'
+[[ $(docker exec "$redis" redis-cli GET admin@example.com_authCode) == 123456 ]]
+# Seed an unconsumed V33 verification link without sending mail.
+link=0123456789abcdef0123456789abcdef
+docker exec "$redis" redis-cli SET "update_email_$link" \
+    '{"userId":1,"currentEmail":"admin@example.com","newEmail":"pending@test.invalid"}' EX 900 | grep -q OK
 stop_site
-printf avatar > "$work/uploads/files/public/avatar.png"
-printf favicon > "$work/uploads/files/public/favicon.ico"
+cp bookmark_front/public/static/img/bookmarkLogo.png "$work/uploads/files/public/avatar.png"
+cp bookmark_front/public/favicon.ico "$work/uploads/files/public/favicon.ico"
 printf private > "$work/uploads/files/private.txt"
 
 sql() {
@@ -230,6 +239,19 @@ for image in 15-alpine 16-alpine 17-alpine 18; do
         sql -e "INSERT INTO pin_bookmark VALUES (60,1,800,2,0)"
         first=801
     fi
+    # Exercise a separate fresh installation with the same isolated 2.0.0 build.
+    new_db fresh
+    export BOOKMARK_FILE_SAVE_PATH="$work/fresh-$image"
+    for password in 123456 Changed_123; do
+        env -u BOOKMARK_MYSQL_PASSWORD INITIAL_ADMIN_PASSWORD="$password" "$work/bookmark" > "$work/server.log" 2>&1 &
+        pid=$!
+        wait_site
+        [[ -n $(admin_login) ]]
+        [[ $(pg_sql "SELECT count(*) FROM users WHERE is_admin AND username='admin'") == 1 ]]
+        stop_site
+    done
+    export BOOKMARK_FILE_SAVE_PATH="$work/copy-$image"
+    cp -a "$work/uploads" "$BOOKMARK_FILE_SAVE_PATH"
     snapshot > "$work/source.sql"
     new_db migrated
     check 0 '迁移完成'
@@ -255,21 +277,30 @@ for image in 15-alpine 16-alpine 17-alpine 18; do
     [[ $(pg_sql "SELECT path FROM bookmark WHERE bookmark_id=104") == .$((first+1)) ]]
     [[ $(pg_sql "SELECT version FROM users WHERE user_id=1") == 1 ]]
     for run in first restart; do
-        INITIAL_ADMIN_PASSWORD= "$work/bookmark" > "$work/server.log" 2>&1 &
+        env -u BOOKMARK_MYSQL_PASSWORD INITIAL_ADMIN_PASSWORD= "$work/bookmark" > "$work/server.log" 2>&1 &
         pid=$!
         wait_site
         node scripts/verify-sync-pairing.mjs "$origin" --restart "$work/replay.json"
-        [[ $(curl -fsS "$origin/files/public/avatar.png") == avatar ]]
-        [[ $(curl -fsS "$origin/files/public/favicon.ico") == favicon ]]
+        for file in avatar.png favicon.ico; do
+            curl -fsS "$origin/files/public/$file" | cmp - "$work/uploads/files/public/$file"
+        done
         [[ $(curl -s -o /dev/null -w '%{http_code}' "$origin/files/private.txt") == 404 ]]
         disabled=$(pg_sql "SELECT username FROM users WHERE user_id=3")
         api user/login -d "{\"str\":\"$disabled\",\"password\":\"Sample_123\"}" | grep -q '已被禁用'
         api user/loginStatus -H "jwt-token: $old" | grep -q '"code":-1'
+        api user/loginStatus -H "jwt-token: $old_plugin" | grep -q '"code":-1'
+        api "baseInfo/verifyEmail?secret=$link" | grep -q '验证链接已失效'
+        api user/resetPassword -d '{"email":"admin@example.com","password":"Reset_123","authCode":"123456"}' | grep -q '验证码错误'
         api common/config/global | grep -q '"appVersion":"2.0.0"'
         plugin=$(node -p "require('./bookmark_front/public/static/version.json').pluginVersion")
         api common/config/global | grep -Fq "\"pluginVersion\":\"$plugin\""
         token=$(admin_login)
         [[ -n $token ]]
+        api bookmark/currentUser -H "jwt-token: $token" | node -e '
+            const tree = JSON.parse(require("fs").readFileSync(0)).data;
+            const link = tree["." + process.argv[1] + ".101"].find(x => x.bookmarkId === 102);
+            if (!link.searchKey.includes("shuqian") || Object.values(tree).flat().some(x => x.bookmarkId === 104)) process.exit(1);
+        ' "$first"
         api user/manage/admin -H "jwt-token: $token" -d '{"userId":1,"isAdmin":false}' | grep -q '至少需要保留'
         if [[ $run == first ]]; then
             api bookmark -X PUT -H "jwt-token: $token" -d '{"path":"","name":"after","type":1,"url":""}' | grep -q "\"bookmarkId\":$((first+2))"
@@ -279,5 +310,7 @@ for image in 15-alpine 16-alpine 17-alpine 18; do
         [[ $(pg_sql "SELECT count(*) FROM bookmark WHERE bookmark_id=$((first+2))") == 1 ]]
         stop_site
     done
-    echo "PostgreSQL $image 迁移、重放和重启通过"
+    snapshot | cmp -s "$work/source.sql" -
+    [[ $(docker exec "$redis" redis-cli EXISTS "update_email_$link" admin@example.com_authCode) == 2 ]]
+    echo "PostgreSQL $image 全新安装、迁移、重放和重启通过"
 done

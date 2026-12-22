@@ -239,16 +239,17 @@ def go_site(work, image):
         print("Go PostgreSQL", image, "OK", flush=True)
 
 
-with tempfile.TemporaryDirectory(dir=TEMP) as tmp, HTTPServer(("127.0.0.1", 0), Bing) as bing_server:
-    threading.Thread(target=bing_server.serve_forever, daemon=True).start()
-    os.environ["BOOKMARK_BING_HOST"] = f"http://127.0.0.1:{bing_server.server_port}"
-    binary = Path(tmp)/"bookmark"
-    output("go", "build", "-o", binary, "./cmd/bookmark")
-    for backend in ("java", "16-alpine", "17-alpine", "18"):
-        work = Path(tmp)/backend
-        work.mkdir()
-        if backend == "java":
-            java_site(work)
-        else:
-            go_site(work, backend)
-    bing_server.shutdown()
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=TEMP) as tmp, HTTPServer(("127.0.0.1", 0), Bing) as bing_server:
+        threading.Thread(target=bing_server.serve_forever, daemon=True).start()
+        os.environ["BOOKMARK_BING_HOST"] = f"http://127.0.0.1:{bing_server.server_port}"
+        binary = Path(tmp)/"bookmark"
+        output("go", "build", "-o", binary, "./cmd/bookmark")
+        for backend in ("java", "16-alpine", "17-alpine", "18"):
+            work = Path(tmp)/backend
+            work.mkdir()
+            if backend == "java":
+                java_site(work)
+            else:
+                go_site(work, backend)
+        bing_server.shutdown()
