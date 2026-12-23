@@ -29,14 +29,6 @@ func (s *Service) Rename(ctx context.Context, id int64, name string) error {
 	return err
 }
 
-func (s *Service) Feedback(ctx context.Context, id int64, kind, content string) error {
-	if content == "" {
-		return form("内容不能为空")
-	}
-	_, err := s.DB.Exec(ctx, "INSERT INTO feedback(user_id,type,content) VALUES($1,$2,$3)", id, strings.ToLower(kind), content)
-	return err
-}
-
 type Announcement struct {
 	ID      int64   `json:"notifyAnnounceId"`
 	Title   string  `json:"title"`

@@ -28,7 +28,8 @@ func newAccounts(db *pgxpool.Pool) (*accounts.Service, error) {
 	}
 	mail := accounts.SMTP{Host: os.Getenv("SMTP_HOST"), Port: os.Getenv("SMTP_PORT"), Username: os.Getenv("SMTP_USERNAME"), Password: os.Getenv("SMTP_PASSWORD")}
 	return &accounts.Service{
-		DB: db, Secret: []byte(os.Getenv("JWT_SECRET")), Host: os.Getenv("BOOKMARK_HOST"), Mail: mail.Send,
+		InitializePreferences: initializePreferences,
+		DB:                    db, Secret: []byte(os.Getenv("JWT_SECRET")), Host: os.Getenv("BOOKMARK_HOST"), Mail: mail.Send,
 		GitHub: github,
 	}, nil
 }

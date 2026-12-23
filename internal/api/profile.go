@@ -5,16 +5,12 @@ import (
 	"io"
 	"net/http"
 	"strconv"
-
-	"github.com/FleyX/bookmark/internal/accounts"
 )
 
 func (a API) profileRequest(w http.ResponseWriter, r *http.Request, resource string, id int64) (any, error) {
 	ctx := r.Context()
 	s := a.Accounts
 	switch resource {
-	case "GET /searchEngine/list":
-		return s.Engines(ctx, id)
 	case "GET /announce/user":
 		status, err := strconv.ParseInt(r.URL.Query().Get("status"), 10, 32)
 		if err != nil {
@@ -46,28 +42,5 @@ func (a API) profileRequest(w http.ResponseWriter, r *http.Request, resource str
 	if decoder.Decode(&body) != nil || body == nil || decoder.Decode(new(any)) != io.EOF {
 		return nil, io.ErrUnexpectedEOF
 	}
-	engine := accounts.Engine{Name: body.Name, URL: body.URL, Icon: body.Icon}
-	if body.ID != nil {
-		engine.ID = int64(*body.ID)
-	}
-	switch resource {
-	case "POST /baseInfo/username":
-		return nil, s.Rename(ctx, id, body.Username)
-	case "PUT /feedback":
-		return nil, s.Feedback(ctx, id, body.Type, body.Content)
-	case "POST /baseInfo/updateSearchEngine":
-		return nil, s.SelectEngine(ctx, id, 0, "icon-"+body.DefaultSearchEngine, false)
-	case "POST /searchEngine/insert", "POST /searchEngine/edit":
-		return nil, s.SaveEngine(ctx, id, engine, resource == "POST /searchEngine/insert")
-	case "POST /searchEngine/delete":
-		// Java unboxes a required primitive ID only for deletion.
-		if body.ID == nil {
-			return nil, io.ErrUnexpectedEOF
-		}
-		return nil, s.SelectEngine(ctx, id, engine.ID, "", true)
-	case "POST /searchEngine/setChecked":
-		return nil, s.SelectEngine(ctx, id, engine.ID, "", false)
-	default:
-		return nil, io.ErrUnexpectedEOF
-	}
+	return nil, s.Rename(ctx, id, body.Username)
 }

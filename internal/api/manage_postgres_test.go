@@ -48,7 +48,7 @@ func TestManagementStorage(t *testing.T) {
 			t.Fatalf("%s got %d want %d: %v", q, got, want, err)
 		}
 	}
-	s := &accounts.Service{DB: db, Secret: []byte(os.Getenv("JWT_SECRET"))}
+	s := &accounts.Service{DB: db, InitializePreferences: initializePreferences, Secret: []byte(os.Getenv("JWT_SECRET"))}
 	files, err := os.OpenRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +225,7 @@ func testLastAdmin(t *testing.T, site *accounts.Service, isolation pgx.TxIsoLeve
 		t.Fatal(err)
 	}
 	defer db.Close()
-	s := &accounts.Service{DB: db, Secret: site.Secret}
+	s := &accounts.Service{DB: db, InitializePreferences: initializePreferences, Secret: site.Secret}
 	var level string
 	if err := db.QueryRow(ctx, "SHOW transaction_isolation").Scan(&level); err != nil || level != string(isolation) {
 		t.Fatalf("default isolation %q: %v", level, err)

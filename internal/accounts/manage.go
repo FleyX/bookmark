@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -72,6 +73,17 @@ func manageError(err error) error {
 	return err
 }
 
+// Java String.length counts UTF-16 units, including two for supplementary characters.
+func exceedsUnits(s string, limit int) bool {
+	for _, r := range s {
+		limit -= utf16.RuneLen(r)
+		if limit < 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func checkProfile(name, email string) error {
 	switch {
 	case strings.TrimSpace(name) == "":
@@ -99,7 +111,7 @@ func (s *Service) CreateUser(ctx context.Context, name, email, password string) 
 		return form("密码为6-18位组合")
 	}
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-		_, err := create(ctx, tx, name, email, passwordKey(password, randomID()), false, -1)
+		_, err := s.create(ctx, tx, name, email, passwordKey(password, randomID()), false, -1)
 		return manageError(err)
 	})
 }

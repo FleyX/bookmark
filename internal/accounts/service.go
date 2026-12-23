@@ -16,11 +16,12 @@ import (
 )
 
 type Service struct {
-	DB     *pgxpool.Pool
-	Secret []byte
-	Host   string
-	Mail   func(context.Context, string, string, string) error
-	GitHub GitHub
+	InitializePreferences func(context.Context, pgx.Tx, int64) error
+	DB                    *pgxpool.Pool
+	Secret                []byte
+	Host                  string
+	Mail                  func(context.Context, string, string, string) error
+	GitHub                GitHub
 }
 
 type User struct {
@@ -65,7 +66,7 @@ func (s *Service) Initialize(ctx context.Context, password string) error {
 			if !passwordPattern.MatchString(password) {
 				return errors.New("首次启动请设置 INITIAL_ADMIN_PASSWORD（6 到 18 位字母、数字或下划线）")
 			}
-			if _, err := create(ctx, tx, "admin", "admin@example.com", passwordKey(password, randomID()), true, -1); err != nil {
+			if _, err := s.create(ctx, tx, "admin", "admin@example.com", passwordKey(password, randomID()), true, -1); err != nil {
 				return err
 			}
 		}
@@ -74,18 +75,14 @@ func (s *Service) Initialize(ctx context.Context, password string) error {
 	})
 }
 
-func create(ctx context.Context, tx pgx.Tx, name, email, hash string, admin bool, githubID int64) (int64, error) {
+func (s *Service) create(ctx context.Context, tx pgx.Tx, name, email, hash string, admin bool, githubID int64) (int64, error) {
 	var id int64
 	err := tx.QueryRow(ctx, `INSERT INTO users(username,email,password,is_admin,github_id,create_time,last_login_time)
  VALUES($1,$2,$3,$4,$5,$6,$6) RETURNING user_id`, name, email, hash, admin, githubID, time.Now().UnixMilli()).Scan(&id)
 	if err != nil {
 		return 0, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO search_engine(user_id,checked,name,url,icon) VALUES
- ($1,true,'百度','https://www.baidu.com/s?ie=UTF-8&wd=%s','icon-baidu'),
- ($1,false,'必应','https://www.bing.com/search?q=%s','icon-bing'),
- ($1,false,'谷歌','https://www.google.com/search?q=%s','icon-google')`, id)
-	return id, err
+	return id, s.InitializePreferences(ctx, tx, id)
 }
 
 func (s *Service) Register(ctx context.Context, name, email, password string) (string, error) {
@@ -107,7 +104,7 @@ func (s *Service) Register(ctx context.Context, name, email, password string) (s
 	}
 	var token string
 	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-		id, err := create(ctx, tx, name, email, passwordKey(password, randomID()), false, -1)
+		id, err := s.create(ctx, tx, name, email, passwordKey(password, randomID()), false, -1)
 		switch duplicate(err) {
 		case "users_name":
 			return form("用户名已经被注册")

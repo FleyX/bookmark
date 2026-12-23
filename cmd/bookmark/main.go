@@ -105,6 +105,8 @@ func serve(ctx context.Context, release bookmark.Release) error {
 		Files:         files,
 		Activity:      activity,
 		Accounts:      accountService,
+		Preferences:   newPreferences(db).Handle,
+		Feedback:      newFeedback(db).Submit,
 		Bookmarks:     bookmarks.NewService(db),
 		GlobalConfig: func(ctx context.Context) (map[string]string, error) {
 			return postgres.GlobalConfig(ctx, db)

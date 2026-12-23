@@ -44,7 +44,7 @@ func classify(dir string) layer {
 }
 
 var database = regexp.MustCompile(`^(database/sql|github\.com/(jackc/pgx|go-sql-driver/mysql)|modernc\.org/sqlite)(/|$)`)
-var pure = regexp.MustCompile(`^(bytes|cmp|context|encoding|errors|fmt|hash|html|iter|maps|math|net/url|path|reflect|regexp|slices|sort|strconv|strings|time|unicode)(/|$)`)
+var pure = regexp.MustCompile(`^(bytes|cmp|context|encoding|errors|fmt|hash|html|iter|maps|math|net/url|net/netip|path|reflect|regexp|slices|sort|strconv|strings|time|unicode)(/|$)`)
 
 func (from layer) permits(to layer) bool {
 	if to.role == "shared" || from.role == "legacy" {
@@ -196,6 +196,8 @@ func TestArchitectureExamples(t *testing.T) {
 		{"tree/service", `import "github.com/FleyX/bookmark/internal/sync/service"; func f(){ service.Prune() }`, ""},
 		{"tree/service", `import "github.com/FleyX/bookmark/internal/tree/repository"`, ""},
 		{"tree/domain", `import "strings"`, ""},
+		{"tree/domain", `import "net/netip"`, ""},
+		{"tree/domain", `import "net"`, "Domain"},
 		{"tree/domain", `import "github.com/FleyX/bookmark/internal/apperr"`, ""},
 		{"tree/repository", `import "github.com/FleyX/bookmark/internal/postgres"`, ""},
 		{"tree/repository", `import "github.com/FleyX/bookmark/internal/tree/domain"; const q = "SELECT 1"`, ""},

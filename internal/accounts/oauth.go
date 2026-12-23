@@ -70,7 +70,7 @@ func (s *Service) OAuth(ctx context.Context, kind, code string, remember bool) (
 	}
 	var token string
 	err = pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
-		id, err := githubAccount(ctx, tx, user)
+		id, err := s.githubAccount(ctx, tx, user)
 		if err != nil {
 			return err
 		}
@@ -80,7 +80,7 @@ func (s *Service) OAuth(ctx context.Context, kind, code string, remember bool) (
 	return token, err
 }
 
-func githubAccount(ctx context.Context, tx pgx.Tx, user identity) (int64, error) {
+func (s *Service) githubAccount(ctx context.Context, tx pgx.Tx, user identity) (int64, error) {
 	var id, linked int64
 	var enabled bool
 	err := tx.QueryRow(ctx, "SELECT user_id,status=1 FROM users WHERE github_id=$1 FOR UPDATE", user.ID).Scan(&id, &enabled)
@@ -117,5 +117,5 @@ func githubAccount(ctx context.Context, tx pgx.Tx, user identity) (int64, error)
 	if taken || len(user.Login) > 20 || strings.TrimSpace(user.Login) == "" {
 		user.Login = randomID()[:8]
 	}
-	return create(ctx, tx, user.Login, user.Email, "", false, user.ID)
+	return s.create(ctx, tx, user.Login, user.Email, "", false, user.ID)
 }

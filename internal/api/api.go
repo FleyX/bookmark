@@ -21,6 +21,8 @@ const prefix = "/bookmark/api"
 type User = accounts.User
 
 type API struct {
+	Preferences   func(http.ResponseWriter, *http.Request, string, int64) (any, error)
+	Feedback      func(http.ResponseWriter, *http.Request, int64) (any, error)
 	Log           *log.Logger
 	Files         *os.Root
 	Activity      *site.Activity
@@ -100,9 +102,12 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(w, a.outcome(a.problemRequest(w, r, resource, user.ID)))
 	case "POST /bookmark/allPinyinCreate":
 		write(w, a.outcome(nil, a.Bookmarks.RebuildSearch(r.Context())))
-	case "POST /baseInfo/username", "POST /user/icon", "POST /baseInfo/updateSearchEngine",
-		"GET /searchEngine/list", "POST /searchEngine/insert", "POST /searchEngine/edit", "POST /searchEngine/delete", "POST /searchEngine/setChecked",
-		"PUT /feedback", "GET /announce/user", "POST /announce/user/read":
+	case "POST /baseInfo/updateSearchEngine",
+		"GET /searchEngine/list", "POST /searchEngine/insert", "POST /searchEngine/edit", "POST /searchEngine/delete", "POST /searchEngine/setChecked":
+		write(w, a.outcome(a.Preferences(w, r, resource, user.ID)))
+	case "PUT /feedback":
+		write(w, a.outcome(a.Feedback(w, r, user.ID)))
+	case "POST /baseInfo/username", "POST /user/icon", "GET /announce/user", "POST /announce/user/read":
 		write(w, a.outcome(a.profileRequest(w, r, resource, user.ID)))
 	case "POST /bookmark/sync/merge", "POST /bookmark/sync/overwrite/preview", "POST /bookmark/sync/overwrite/confirm",
 		"POST /bookmark/sync/overwrite/finalize", "GET /bookmark/sync/state", "POST /bookmark/sync/apply", "DELETE /bookmark/sync/unpair":

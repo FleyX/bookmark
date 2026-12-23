@@ -69,7 +69,7 @@ func TestPostgresAccounts(t *testing.T) {
 	}
 	github := &fakeGitHub{}
 	messages := make(chan string, 1)
-	s := &accounts.Service{DB: db, Secret: []byte(os.Getenv("JWT_SECRET")), Host: "https://example.invalid/",
+	s := &accounts.Service{DB: db, InitializePreferences: initializePreferences, Secret: []byte(os.Getenv("JWT_SECRET")), Host: "https://example.invalid/",
 		GitHub: accounts.GitHub{ClientID: "test", Secret: "fake", Transport: github},
 		Mail: func(_ context.Context, to, subject, body string) error {
 			if to != "owner@test.invalid" && to != "changed@test.invalid" {
