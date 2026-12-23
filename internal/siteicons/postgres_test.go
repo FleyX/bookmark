@@ -44,7 +44,7 @@ func TestPostgresIcons(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer files.Close()
-	s := bookmarks.Service{DB: db}
+	s := bookmarks.NewService(db)
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := db.Exec(ctx, sql, args...); err != nil {
@@ -124,7 +124,7 @@ func TestPostgresIcons(t *testing.T) {
 	if hits.Load() != 0 {
 		t.Fatal("private request escaped")
 	}
-	handler := api.API{Bookmarks: &s, Authenticate: func(_ context.Context, token string) (*api.User, error) {
+	handler := api.API{Bookmarks: s, Authenticate: func(_ context.Context, token string) (*api.User, error) {
 		return &api.User{ID: 1, Admin: token == "admin"}, nil
 	}}
 	refresh := func(path, token string, code int) {

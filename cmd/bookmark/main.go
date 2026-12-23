@@ -100,11 +100,12 @@ func serve(ctx context.Context, release bookmark.Release) error {
 	mux.HandleFunc("GET "+siteicons.Default, siteicons.ServeDefault)
 	mux.Handle("GET /files/public/", site.Public(files))
 	mux.Handle("/bookmark/api/", api.API{
+		Log:           log.Default(),
 		PluginVersion: release.PluginVersion,
 		Files:         files,
 		Activity:      activity,
 		Accounts:      accountService,
-		Bookmarks:     &bookmarks.Service{DB: db},
+		Bookmarks:     bookmarks.NewService(db),
 		GlobalConfig: func(ctx context.Context) (map[string]string, error) {
 			return postgres.GlobalConfig(ctx, db)
 		},

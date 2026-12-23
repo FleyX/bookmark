@@ -137,7 +137,7 @@ func TestPairingIconQueue(t *testing.T) {
 func TestPairingRollback(t *testing.T) {
 	ctx := t.Context()
 	db := pairingDB(t)
-	s := Service{DB: db}
+	s := NewService(db)
 	var err error
 	var owner, root int64
 	if err = db.QueryRow(ctx, `INSERT INTO users(username,email,create_time,last_login_time,version)

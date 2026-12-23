@@ -87,6 +87,7 @@ for image in 15-alpine 16-alpine 17-alpine 18; do
         start_server
         [[ $(sql -c "SELECT count(*) FROM users WHERE username='admin' AND is_admin") == 1 ]]
         [[ $(sql -c "SELECT count(*) FROM search_engine") == 3 ]]
+        BOOKMARK_TEST_TRANSACTION_DB="$BOOKMARK_DATABASE_URL" go test -count=1 -run '^TestSharedTransaction$' ./internal/postgres
         BOOKMARK_TEST_MANAGEMENT="$origin" BOOKMARK_TEST_STATE="$work" \
           go test -count=1 -run '^TestLiveManagement$' ./internal/api
         BOOKMARK_TEST_MANAGE_DB="$BOOKMARK_DATABASE_URL" go test -count=1 -run '^TestManagementStorage$' ./internal/api

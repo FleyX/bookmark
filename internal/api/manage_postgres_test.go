@@ -12,6 +12,7 @@ import (
 
 	"github.com/FleyX/bookmark/internal/accounts"
 	"github.com/FleyX/bookmark/internal/api"
+	"github.com/FleyX/bookmark/internal/apperr"
 	"github.com/FleyX/bookmark/internal/bookmarks"
 	"github.com/FleyX/bookmark/internal/postgres"
 	"github.com/jackc/pgx/v5"
@@ -53,7 +54,7 @@ func TestManagementStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer files.Close()
-	server := httptest.NewServer(api.API{Accounts: s, Bookmarks: &bookmarks.Service{DB: db}, Files: files})
+	server := httptest.NewServer(api.API{Accounts: s, Bookmarks: bookmarks.NewService(db), Files: files})
 	defer server.Close()
 	c := client{t, server.URL}
 	admin := c.call("POST", "/user/login", `{"str":"admin","password":"Admin_123"}`, "", 1, "").(string)
@@ -261,8 +262,7 @@ func testLastAdmin(t *testing.T, site *accounts.Service, isolation pgx.TxIsoLeve
 	blocked := 0
 	for range 3 {
 		if err := <-results; err != nil {
-			var business *accounts.Error
-			if !errors.As(err, &business) || business.Code != 0 || business.Message != "系统至少需要保留一个可登录的管理员" {
+			if kind, message := apperr.Classify(err); kind != apperr.Business || message != "系统至少需要保留一个可登录的管理员" {
 				t.Fatal(err)
 			}
 			blocked++

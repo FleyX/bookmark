@@ -87,7 +87,7 @@ func version(ctx context.Context, db reader, owner int64) (int, error) {
 }
 
 func (s Service) Version(ctx context.Context, owner int64) (int, error) {
-	return version(ctx, s.DB, owner)
+	return version(ctx, s.db, owner)
 }
 
 func tree(ctx context.Context, db reader, owner int64) (Tree, error) {
@@ -110,12 +110,12 @@ func tree(ctx context.Context, db reader, owner int64) (Tree, error) {
 }
 
 func (s Service) Tree(ctx context.Context, owner int64) (Tree, error) {
-	return tree(ctx, s.DB, owner)
+	return tree(ctx, s.db, owner)
 }
 
 func (s Service) Snapshot(ctx context.Context, owner int64) (Snapshot, error) {
 	snap := Snapshot{UserID: owner}
-	err := pgx.BeginTxFunc(ctx, s.DB, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
 		if snap.Version, err = version(ctx, tx, owner); err != nil {
 			return err
@@ -127,7 +127,7 @@ func (s Service) Snapshot(ctx context.Context, owner int64) (Snapshot, error) {
 }
 
 func (s Service) List(ctx context.Context, owner int64, path *string) ([]Node, error) {
-	rows, err := s.DB.Query(ctx, `SELECT bookmark_id,path,type,name,url,icon,sort FROM bookmark
+	rows, err := s.db.Query(ctx, `SELECT bookmark_id,path,type,name,url,icon,sort FROM bookmark
  WHERE user_id=$1 AND path=$2 ORDER BY sort,bookmark_id`, owner, path)
 	if err != nil {
 		return nil, err

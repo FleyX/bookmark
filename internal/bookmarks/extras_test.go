@@ -112,7 +112,7 @@ func TestPostgresExtras(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	s := Service{DB: db}
+	s := NewService(db)
 	var owner int64
 	if err = db.QueryRow(ctx, `INSERT INTO users(username,email,create_time,last_login_time)
  VALUES ('extras','extras@test.invalid',0,0) RETURNING user_id`).Scan(&owner); err != nil {

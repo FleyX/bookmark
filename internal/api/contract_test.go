@@ -1,11 +1,13 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -73,6 +75,7 @@ func checkContract(t *testing.T, origin, token, pluginVersion string) {
 		{"private move", "POST", "/bookmark/moveNode", "{}", "invalid", unauthenticated},
 		{"missing token", "GET", "/user/loginStatus", "", "", unauthenticated},
 		{"invalid token", "GET", "/user/manage/page", "", "invalid", unauthenticated},
+		{"business failure", "POST", "/user/oAuthLogin", `{"type":"unknown"}`, "", `{"code":0,"message":"不支持的登陆方式unknown","data":null}`},
 		{"malformed JSON", "POST", "/user/resetPassword", "{", "", `{"code":0,"message":"服务器异常","data":null}`},
 		{"password validation", "POST", "/user/resetPassword", `{"password":"short","email":"contract@example.invalid"}`, "", `{"code":-2,"message":"密码为6-18位数字、字母或下划线","data":null}`},
 		{"login status", "GET", "/user/loginStatus", "", "$user", `{"code":1,"message":null,"data":null}`},
@@ -120,11 +123,15 @@ func checkContract(t *testing.T, origin, token, pluginVersion string) {
 }
 
 func TestConfigFailure(t *testing.T) {
-	handler := api.API{GlobalConfig: func(context.Context) (map[string]string, error) {
+	var diagnostics bytes.Buffer
+	handler := api.API{Log: log.New(&diagnostics, "", 0), GlobalConfig: func(context.Context) (map[string]string, error) {
 		return nil, errors.New("database connection details")
 	}}
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest("GET", "/bookmark/api/common/config/global", nil))
+	if !strings.Contains(diagnostics.String(), "database connection details") {
+		t.Fatal("missing server diagnostics")
+	}
 	if strings.TrimSpace(w.Body.String()) != `{"code":0,"message":"服务器异常","data":null}` {
 		t.Fatal(w.Body.String())
 	}

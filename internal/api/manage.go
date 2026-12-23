@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/FleyX/bookmark/internal/accounts"
+	"github.com/FleyX/bookmark/internal/apperr"
 )
 
 func (a API) manageRequest(w http.ResponseWriter, r *http.Request, resource string) (any, error) {
@@ -53,7 +53,7 @@ func (a API) manageRequest(w http.ResponseWriter, r *http.Request, resource stri
 		return nil, s.CreateUser(ctx, body.Username, body.Email, body.Password)
 	}
 	if body.UserID == nil {
-		return nil, &accounts.Error{Code: -2, Message: "用户id不能为空"}
+		return nil, apperr.Invalid("用户id不能为空")
 	}
 	id := int64(*body.UserID)
 	switch resource {
@@ -61,12 +61,12 @@ func (a API) manageRequest(w http.ResponseWriter, r *http.Request, resource stri
 		return nil, s.EditUser(ctx, id, body.Username, body.Email)
 	case "POST /user/manage/admin":
 		if body.IsAdmin == nil {
-			return nil, &accounts.Error{Code: -2, Message: "管理员身份不能为空"}
+			return nil, apperr.Invalid("管理员身份不能为空")
 		}
 		return nil, s.SetAdmin(ctx, id, *body.IsAdmin)
 	case "POST /user/manage/status":
 		if body.Status == nil {
-			return nil, &accounts.Error{Code: -2, Message: "用户状态不能为空"}
+			return nil, apperr.Invalid("用户状态不能为空")
 		}
 		return nil, s.SetStatus(ctx, id, int(*body.Status))
 	case "POST /user/manage/resetPassword":

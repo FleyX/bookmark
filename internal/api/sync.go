@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/FleyX/bookmark/internal/apperr"
 	"github.com/FleyX/bookmark/internal/bookmarks"
 )
 
@@ -23,8 +24,8 @@ func (a API) syncRequest(w http.ResponseWriter, r *http.Request, owner int64) Re
 			return Failure(0, "服务器异常")
 		}
 		if message := in.FormError(action); message != "" {
-			return Failure(-2, message)
+			return a.outcome(nil, apperr.Invalid(message))
 		}
 	}
-	return outcome(a.Bookmarks.Sync(r.Context(), owner, action, in))
+	return a.outcome(a.Bookmarks.Sync(r.Context(), owner, action, in))
 }

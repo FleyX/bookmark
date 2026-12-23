@@ -4,13 +4,14 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
 
 	"github.com/FleyX/bookmark/internal/accounts"
+	"github.com/FleyX/bookmark/internal/apperr"
 	"github.com/FleyX/bookmark/internal/bookmarks"
 	"github.com/FleyX/bookmark/internal/site"
 )
@@ -20,6 +21,7 @@ const prefix = "/bookmark/api"
 type User = accounts.User
 
 type API struct {
+	Log           *log.Logger
 	Files         *os.Root
 	Activity      *site.Activity
 	PluginVersion string
@@ -74,17 +76,17 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var err error
 		user, err = authenticate(r.Context(), token)
 		if err != nil {
-			write(w, Failure(0, "服务器异常"))
+			write(w, a.outcome(nil, err))
 			return
 		}
 	}
 	access := permissions[resource]
 	if access != public && user == nil {
-		write(w, Failure(-1, "您尚未登录"))
+		write(w, a.outcome(nil, apperr.Unauthenticated))
 		return
 	}
 	if access == admin && !user.Admin {
-		write(w, Failure(-3, "无权限访问"))
+		write(w, a.outcome(nil, apperr.Forbidden))
 		return
 	}
 	if access != public && a.Activity != nil {
@@ -93,23 +95,23 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch resource {
 	case "GET /user/manage/page", "GET /user/manage/detail", "PUT /user/manage", "POST /user/manage",
 		"POST /user/manage/status", "POST /user/manage/admin", "POST /user/manage/resetPassword", "DELETE /user/manage":
-		write(w, outcome(a.manageRequest(w, r, resource)))
+		write(w, a.outcome(a.manageRequest(w, r, resource)))
 	case "POST /bookmark/dealBadBookmark", "POST /user/dealAllUserBookmark":
-		write(w, outcome(a.problemRequest(w, r, resource, user.ID)))
+		write(w, a.outcome(a.problemRequest(w, r, resource, user.ID)))
 	case "POST /bookmark/allPinyinCreate":
-		write(w, outcome(nil, a.Bookmarks.RebuildSearch(r.Context())))
+		write(w, a.outcome(nil, a.Bookmarks.RebuildSearch(r.Context())))
 	case "POST /baseInfo/username", "POST /user/icon", "POST /baseInfo/updateSearchEngine",
 		"GET /searchEngine/list", "POST /searchEngine/insert", "POST /searchEngine/edit", "POST /searchEngine/delete", "POST /searchEngine/setChecked",
 		"PUT /feedback", "GET /announce/user", "POST /announce/user/read":
-		write(w, outcome(a.profileRequest(w, r, resource, user.ID)))
+		write(w, a.outcome(a.profileRequest(w, r, resource, user.ID)))
 	case "POST /bookmark/sync/merge", "POST /bookmark/sync/overwrite/preview", "POST /bookmark/sync/overwrite/confirm",
 		"POST /bookmark/sync/overwrite/finalize", "GET /bookmark/sync/state", "POST /bookmark/sync/apply", "DELETE /bookmark/sync/unpair":
 		write(w, a.syncRequest(w, r, user.ID))
 	case "GET /user/version", "GET /bookmark/currentUser", "GET /bookmark/currentUser/snapshot", "GET /bookmark/currentUser/path",
 		"PUT /bookmark", "POST /bookmark/updateOne", "POST /bookmark/moveNode", "POST /bookmark/batchDelete":
-		write(w, outcome(a.bookmarkRequest(w, r, resource, user.ID)))
+		write(w, a.outcome(a.bookmarkRequest(w, r, resource, user.ID)))
 	case "POST /bookmark/updateCurrentUserIcon", "POST /user/updateAllUserIcon":
-		write(w, outcome(nil, a.Bookmarks.RefreshIcons(r.Context(), user.ID, access == admin)))
+		write(w, a.outcome(nil, a.Bookmarks.RefreshIcons(r.Context(), user.ID, access == admin)))
 	case "GET /common/config/global":
 		write(w, a.config(r.Context()))
 	case "GET /user/loginStatus":
@@ -119,9 +121,9 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			write(w, Success([]any{}))
 			return
 		}
-		write(w, outcome(a.Bookmarks.Home(r.Context(), user.ID)))
+		write(w, a.outcome(a.Bookmarks.Home(r.Context(), user.ID)))
 	case "PUT /home/pin", "DELETE /home/pin", "POST /bookmark/visitNum", "GET /bookmark/user/popular", "POST /bookmark/uploadBookmarkFile":
-		write(w, outcome(a.bookmarkExtras(w, r, resource, user.ID)))
+		write(w, a.outcome(a.bookmarkExtras(w, r, resource, user.ID)))
 	default:
 		a.accountRequest(w, r, resource, user, token)
 	}
@@ -155,7 +157,7 @@ type globalConfig struct {
 func (a API) config(ctx context.Context) Result {
 	values, err := a.GlobalConfig(ctx)
 	if err != nil {
-		return Failure(0, "服务器异常")
+		return a.outcome(nil, err)
 	}
 	values["pluginVersion"] = a.PluginVersion
 	config := globalConfig{BingImgSrc: site.Background, Map: values}
@@ -167,19 +169,26 @@ func (a API) config(ctx context.Context) Result {
 	return Success(config)
 }
 
-func outcome(data any, err error) Result {
+func (a API) outcome(data any, err error) Result {
 	if err == nil {
 		return Success(data)
 	}
-	var treeError bookmarks.Error
-	if errors.As(err, &treeError) {
-		return Failure(0, treeError.Error())
+	kind, message := apperr.Classify(err)
+	switch kind {
+	case apperr.Parameter:
+		return Failure(-2, message)
+	case apperr.Business:
+		return Failure(0, message)
+	case apperr.Authentication:
+		return Failure(-1, message)
+	case apperr.Permission:
+		return Failure(-3, message)
+	default:
+		if a.Log != nil {
+			a.Log.Printf("API 服务器异常: %v", err)
+		}
+		return Failure(0, "服务器异常")
 	}
-	var business *accounts.Error
-	if errors.As(err, &business) {
-		return Failure(business.Code, business.Message)
-	}
-	return Failure(0, "服务器异常")
 }
 
 func (a API) accountRequest(w http.ResponseWriter, r *http.Request, resource string, user *User, token string) {
@@ -251,5 +260,5 @@ func (a API) accountRequest(w http.ResponseWriter, r *http.Request, resource str
 		http.NotFound(w, r)
 		return
 	}
-	write(w, outcome(data, err))
+	write(w, a.outcome(data, err))
 }

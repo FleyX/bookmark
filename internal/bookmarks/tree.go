@@ -10,13 +10,23 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/FleyX/bookmark/internal/apperr"
+	"github.com/FleyX/bookmark/internal/postgres"
 	"github.com/FleyX/bookmark/internal/siteicons"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type Service struct{ DB *pgxpool.Pool }
+type Service struct {
+	db     *pgxpool.Pool
+	within func(context.Context, func(pgx.Tx) error) error
+}
+
+func NewService(db *pgxpool.Pool) *Service {
+	// The legacy tree and sync operations still take pgx.Tx directly.
+	return &Service{db: db, within: postgres.NewTransaction(db, func(tx pgx.Tx) pgx.Tx { return tx })}
+}
 
 type Node struct {
 	ID         int64   `json:"bookmarkId"`
@@ -61,9 +71,7 @@ type Deletion struct {
 	BookmarkIDList []int64
 }
 
-type Error string
-
-func (e Error) Error() string { return string(e) }
+type Error = apperr.Rule
 
 const (
 	staleNode      Error = "书签已变更，请刷新后重试"
@@ -90,7 +98,7 @@ func bumpVersion(ctx context.Context, tx pgx.Tx, owner int64) error {
 }
 
 func (s Service) withOwner(ctx context.Context, owner int64, change func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+	return s.within(ctx, func(tx pgx.Tx) error {
 		var version int
 		if err := tx.QueryRow(ctx, "SELECT version FROM users WHERE user_id=$1 AND status=1 FOR UPDATE", owner).Scan(&version); err != nil {
 			return err

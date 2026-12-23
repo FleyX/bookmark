@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/FleyX/bookmark/internal/apperr"
 )
 
 // A disposable Java 1.6.0 account registered via PUT /user.
@@ -66,8 +68,7 @@ func TestRegistrationValidation(t *testing.T) {
 		{"test", strings.Repeat("a", 35) + "@test.invalid", "abc123", "邮箱最长40位"},
 	} {
 		_, err := s.Register(t.Context(), tc.name, tc.email, tc.password)
-		var formErr *Error
-		if !errors.As(err, &formErr) || formErr.Code != -2 || formErr.Message != tc.message {
+		if kind, message := apperr.Classify(err); kind != apperr.Parameter || message != tc.message {
 			t.Errorf("got %v, want %s", err, tc.message)
 		}
 	}

@@ -22,7 +22,7 @@ func maintenanceOwners(ctx context.Context, tx pgx.Tx, owner *int64) ([]int64, e
 // a non-nil owner taken from the authenticated session.
 func (s Service) ProblemPaths(ctx context.Context, owner *int64, remove bool) (map[int64][]string, error) {
 	result := make(map[int64][]string)
-	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+	err := s.within(ctx, func(tx pgx.Tx) error {
 		var ids []int64
 		if remove {
 			var err error
@@ -86,7 +86,7 @@ func (s Service) ProblemPaths(ctx context.Context, owner *int64, remove bool) (m
 }
 
 func (s Service) RebuildSearch(ctx context.Context) error {
-	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+	return s.within(ctx, func(tx pgx.Tx) error {
 		owners, err := maintenanceOwners(ctx, tx, nil)
 		if err != nil {
 			return err

@@ -3,6 +3,8 @@ package accounts
 import (
 	"strings"
 	"testing"
+
+	"github.com/FleyX/bookmark/internal/apperr"
 )
 
 func TestEngineTemplate(t *testing.T) {
@@ -45,7 +47,7 @@ func TestRejectedProfileInput(t *testing.T) {
 		{s.Rename(t.Context(), 1, "12345678901"), "用户名为1-10位的数字或字母组合"},
 		{s.Feedback(t.Context(), 1, "bug", ""), "内容不能为空"},
 	} {
-		if e, ok := tc.err.(*Error); !ok || e.Code != -2 || e.Message != tc.message {
+		if kind, message := apperr.Classify(tc.err); kind != apperr.Parameter || message != tc.message {
 			t.Errorf("unexpected validation error: %v", tc.err)
 		}
 	}

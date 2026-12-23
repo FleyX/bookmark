@@ -4,6 +4,15 @@
 
 [兼容性与停机迁移演练](compatibility-rehearsal.md)列出了 Java 1.6.0 的逐项接口对照、隔离浏览器与本站下载包验证，以及 PostgreSQL 16、17、18 的迁移和故障恢复记录。
 
+## 增量分层检查
+
+根目录执行 `go test -count=1 -run '^TestArchitecture' .` 可单独运行[架构检查](../architecture_test.go)及正反例。全量 Go 测试也会运行。按报错的文件、行列和规则排查导入、数据库调用或 SQL 字符串。检查分析 `internal` 下的 Go 源码，跳过测试文件与 `testdata`。SQL 与数据库方法按语法和名称识别，动态拼接和间接调用仍需审查。
+
+- 新业务包放在 `internal/<模块>/{handler,service,domain,repository}`，只建需要的层。Handler 调 Service，Service 调本模块 Domain、Repository 或其他模块的公开 Service，Repository 可引用本模块 Domain 和 PostgreSQL。Domain 只用纯计算依赖与 `internal/apperr`。同层子包继承所在层规则。
+- `internal/api` 已按 Handler 检查，暂可调用存量平铺包。`accounts`、`bookmarks`（含同步）、`site`、`siteicons` 仅包根保留混合职责，仍禁止引用其他模块的 Repository。各模块迁出最后一个平铺文件后从 `classify` 的 `legacy` 分支删除对应条目，最后移除 API 过渡许可。新增子包立即受检。应用组装入口 `cmd/bookmark`、数据库设施 `internal/postgres` 和独立迁移 `internal/migration` 按自身职责组织。
+- 入口按用例组装 `postgres.NewTransaction(db, bind)`。在 `bind` 中将同一事务交给各模块，返回 Service 所需的业务操作。Service 决定回调范围，回调返回错误即回滚。存量书签构造函数暂将事务原样传给旧操作，拆出 Repository 后以绑定到事务的业务操作替换。运行 `bash scripts/verify-go-postgres.sh` 可验证两个测试模块的写入在提交前不可见、失败后均回滚、成功后一起可见。
+- 业务层用 `apperr.Invalid`、`apperr.Rule`、`apperr.Unauthenticated` 和 `apperr.Forbidden` 表达可公开的失败。其余错误保留原因交给接入层记录，客户端只收到通用故障提示。业务码由 HTTP 接入层映射。
+
 ## 构建和启动
 
 在仓库根目录使用 Go 1.25 或更高版本。标准库提供 HTTP、JSON 和资源嵌入，新增的直接依赖 pgx/v5 提供 PostgreSQL 驱动和连接池。两种构建都嵌入[本站版本文件](../bookmark_front/public/static/version.json)及 SQL，运行二进制无需源码、Node.js 或 Java。以下集成构建还需 Node.js 24 或更高版本和 pnpm。

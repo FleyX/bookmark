@@ -24,7 +24,7 @@ func TestPostgresTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	service := Service{DB: db}
+	service := NewService(db)
 	var owner int64
 	// Force failure at the final version update, after sibling sorts, subtree
 	// paths and the parent have all changed.

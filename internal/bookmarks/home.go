@@ -26,7 +26,7 @@ type HomeItem struct {
 
 func (s Service) Pin(ctx context.Context, owner, id int64) (Pin, error) {
 	p := Pin{Owner: owner, BookmarkID: id}
-	err := pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+	err := s.within(ctx, func(tx pgx.Tx) error {
 		// Serialize the limit and sort allocation with other pins and tree mutations.
 		var locked int64
 		if err := tx.QueryRow(ctx, "SELECT user_id FROM users WHERE user_id=$1 AND status=1 FOR UPDATE", owner).Scan(&locked); err != nil {
@@ -54,18 +54,18 @@ func (s Service) Pin(ctx context.Context, owner, id int64) (Pin, error) {
 }
 
 func (s Service) Unpin(ctx context.Context, owner, id int64) error {
-	_, err := s.DB.Exec(ctx, "DELETE FROM pin_bookmark WHERE user_id=$1 AND id=$2", owner, id)
+	_, err := s.db.Exec(ctx, "DELETE FROM pin_bookmark WHERE user_id=$1 AND id=$2", owner, id)
 	return err
 }
 
 func (s Service) Visit(ctx context.Context, owner, id int64) error {
-	_, err := s.DB.Exec(ctx, "UPDATE bookmark SET visit_num=visit_num+1 WHERE user_id=$1 AND bookmark_id=$2", owner, id)
+	_, err := s.db.Exec(ctx, "UPDATE bookmark SET visit_num=visit_num+1 WHERE user_id=$1 AND bookmark_id=$2", owner, id)
 	return err
 }
 
 // Reserve one slot for the add button unless the user has pinned all 20.
 func (s Service) Home(ctx context.Context, owner int64) ([]HomeItem, error) {
-	rows, err := s.DB.Query(ctx, `WITH pins AS (
+	rows, err := s.db.Query(ctx, `WITH pins AS (
  SELECT p.id,b.bookmark_id,b.name,b.url,b.icon,p.sort FROM pin_bookmark p
  JOIN bookmark b USING(user_id,bookmark_id) WHERE p.user_id=$1 AND b.type=0
  ), extra AS (
@@ -96,7 +96,7 @@ type PopularItem struct {
 }
 
 func (s Service) Popular(ctx context.Context, owner int64) ([]PopularItem, error) {
-	rows, err := s.DB.Query(ctx, `SELECT bookmark_id,name,url,icon FROM bookmark
+	rows, err := s.db.Query(ctx, `SELECT bookmark_id,name,url,icon FROM bookmark
  WHERE user_id=$1 AND type=0 ORDER BY visit_num DESC,bookmark_id LIMIT 10`, owner)
 	if err != nil {
 		return nil, err

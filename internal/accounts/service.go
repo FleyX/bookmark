@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FleyX/bookmark/internal/apperr"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,17 +28,11 @@ type User struct {
 	Admin bool
 }
 
-type Error struct {
-	Code    int
-	Message string
-}
-
-func (e *Error) Error() string { return e.Message }
-func form(msg string) error    { return &Error{-2, msg} }
-func failure(msg string) error { return &Error{0, msg} }
+func form(msg string) error    { return apperr.Invalid(msg) }
+func failure(msg string) error { return apperr.Rule(msg) }
 
 var (
-	ErrSession      = &Error{-1, "您尚未登录"}
+	ErrSession      = apperr.Unauthenticated
 	disabled        = form("账号已被禁用，请联系管理员")
 	passwordPattern = regexp.MustCompile(`^\w{6,18}$`)
 	usernamePattern = regexp.MustCompile(`^\w{1,20}$`)
