@@ -2,8 +2,6 @@
 package wiring
 
 import (
-	"context"
-
 	"github.com/FleyX/bookmark/internal/bookmarks/repository"
 	"github.com/FleyX/bookmark/internal/bookmarks/service"
 	"github.com/FleyX/bookmark/internal/postgres"
@@ -21,11 +19,9 @@ func bind(tx pgx.Tx) syncservice.Transaction {
 }
 
 func Bookmarks(db *pgxpool.Pool) *service.Service {
-	snapshot := func(ctx context.Context, work func(repository.Store) error) error {
-		return pgx.BeginTxFunc(ctx, db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-			return work(repository.New(tx))
-		})
-	}
+	snapshot := postgres.NewTransactionWithOptions(db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) repository.Store {
+		return repository.New(tx)
+	})
 	within := postgres.NewTransaction(db, func(tx pgx.Tx) service.Transaction { return bind(tx).Tree })
 	return service.New(repository.New(db), within, snapshot, service.Icons{Inline: siteicons.Inline, Display: siteicons.Display})
 }

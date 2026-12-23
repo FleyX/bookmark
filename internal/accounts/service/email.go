@@ -8,11 +8,12 @@ import (
 
 	"github.com/FleyX/bookmark/internal/accounts/domain"
 	"github.com/FleyX/bookmark/internal/accounts/repository"
+	"github.com/FleyX/bookmark/internal/apperr"
 )
 
 func (s *Service) send(ctx context.Context, email, subject, body string) error {
 	if s.config.Mail == nil || s.config.Mail(ctx, email, subject, body) != nil {
-		return failure("发送邮件失败")
+		return apperr.Rule("发送邮件失败")
 	}
 	return nil
 }
@@ -27,7 +28,7 @@ func (s *Service) UpdateEmail(ctx context.Context, id int64, old *string, email 
 			return err
 		}
 		if !domain.Matches(hash, *old) {
-			return failure("密码校验失败，无法更新email")
+			return apperr.Rule("密码校验失败，无法更新email")
 		}
 
 		exists, err := tx.EmailExists(ctx, email)
@@ -35,11 +36,11 @@ func (s *Service) UpdateEmail(ctx context.Context, id int64, old *string, email 
 			return err
 		}
 		if exists {
-			return failure("邮箱已经被注册")
+			return apperr.Rule("邮箱已经被注册")
 		}
 		host, err := url.Parse(s.config.Host)
 		if err != nil || host.Host == "" || (host.Scheme != "https" && host.Scheme != "http") {
-			return failure("发送邮件失败")
+			return apperr.Rule("发送邮件失败")
 		}
 		secret := randomID()
 		link := strings.TrimRight(s.config.Host, "/") + "/public/verifyEmail?key=" + secret
@@ -60,10 +61,10 @@ func (s *Service) VerifyEmail(ctx context.Context, secret string) error {
 			id, err = tx.ApplyEmailChange(ctx, key)
 		}
 		if errors.Is(err, repository.ErrMissing) {
-			return failure("验证链接已失效，请重新申请")
+			return apperr.Rule("验证链接已失效，请重新申请")
 		}
 		if repository.Duplicate(err) == repository.DuplicateEmail {
-			return failure("邮箱已经被注册")
+			return apperr.Rule("邮箱已经被注册")
 		}
 		if err != nil {
 			return err

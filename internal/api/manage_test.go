@@ -1,7 +1,6 @@
 package api_test
 
 import (
-	"context"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -16,8 +15,9 @@ import (
 )
 
 func TestManagementValidation(t *testing.T) {
-	server := httptest.NewServer(api.API{Accounts: handler.Handler{Service: accounts.New(nil, accounts.Transactions{}, accounts.Config{})}, Authenticate: func(context.Context, string) (*api.User, error) {
-		return &api.User{ID: 1, Admin: true}, nil
+	server := httptest.NewServer(api.API{Accounts: api.TestAccounts{
+		AccountHandler: handler.Handler{Service: accounts.New(nil, accounts.Transactions{}, accounts.Config{})},
+		Token:          "admin", User: accounts.User{ID: 1, Admin: true},
 	}})
 	defer server.Close()
 	c := client{t, server.URL}

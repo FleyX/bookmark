@@ -29,15 +29,12 @@ func TestContract(t *testing.T) {
 	}
 	server := httptest.NewServer(api.API{
 		PluginVersion: version.PluginVersion,
-		Accounts:      handler.Handler{Service: accounts.New(nil, accounts.Transactions{}, accounts.Config{})},
+		Accounts: api.TestAccounts{
+			AccountHandler: handler.Handler{Service: accounts.New(nil, accounts.Transactions{}, accounts.Config{})},
+			Token:          "ordinary", User: accounts.User{ID: 2},
+		},
 		GlobalConfig: func(context.Context) (map[string]string, error) {
 			return map[string]string{"pluginVersion": "0.1"}, nil
-		},
-		Authenticate: func(_ context.Context, token string) (*api.User, error) {
-			if token == "ordinary" {
-				return &api.User{ID: 2}, nil
-			}
-			return nil, nil
 		},
 	})
 	defer server.Close()

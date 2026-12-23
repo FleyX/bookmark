@@ -8,6 +8,7 @@ import (
 
 	"github.com/FleyX/bookmark/internal/accounts/domain"
 	"github.com/FleyX/bookmark/internal/accounts/repository"
+	"github.com/FleyX/bookmark/internal/apperr"
 )
 
 func expiry(remember bool) time.Time {
@@ -63,7 +64,7 @@ func (s *Service) Login(ctx context.Context, identifier, password string, rememb
 	var token string
 	var rejected error
 	if len(identifier) > 512 {
-		return "", form("账号密码错误")
+		return "", apperr.Invalid("账号密码错误")
 	}
 	err := s.tx.Write(ctx, func(tx Tx) error {
 		login, err := tx.LockLogin(ctx, identifier)

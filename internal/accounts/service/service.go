@@ -45,9 +45,6 @@ func New(store *repository.Accounts, tx Transactions, config Config) *Service {
 	return &Service{store: store, tx: tx, config: config}
 }
 
-func form(msg string) error    { return apperr.Invalid(msg) }
-func failure(msg string) error { return apperr.Rule(msg) }
-
 func sessionError(err error) error {
 	if errors.Is(err, repository.ErrMissing) {
 		return apperr.Unauthenticated
@@ -97,9 +94,9 @@ func (s *Service) Register(ctx context.Context, name, email, password string) (s
 		id, err := tx.create(ctx, domain.NewAccount{Name: name, Email: email, Hash: passwordHash(password), GitHubID: -1})
 		switch repository.Duplicate(err) {
 		case repository.DuplicateName:
-			return form("用户名已经被注册")
+			return apperr.Invalid("用户名已经被注册")
 		case repository.DuplicateEmail:
-			return form("邮箱已经被注册")
+			return apperr.Invalid("邮箱已经被注册")
 		}
 		if err != nil {
 			return err

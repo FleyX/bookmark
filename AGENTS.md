@@ -4,8 +4,9 @@
 
 ## 代码与验证
 
-- Go 1.25+ 单进程提供网页、API、公开文件、本站插件包、网站图标及后台任务。入口在 `cmd/bookmark`，HTTP 契约与权限表在 `internal/api/api.go`，业务在 `internal/accounts`、`internal/bookmarks`，文件、网页与图标在 `internal/site` 和 `internal/siteicons`。服务仅依赖 PostgreSQL 16+，Compose 默认 18。
-- 后端用 gofmt。修改业务逻辑必须补 Go 单测，模拟外部依赖。保留 jwt-token、业务码 1、0、-1、-2、-3 和 JSON 空值契约。新增公共或管理员接口更新 permissions 和权限测试，其他接口要求登录。修改后在根目录跑 `go test -count=1 ./...` 和 `go vet ./...`。
+- Go 1.25+ 单进程提供网页、API、公开文件、本站插件包、网站图标及后台任务。服务仅依赖 PostgreSQL 16+，Compose 默认 18。按[模块与分层规范](docs/go-development.md#业务模块与分层检查)开发。账号、个人偏好、反馈、书签、同步、站点、图标分别归 `internal/{accounts,preferences,feedback,bookmarks,sync,site,siteicons}`。
+- 新模块按需建 `internal/<模块>/{handler,service,domain,repository}` 各层。Handler 在 HTTP 边界转换 DTO 和错误，通过 Service 发起操作。Service 编排事务，调用本模块 Domain、Repository 和其他模块公开 Service。Domain 离线表达规则，SQL 与持久化映射归 Repository。禁止跨模块直连 Repository、循环依赖和全局数据库单例。在 `cmd/bookmark` 显式注入依赖，目录移动和应用同步都要在账号锁下用同一事务完成各自的跨模块写入。
+- 后端用 gofmt。修改业务逻辑必须补 Go 单测，模拟外部依赖。保留 jwt-token、业务码 1、0、-1、-2、-3 和 JSON 空值契约。新增公共或管理员接口更新 `internal/api/api.go` 的 permissions 和权限测试，其他接口要求登录。修改后在根目录跑 `go test -count=1 ./...` 和 `go vet ./...`。用 `go test -count=1 -run '^TestArchitecture' .` 单独排查架构违规，按文件、行列及规则修复，相关隔离矩阵补跑默认跳过的集成用例。
 - 数据库变更在 `internal/postgres/migrations` 追加连续的 `V数字__中文描述.sql`，同步升级版本与测试，不改已发布脚本。使用 PostgreSQL 16 可事务化语法，跑 `bash scripts/verify-go-postgres.sh`。跨库逻辑在 `internal/migration`，只允许网页版 2.0.0 手动读取 MySQL V33 并写入独立空库，禁止在普通启动时导入。
 - [前端](bookmark_front/AGENTS.md)使用 Vue 3、ant-design-vue 4、Vite 和 pnpm。改动后在 bookmark_front 执行 `pnpm build` 与 `pnpm lint`。
 - [浏览器插件](浏览器插件/AGENTS.md)使用 MV3 和原生 JS，无需编译。改动后运行 `bash scripts/package-plugin.sh "$TMPDIR/plugin.zip" http://127.0.0.1:4531`。涉及客户端契约、权限或同步时用隔离账号验证网页与插件。

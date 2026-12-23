@@ -7,14 +7,15 @@ import (
 
 	"github.com/FleyX/bookmark/internal/accounts/domain"
 	"github.com/FleyX/bookmark/internal/accounts/repository"
+	"github.com/FleyX/bookmark/internal/apperr"
 )
 
 func (s *Service) OAuth(ctx context.Context, kind, code string, remember bool) (string, error) {
 	if kind != "github" {
-		return "", failure("不支持的登陆方式" + kind)
+		return "", apperr.Rule("不支持的登陆方式" + kind)
 	}
 	if s.config.GitHub == nil {
-		return "", failure("GitHub 授权请求失败，请稍后重试")
+		return "", apperr.Rule("GitHub 授权请求失败，请稍后重试")
 	}
 	user, err := s.config.GitHub(ctx, code)
 	if err != nil {

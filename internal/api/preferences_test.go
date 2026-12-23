@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	accounts "github.com/FleyX/bookmark/internal/accounts/service"
 	"github.com/FleyX/bookmark/internal/api"
 	"github.com/FleyX/bookmark/internal/feedback/domain"
 	feedbackhandler "github.com/FleyX/bookmark/internal/feedback/handler"
@@ -38,10 +39,10 @@ func (brokenEngines) Update(context.Context, int64, preferences.Engine) (bool, e
 func TestPreferenceAndFeedbackErrors(t *testing.T) {
 	var diagnostics bytes.Buffer
 	server := httptest.NewServer(api.API{
-		Log:          log.New(&diagnostics, "", 0),
-		Authenticate: func(context.Context, string) (*api.User, error) { return &api.User{ID: 1}, nil },
-		Preferences:  preferencehandler.Handler{Service: preferences.New(brokenEngines{}, nil)}.Handle,
-		Feedback:     feedbackhandler.Handler{Service: feedback.New(brokenFeedback{})}.Submit,
+		Log:         log.New(&diagnostics, "", 0),
+		Accounts:    api.TestAccounts{Token: "web", User: accounts.User{ID: 1}},
+		Preferences: preferencehandler.Handler{Service: preferences.New(brokenEngines{}, nil)}.Handle,
+		Feedback:    feedbackhandler.Handler{Service: feedback.New(brokenFeedback{})}.Submit,
 	})
 	defer server.Close()
 	c := client{t, server.URL}

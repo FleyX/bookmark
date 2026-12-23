@@ -5,15 +5,26 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	accounts "github.com/FleyX/bookmark/internal/accounts/service"
 )
 
+// TestAccounts replaces only session lookup. Dispatch still uses the real handler.
+type TestAccounts struct {
+	AccountHandler
+	Token string
+	User  accounts.User
+}
+
+func (a TestAccounts) Authenticate(_ context.Context, token string) (*accounts.User, error) {
+	if token != a.Token {
+		return nil, nil
+	}
+	return &a.User, nil
+}
+
 func TestPermissionBoundaries(t *testing.T) {
-	handler := API{Authenticate: func(_ context.Context, token string) (*User, error) {
-		if token == "invalid" {
-			return nil, nil
-		}
-		return &User{ID: 1, Admin: token == "admin"}, nil
-	}}
+	handler := API{Accounts: TestAccounts{Token: "user", User: accounts.User{ID: 1}}}
 	for _, resource := range []string{
 		"GET /user/manage/page", "HEAD /user/manage/detail", "PUT /user/manage",
 		"POST /user/manage", "POST /user/manage/status", "POST /user/manage/admin",

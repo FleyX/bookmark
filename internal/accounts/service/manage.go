@@ -7,6 +7,7 @@ import (
 
 	"github.com/FleyX/bookmark/internal/accounts/domain"
 	"github.com/FleyX/bookmark/internal/accounts/repository"
+	"github.com/FleyX/bookmark/internal/apperr"
 )
 
 func (s *Service) UserPage(ctx context.Context, page, size int, keyword string) (UserPage, error) {
@@ -27,13 +28,13 @@ func (s *Service) UserDetail(ctx context.Context, id int64) (domain.UserDetail, 
 
 func manageError(err error) error {
 	if errors.Is(err, repository.ErrMissing) {
-		return form("用户不存在")
+		return apperr.Invalid("用户不存在")
 	}
 	switch repository.Duplicate(err) {
 	case repository.DuplicateName:
-		return form("用户名已存在")
+		return apperr.Invalid("用户名已存在")
 	case repository.DuplicateEmail:
-		return form("邮箱已存在")
+		return apperr.Invalid("邮箱已存在")
 	}
 	return err
 }
@@ -57,7 +58,7 @@ func (s *Service) EditUser(ctx context.Context, id int64, name, email string) er
 
 func (s *Service) ResetUserPassword(ctx context.Context, id int64, password string) error {
 	if strings.TrimSpace(password) == "" {
-		return form("密码不能为空")
+		return apperr.Invalid("密码不能为空")
 	}
 	if err := domain.ValidateReset(password); err != nil {
 		return err

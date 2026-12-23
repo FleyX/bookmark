@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,6 +23,9 @@ type layer struct {
 
 // Business modules must declare a layer unless explicitly classified below.
 func classify(dir string) layer {
+	if dir == "cmd/bookmark" || dir == "cmd/bookmark/wiring" {
+		return layer{"cmd", "assembly"}
+	}
 	dir = strings.TrimPrefix(dir, "internal/")
 	module, rest, _ := strings.Cut(dir, "/")
 	switch dir {
@@ -46,7 +50,7 @@ func classify(dir string) layer {
 }
 
 var database = regexp.MustCompile(`^(database/sql|github\.com/(jackc/pgx|go-sql-driver/mysql)|modernc\.org/sqlite)(/|$)`)
-var pure = regexp.MustCompile(`^(bytes|cmp|context|crypto/(hmac|md5|pbkdf2|sha1|sha256)|encoding|errors|fmt|hash|html|iter|maps|math|net/mail|net/url|net/netip|path|reflect|regexp|slices|sort|strconv|strings|time|unicode)(/|$)`)
+var pure = regexp.MustCompile(`^(bytes|cmp|context|crypto/(hmac|md5|pbkdf2|sha1|sha256)|encoding(/(base32|base64|binary|csv|hex|json|xml))?|errors|fmt|hash|html|iter|maps|math(/(big|bits))?|net/mail|net/url|net/netip|path|reflect|regexp|slices|sort|strconv|strings|time|unicode(/(utf16|utf8))?)$`)
 
 func (from layer) permits(to layer) bool {
 	if to.role == "shared" {
@@ -71,6 +75,9 @@ func (from layer) permits(to layer) bool {
 }
 
 func (from layer) importRule(pkg string) string {
+	if from.role == "assembly" {
+		return ""
+	}
 	if (from.role == "handler" || from.role == "service" || from.role == "remote") &&
 		(database.MatchString(pkg) || pkg == project+"internal/postgres") {
 		return "Handler、Service 和网络适配器禁止访问数据库"
@@ -78,8 +85,11 @@ func (from layer) importRule(pkg string) string {
 	if (from.role == "service" || from.role == "repository") && (pkg == "net/http" || strings.HasPrefix(pkg, "net/http/")) {
 		return "Service 和 Repository 禁止处理 HTTP"
 	}
+	if pkg == strings.TrimSuffix(project, "/") && from.role != "handler" && from.module != "migration" {
+		return "非法依赖方向 " + from.role + " -> 站点发布信息"
+	}
 	if !strings.HasPrefix(pkg, project) {
-		if (from.role == "domain" || from.role == "shared") && (!pure.MatchString(pkg) || pkg == "path/filepath") {
+		if (from.role == "domain" || from.role == "shared") && !pure.MatchString(pkg) {
 			return "Domain 和共享错误不能依赖外部设施"
 		}
 		return ""
@@ -96,7 +106,7 @@ func (from layer) importRule(pkg string) string {
 
 // Match SQL statements, including raw strings and fragments split before
 // their arguments. HTTP route keys such as "DELETE /user" are not SQL.
-var statement = regexp.MustCompile(`(?i)^\s*(select\b|insert\s+into\b|update\s+\S+\s+set\b|delete\s+from\b|with\s+\S+\s+as\b|merge\s+into\b|truncate\b|(create|alter|drop)\s+(table|index|schema|view)\b)`)
+var statement = regexp.MustCompile(`(?is)^(\s|--[^\n]*\n|/\*.*?\*/)*(select\b|insert\s+into\b|update\s+\S+\s+((as\s+)?\w+\s+)?set\b|delete\s+from\b|with\s+(recursive\s+)?\S+\s+as\b|merge\s+into\b|truncate\b|(create|alter|drop)\s+(table|index|schema|view)\b)`)
 var dbMethod = regexp.MustCompile(`^(Exec|QueryRow|BeginTx|CopyFrom|SendBatch|QueryContext|ExecContext|QueryRowContext|PrepareContext)$`)
 
 // Query and Prepare are also common business method names. Restrict those
@@ -122,7 +132,85 @@ func databaseAccess(sel *ast.SelectorExpr) bool {
 	return false
 }
 
-func checkFile(name string, src any) ([]string, error) {
+// A module cycle can cross different packages and still compile, for example
+// a/handler -> b/service and b/handler -> a/service.
+type moduleGraph map[string][]string
+
+func (g moduleGraph) add(from, to string) bool {
+	if from == to || slices.Contains(g[from], to) {
+		return true
+	}
+	seen := map[string]bool{}
+	var reachesFrom func(string) bool
+	reachesFrom = func(module string) bool {
+		if module == from {
+			return true
+		}
+		if seen[module] {
+			return false
+		}
+		seen[module] = true
+		for _, next := range g[module] {
+			if reachesFrom(next) {
+				return true
+			}
+		}
+		return false
+	}
+	if reachesFrom(to) {
+		return false
+	}
+	g[from] = append(g[from], to)
+	return true
+}
+
+// Match package variables that hold a database handle, including aliased
+// imports. Local variables and repository fields are normal injection sites.
+func checkGlobals(file *ast.File, drivers map[string]bool, report func(ast.Node, string)) {
+	for _, decl := range file.Decls {
+		vars, ok := decl.(*ast.GenDecl)
+		if !ok || vars.Tok != token.VAR {
+			continue
+		}
+		ast.Inspect(vars, func(n ast.Node) bool {
+			switch v := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.SelectorExpr:
+				id, ok := v.X.(*ast.Ident)
+				if ok && drivers[id.Name] {
+					switch v.Sel.Name {
+					case "DB", "Pool", "Conn", "Tx", "Open", "OpenDB", "New", "NewWithConfig", "Connect", "ConnectConfig":
+						report(v, "禁止全局数据库连接或事务，请在入口显式注入")
+					}
+				}
+			}
+			return true
+		})
+	}
+}
+
+// Fold literal concatenations without evaluating identifiers or function calls.
+func literalString(expr ast.Expr) (string, bool) {
+	switch v := expr.(type) {
+	case *ast.BasicLit:
+		if v.Kind == token.STRING {
+			value, err := strconv.Unquote(v.Value)
+			return value, err == nil
+		}
+	case *ast.ParenExpr:
+		return literalString(v.X)
+	case *ast.BinaryExpr:
+		if v.Op == token.ADD {
+			left, lok := literalString(v.X)
+			right, rok := literalString(v.Y)
+			return left + right, lok && rok
+		}
+	}
+	return "", false
+}
+
+func (graph moduleGraph) checkFile(name string, src any) ([]string, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
 	if err != nil {
@@ -136,22 +224,37 @@ func checkFile(name string, src any) ([]string, error) {
 	if from.role == "unknown" {
 		report(file, "新增业务包必须放入 handler、service、domain 或 repository")
 	}
+	drivers := map[string]bool{}
 	for _, imp := range file.Imports {
 		pkg, _ := strconv.Unquote(imp.Path.Value)
+		if database.MatchString(pkg) || pkg == project+"internal/postgres" {
+			alias := path.Base(pkg)
+			if pkg == "github.com/jackc/pgx/v5" {
+				alias = "pgx"
+			}
+			if imp.Name != nil {
+				alias = imp.Name.Name
+			}
+			drivers[alias] = true
+		}
 		if rule := from.importRule(pkg); rule != "" {
 			report(imp, rule+" ("+pkg+")")
+		} else if dir, ok := strings.CutPrefix(pkg, project+"internal/"); ok {
+			to := classify(dir)
+			if !graph.add(from.module, to.module) {
+				report(imp, "禁止模块循环依赖 "+from.module+" -> "+to.module)
+			}
 		}
 	}
+	checkGlobals(file, drivers, report)
 	switch from.role {
-	case "handler", "service", "domain", "remote":
+	case "handler", "service", "domain", "remote", "shared":
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch v := n.(type) {
-			case *ast.BasicLit:
-				if v.Kind == token.STRING {
-					value, _ := strconv.Unquote(v.Value)
-					if statement.MatchString(value) {
-						report(v, from.role+" 禁止编写 SQL")
-					}
+			case *ast.BasicLit, *ast.BinaryExpr:
+				if value, ok := literalString(v.(ast.Expr)); ok && statement.MatchString(value) {
+					report(v, from.role+" 禁止编写 SQL")
+					return false
 				}
 			case *ast.SelectorExpr:
 				if databaseAccess(v) {
@@ -165,47 +268,77 @@ func checkFile(name string, src any) ([]string, error) {
 }
 
 func TestArchitecture(t *testing.T) {
-	err := filepath.WalkDir("internal", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil {
+	graph := moduleGraph{}
+	for _, root := range []string{"internal", "cmd/bookmark"} {
+		err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() && entry.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				return nil
+			}
+			issues, err := graph.checkFile(filepath.ToSlash(name), nil)
+			for _, issue := range issues {
+				t.Error(issue)
+			}
 			return err
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if entry.IsDir() && entry.Name() == "testdata" {
-			return filepath.SkipDir
-		}
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			return nil
-		}
-		issues, err := checkFile(filepath.ToSlash(name), nil)
-		for _, issue := range issues {
-			t.Error(issue)
-		}
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 }
 
-func TestBusinessModulesRequireLayers(t *testing.T) {
-	for _, module := range []string{"accounts", "bookmarks", "sync"} {
+func TestArchitectureAssembly(t *testing.T) {
+	name := "cmd/bookmark/wiring/example.go"
+	graph := moduleGraph{}
+	issues, err := graph.checkFile(name, `package wiring
+import "github.com/FleyX/bookmark/internal/tree/repository"
+import "github.com/jackc/pgx/v5/pgxpool"
+func bind(pool *pgxpool.Pool) { repository.New(pool) }`)
+	if err != nil || len(issues) != 0 {
+		t.Fatal(issues, err)
+	}
+	issues, err = graph.checkFile(name, `package wiring
+import "github.com/jackc/pgx/v5/pgxpool"
+var db *pgxpool.Pool`)
+	if err != nil || len(issues) != 1 || !strings.HasPrefix(issues[0], name+":3:9: 禁止全局数据库") {
+		t.Fatal(issues, err)
+	}
+}
+
+func TestArchitectureModulesRequireLayers(t *testing.T) {
+	for _, module := range []string{"accounts", "bookmarks", "sync", "preferences", "feedback", "future"} {
 		name := "internal/" + module + "/example.go"
-		if got, err := checkFile(name, "package "+module); err != nil || len(got) != 1 || !strings.Contains(got[0], name+":1:1: 新增业务包") {
+		if got, err := (moduleGraph{}).checkFile(name, "package "+module); err != nil || len(got) != 1 || !strings.Contains(got[0], name+":1:1: 新增业务包") {
 			t.Fatalf("unexpected flat module: %v, %v", got, err)
 		}
 	}
 }
 
 func TestArchitectureExamples(t *testing.T) {
-	if rule := classify("internal/oldmodule").importRule(project + "internal/tree/repository"); !strings.Contains(rule, "跨模块访问 Repository") {
+	if rule := classify("internal/newmodule").importRule(project + "internal/tree/repository"); !strings.Contains(rule, "跨模块访问 Repository") {
 		t.Errorf("unclassified module accessed another module's repository: %s", rule)
 	}
 
-	if got, err := checkFile("internal/newmodule/file.go", "package newmodule"); err != nil || len(got) != 1 ||
-		!strings.Contains(got[0], "internal/newmodule/file.go:1:1: 新增业务包") {
-		t.Fatalf("unclassified module: %v, %v", got, err)
-	}
-
 	for _, tc := range []struct{ dir, source, want string }{
+		{"future/handler", `import "database/sql"`, "禁止访问数据库"},
+		{"future/service/nested", `const stmt = "/* lookup */ -- test\nSELECT 1"`, "禁止编写 SQL"},
+		{"future/service", `const stmt = "INS" + ("ERT INTO " + "t VALUES (1)")`, "禁止编写 SQL"},
+		{"future/domain", `import "path/filepath"`, "Domain"},
+		{"future/domain", `import "html/template"`, "Domain"},
+		{"future/domain", `import "github.com/FleyX/bookmark"`, "非法依赖方向"},
+		{"future/repository", `import "github.com/FleyX/bookmark/internal/sync/repository"`, "跨模块访问 Repository"},
+		{"future/repository", `import p "github.com/jackc/pgx/v5/pgxpool"; var pool *p.Pool`, "禁止全局数据库"},
+		{"future/repository", `import "database/sql"; type Store struct{ db *sql.DB }`, ""},
+		{"postgres", `import "database/sql"; var db, err = sql.Open("driver", "")`, "禁止全局数据库"},
+		{"postgres", `import "database/sql"; func open() { db, err := sql.Open("driver", "") }`, ""},
+		{"api", `import "github.com/FleyX/bookmark/internal/accounts"`, "非法依赖方向"},
+		{"feedback/service", `import "github.com/FleyX/bookmark/internal/preferences/repository"`, "跨模块访问 Repository"},
+		{"preferences/domain", `import "io/fs"`, "Domain"},
 		{"tree/handler", `import "github.com/FleyX/bookmark/internal/tree/service"`, ""},
 		{"tree/handler", "func f(){ r.URL.Query(); service.Query(ctx) }", ""},
 		{"tree/handler", "func f(){ h.pool.Query(ctx, q) }", "禁止访问数据库"},
@@ -256,13 +389,32 @@ func TestArchitectureExamples(t *testing.T) {
 		{"accounts/service", `import "github.com/FleyX/bookmark/internal/tree/repository"`, "跨模块访问 Repository"},
 	} {
 		name := "internal/" + tc.dir + "/example.go"
-		got, err := checkFile(name, "package example\n"+tc.source)
+		got, err := (moduleGraph{}).checkFile(name, "package example\n"+tc.source)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if tc.want == "" && len(got) != 0 || tc.want != "" && (len(got) == 0 ||
 			!strings.Contains(got[0], tc.want) || !strings.HasPrefix(got[0], name+":2:")) {
 			t.Errorf("%s %s: want %q, got %v", tc.dir, tc.source, tc.want, got)
+		}
+	}
+}
+
+func TestArchitectureModuleCycle(t *testing.T) {
+	graph := moduleGraph{}
+	for _, edge := range []struct{ from, to string }{{"a", "b"}, {"b", "c"}, {"a", "c"}, {"c", "a"}} {
+		name := "internal/" + edge.from + "/handler/routes.go"
+		issues, err := graph.checkFile(name, `package handler
+import "github.com/FleyX/bookmark/internal/`+edge.to+`/service"`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if edge.from == "c" {
+			if len(issues) != 1 || !strings.HasPrefix(issues[0], name+":2:8: 禁止模块循环依赖 c -> a") {
+				t.Fatal(issues)
+			}
+		} else if len(issues) > 0 {
+			t.Fatal(issues)
 		}
 	}
 }

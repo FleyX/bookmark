@@ -18,6 +18,7 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
+: > "$work/server.log"
 
 if [[ ${1:-} == --java ]]; then
     mysql=$(docker run --rm -d --tmpfs /var/lib/mysql -p 127.0.0.1::3306 \

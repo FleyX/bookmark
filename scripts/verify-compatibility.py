@@ -39,7 +39,10 @@ def routes():
                 assert path == "/uploadBookmarkFile"
                 verb = "Post"  # multipart client
             java.add(verb.upper() + " " + prefix + ("/" + path.lstrip("/") if path else ""))
-    go = set(re.findall(r'"((?:GET|POST|PUT|DELETE) /[^"]+)"', (ROOT/"internal/api/api.go").read_text()))
+    # Account routes are dispatched separately from the main API switch.
+    go = set()
+    for source in ("internal/api/api.go", "internal/accounts/handler/handler.go"):
+        go.update(re.findall(r'"((?:GET|POST|PUT|DELETE) /[^"]+)"', (ROOT/source).read_text()))
     assert java == go, java ^ go
     registry = (BASE/"bookMarkService/web/src/main/resources/permissions.yml").read_text()
     public, admin = [set(x.replace(":", " ") for x in re.findall(r'"([^"]+)"', group))

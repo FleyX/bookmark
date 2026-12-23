@@ -6,6 +6,7 @@ import (
 
 	"github.com/FleyX/bookmark/internal/accounts/domain"
 	"github.com/FleyX/bookmark/internal/accounts/repository"
+	"github.com/FleyX/bookmark/internal/apperr"
 )
 
 func (s *Service) Rename(ctx context.Context, id int64, name string) error {
@@ -14,7 +15,7 @@ func (s *Service) Rename(ctx context.Context, id int64, name string) error {
 	}
 	err := s.store.Rename(ctx, id, name)
 	if repository.Duplicate(err) == repository.DuplicateName {
-		return failure("用户名已经被注册")
+		return apperr.Rule("用户名已经被注册")
 	}
 	return sessionError(err)
 }

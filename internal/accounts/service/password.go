@@ -9,6 +9,7 @@ import (
 
 	"github.com/FleyX/bookmark/internal/accounts/domain"
 	"github.com/FleyX/bookmark/internal/accounts/repository"
+	"github.com/FleyX/bookmark/internal/apperr"
 )
 
 func (tx Tx) lockPassword(ctx context.Context, id int64) (string, error) {
@@ -24,7 +25,7 @@ func (s *Service) CheckPassword(ctx context.Context, id int64, password string) 
 			return err
 		}
 		if !domain.Matches(hash, password) {
-			return form("密码错误,请重试")
+			return apperr.Invalid("密码错误,请重试")
 		}
 		return tx.SaveCheck(ctx, id, digest(action))
 	})
@@ -41,7 +42,7 @@ func (s *Service) ChangePassword(ctx context.Context, id int64, old, password st
 			return err
 		}
 		if hash != "" && !domain.Matches(hash, old) {
-			return failure("旧密码错误")
+			return apperr.Rule("旧密码错误")
 		}
 		return tx.SetPassword(ctx, id, passwordHash(password))
 	})
@@ -76,7 +77,7 @@ func (s *Service) ResetPassword(ctx context.Context, email, password, code strin
 	return s.tx.Write(ctx, func(tx Tx) error {
 		id, name, address, err := tx.LockByEmail(ctx, email)
 		if errors.Is(err, repository.ErrMissing) {
-			return form("用户不存在")
+			return apperr.Invalid("用户不存在")
 		}
 		if err != nil {
 			return err
@@ -86,7 +87,7 @@ func (s *Service) ResetPassword(ctx context.Context, email, password, code strin
 			return err
 		}
 		if !used {
-			return form("验证码错误")
+			return apperr.Invalid("验证码错误")
 		}
 		return tx.resetCredentials(ctx, id, name, address, password)
 	})

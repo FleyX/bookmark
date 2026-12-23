@@ -4,14 +4,45 @@
 
 [兼容性与停机迁移演练](compatibility-rehearsal.md)列出了 Java 1.6.0 的逐项接口对照、隔离浏览器与本站下载包验证，以及 PostgreSQL 16、17、18 的迁移和故障恢复记录。
 
-## 增量分层检查
+## 业务模块与分层检查
 
-根目录执行 `go test -count=1 -run '^TestArchitecture' .` 可单独运行[架构检查](../architecture_test.go)及正反例。全量 Go 测试也会运行。按报错的文件、行列和规则排查导入、数据库调用或 SQL 字符串。检查分析 `internal` 下的 Go 源码，跳过测试文件与 `testdata`。SQL 与数据库方法按语法和名称识别，动态拼接和间接调用仍需审查。
+按[模块分层决策](adr/0015-go-module-layering.md)选择规则的归属。以下目录均相对 `internal/`。
 
-- 新业务包放在 `internal/<模块>/{handler,service,domain,repository}`，只建需要的层。Handler 调 Service，Service 调本模块 Domain、Repository 或其他模块的公开 Service，Repository 可引用本模块 Domain 和 PostgreSQL。Domain 只用纯计算依赖与 `internal/apperr`。同层子包继承所在层规则。
-- `internal/api` 已按 Handler 检查，暂可调用存量平铺包。`accounts`、`bookmarks`（含同步）、`site`、`siteicons` 仅包根保留混合职责，仍禁止引用其他模块的 Repository。各模块迁出最后一个平铺文件后从 `classify` 的 `legacy` 分支删除对应条目，最后移除 API 过渡许可。新增子包立即受检。应用组装入口 `cmd/bookmark`、数据库设施 `internal/postgres` 和独立迁移 `internal/migration` 按自身职责组织。
-- 入口按用例组装 `postgres.NewTransaction(db, bind)`。在 `bind` 中将同一事务交给各模块，返回 Service 所需的业务操作。Service 决定回调范围，回调返回错误即回滚。存量书签构造函数暂将事务原样传给旧操作，拆出 Repository 后以绑定到事务的业务操作替换。运行 `bash scripts/verify-go-postgres.sh` 可验证两个测试模块的写入在提交前不可见、失败后均回滚、成功后一起可见。
-- 业务层用 `apperr.Invalid`、`apperr.Rule`、`apperr.Unauthenticated` 和 `apperr.Forbidden` 表达可公开的失败。其余错误保留原因交给接入层记录，客户端只收到通用故障提示。业务码由 HTTP 接入层映射。
+| 模块 | 职责 |
+| --- | --- |
+| `accounts` | 身份、会话、个人资料、用户管理与账号生命周期 |
+| `preferences`、`feedback` | 分别管理个人搜索引擎等偏好、接收用户反馈 |
+| `bookmarks` | 个人书签树、版本、检索、导入导出、Pin、访问计数及书签运维 |
+| `sync` | 同步目录对、节点映射、首次对齐、增量同步与操作回执 |
+| `site` | 网页、公开文件、站点配置、本站插件包、背景与活动记录 |
+| `siteicons` | 网站图标获取、缓存、默认图标和后台队列 |
+| `migration` | 独立的存量站点预检与转换，普通启动不调用 |
+
+新增业务包放在 `internal/<模块>/<层>`，按需建层。层内子包继承相同规则。跨模块只能通过公开业务接口协作，禁止导入其他模块的 Repository 或 Domain。即使包之间能编译，模块间也不能相互依赖。
+
+- **Handler** 解析协议、校验身份与权限、调用 Service 并转换响应，不访问数据库。`api` 是公共 HTTP 入口和书签 Handler，账号等模块在各自的 `handler` 处理请求。公共与管理员路由在 [permissions](../internal/api/api.go) 按方法和路径登记，其余路由默认要求登录。
+- **Service** 编排用例，调用本模块 Domain、Repository 和其他模块的公开 Service，控制事务范围，不写 SQL 或处理 HTTP。`site` 和 `siteicons` 根包也按 Service 检查。
+- **Domain** 负责业务规则与状态变化，只依赖纯计算包及 `apperr`，不得依赖 HTTP、数据库、文件系统或外部服务。
+- **Repository** 负责本模块 SQL、读写与持久化映射，可依赖本模块 Domain 和 `postgres`，参与调用方指定的事务。账号、站点、图标的 `remote` 适配器隔离外部网络，可引用各自的 Domain。
+
+在 [cmd/bookmark](../cmd/bookmark/) 用构造函数显式注入连接池、事务、网络与文件能力。接口由使用方按所需操作定义，禁止全局数据库单例。数据库连接、结构升级与事务机制放在 `postgres`。独立迁移可读写数据库并调用公开 Service 校验历史数据。不要为基础设施补空层或增加通用 CRUD 转发接口。
+
+### 共享事务
+
+按[书签与同步边界](adr/0016-bookmark-sync-boundary.md)，入口用 `postgres.NewTransaction` 将[同一事务](../cmd/bookmark/wiring/bookmarks.go)绑定到两个模块。Service 决定回调范围，`WithOwner` 先锁账号行，串行化同一账号的树写入。回调失败则整体回滚，绑定的操作不能逃出回调。快照通过 `NewTransactionWithOptions` 选择只读、可重复读。
+
+- **目录移动**由书签 Service 校验来源、目标及排序，修改位置和子树路径，再调用同步 Service 绑定的 `PruneMappings` 清理移出范围的映射。移动配对根保留配对身份。映射清理和书签版本推进与树一起提交。书签模块只接收清理函数，无需反向导入同步模块。
+- **应用同步**由同步 Service 在锁内先查已接受的操作，相同操作重放原回执。新操作核对修订号，通过书签 `Writer` 修改树，并在同一事务写入映射和回执。拒绝过期提交，仅补齐映射不推进书签版本。禁止提交后再补写回执或清理映射。
+
+### 契约、错误与测试
+
+按[HTTP 契约决策](adr/0017-api-contract-models.md)，Handler 使用独立请求与响应 DTO，保留字段顺序、时间字符串、缺失值和显式 null 的差异。例如编辑书签时省略 URL 默认为空字符串，显式 null 保留原 URL。同步树的空目录返回 `[]`，叶节点返回 `null`。领域与持久化模型仅在含义一致且无数据库依赖时共用。
+
+Repository 返回持久化错误，业务层将已知失败转换成 `apperr.Invalid`、`apperr.Rule`、`apperr.Unauthenticated` 或 `apperr.Forbidden`。HTTP 入口分别映射为 -2、0、-1、-3 并保留原提示，成功为 1。系统故障保留原因供服务端记录，客户端只收到 0 和「服务器异常」。
+
+在根目录运行 `go test -count=1 -run '^TestArchitecture' .` 单独执行[检查和正反例](../architecture_test.go)。全量 `go test -count=1 ./...` 自动包含该检查，另跑 `go vet ./...`。扫描范围为 `internal` 和 `cmd/bookmark` 的 Go 源码，跳过测试文件和 `testdata`。报错给出文件、行列和规则。先核对目录所属层和导入方向，再检查报错处的数据库调用、SQL 或全局变量。遇到模块环，沿跨模块导入查找反向依赖，将协作接口交由入口注入。SQL 字符串、数据库方法和全局句柄按语法识别，动态拼接、间接调用和自定义包装仍需人工检查。调整规则时同时补充允许和拒绝示例，避免给业务包增加豁免。
+
+Domain 离线测试规则，Service 用模拟依赖验证失败和错误转换，Handler 验证协议与权限。并发、重启与回滚用独立数据库检查提交后的状态。默认跳过的集成用例需按[兼容性演练](compatibility-rehearsal.md#复验方法)补跑，包括三版 PostgreSQL、Java 对照和集成二进制的 `--clients` 联调。只用合成数据和隔离站点。
 
 ## 构建和启动
 

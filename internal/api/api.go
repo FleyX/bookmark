@@ -16,12 +16,10 @@ import (
 
 const prefix = "/bookmark/api"
 
-type User = accounts.User
-
 type AccountHandler interface {
-	Authenticate(context.Context, string) (*User, error)
+	Authenticate(context.Context, string) (*accounts.User, error)
 	GitHubConfig() (string, bool)
-	Handle(http.ResponseWriter, *http.Request, string, *User, string) (any, error)
+	Handle(http.ResponseWriter, *http.Request, string, *accounts.User, string) (any, error)
 }
 
 type API struct {
@@ -34,7 +32,6 @@ type API struct {
 	Accounts      AccountHandler
 	Bookmarks     *bookmarks.Service
 	Sync          func(http.ResponseWriter, *http.Request, string, int64) (any, error)
-	Authenticate  func(context.Context, string) (*User, error)
 }
 
 // Java's JacksonConfiguration uses JsonUtil.Include.ALWAYS, including for
@@ -72,15 +69,11 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		method = http.MethodGet
 	}
 	resource := method + " " + strings.TrimPrefix(r.URL.Path, prefix)
-	var user *User
+	var user *accounts.User
 	token := r.Header.Get("jwt-token")
-	authenticate := a.Authenticate
-	if authenticate == nil && a.Accounts != nil {
-		authenticate = a.Accounts.Authenticate
-	}
-	if token != "" && authenticate != nil {
+	if token != "" && a.Accounts != nil {
 		var err error
-		user, err = authenticate(r.Context(), token)
+		user, err = a.Accounts.Authenticate(r.Context(), token)
 		if err != nil {
 			write(w, a.outcome(nil, err))
 			return

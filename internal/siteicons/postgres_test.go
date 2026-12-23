@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/FleyX/bookmark/cmd/bookmark/wiring"
+	accounts "github.com/FleyX/bookmark/internal/accounts/service"
 	"github.com/FleyX/bookmark/internal/api"
 	bookmarks "github.com/FleyX/bookmark/internal/bookmarks/service"
 	"github.com/FleyX/bookmark/internal/postgres"
@@ -24,6 +25,12 @@ import (
 	iconrepo "github.com/FleyX/bookmark/internal/siteicons/repository"
 	"github.com/jackc/pgx/v5"
 )
+
+type iconAccounts struct{ api.AccountHandler }
+
+func (iconAccounts) Authenticate(_ context.Context, token string) (*accounts.User, error) {
+	return &accounts.User{ID: 1, Admin: token == "admin"}, nil
+}
 
 func TestPostgresIcons(t *testing.T) {
 	dsn := os.Getenv("BOOKMARK_TEST_ICON_DB")
@@ -134,9 +141,7 @@ func TestPostgresIcons(t *testing.T) {
 	if hits.Load() != 0 {
 		t.Fatal("private request escaped")
 	}
-	handler := api.API{Bookmarks: s, Authenticate: func(_ context.Context, token string) (*api.User, error) {
-		return &api.User{ID: 1, Admin: token == "admin"}, nil
-	}}
+	handler := api.API{Bookmarks: s, Accounts: iconAccounts{}}
 	refresh := func(path, token string, code int) {
 		t.Helper()
 		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/bookmark/api"+path+"?userId=2", nil)
