@@ -54,19 +54,31 @@
 </template>
 
 <script>
+import ADropdown from "ant-design-vue/es/dropdown";
+import AMenu, { MenuItem as AMenuItem } from "ant-design-vue/es/menu";
+import ATooltip from "ant-design-vue/es/tooltip";
 import { mapState } from "pinia";
-import { AimOutlined, CopyOutlined, PushpinOutlined, SearchOutlined } from "@ant-design/icons-vue";
+import AimOutlined from "@ant-design/icons-vue/es/icons/AimOutlined";
+import CopyOutlined from "@ant-design/icons-vue/es/icons/CopyOutlined";
+import PushpinOutlined from "@ant-design/icons-vue/es/icons/PushpinOutlined";
+import SearchOutlined from "@ant-design/icons-vue/es/icons/SearchOutlined";
 import HttpUtil from "@/util/HttpUtil";
 import { useGlobalConfigStore } from "@/store/globalConfig";
 import { useTreeDataStore } from "@/store/treeData";
 import { createBookmarkSearchCache } from "@/util/BookmarkSearchUtil";
 
-const DEFAULT_SEARCH_ENGINE = { icon: "icon-baidu", name: "百度", url: "https://www.baidu.com/s?ie=UTF-8&wd=%s" };
+// 与新账号的默认引擎保持一致。访客仅在当前页面切换。
+const GUEST_ENGINES = [
+  { id: "baidu", icon: "icon-baidu", name: "百度", url: "https://www.baidu.com/s?ie=UTF-8&wd=%s" },
+  { id: "bing", icon: "icon-bing", name: "必应", url: "https://www.bing.com/search?q=%s" },
+  { id: "google", icon: "icon-google", name: "谷歌", url: "https://www.google.com/search?q=%s" },
+];
+const DEFAULT_SEARCH_ENGINE = GUEST_ENGINES[0];
 const searchCache = createBookmarkSearchCache();
 
 export default {
   name: "MainSearch",
-  components: { AimOutlined, CopyOutlined, PushpinOutlined, SearchOutlined },
+  components: { ADropdown, AMenu, AMenuItem, ATooltip, AimOutlined, CopyOutlined, PushpinOutlined, SearchOutlined },
   props: {
     showLocation: Boolean, //是否显示定位等按钮
   },
@@ -120,7 +132,7 @@ export default {
       const sessionId = globalConfig.sessionId;
       const owner = globalConfig.userInfo?.userId;
       if (owner == null) {
-        this.searchEngineList = [];
+        this.searchEngineList = globalConfig.token ? [] : GUEST_ENGINES;
         return;
       }
       const list = await HttpUtil.get("/searchEngine/list");
@@ -131,10 +143,7 @@ export default {
       this.checkedSearchEngine = this.searchEngineList.find((item) => item.checked === 1) || DEFAULT_SEARCH_ENGINE;
     },
     searchIconClick() {
-      if (this.userInfo == null) {
-        this.searchEngineList = [];
-        this.$message.warning("未登录，请登录后操作");
-      } else if (!this.searchEngineList.length) {
+      if (!this.searchEngineList.length) {
         this.loadSearchEngine().catch(() => {});
       }
     },
@@ -219,6 +228,10 @@ export default {
     async searchEngineChange(item) {
       const target = this.searchEngineList.find((one) => one.id === item.key);
       if (!target || this.changingEngine) return;
+      if (!this.userInfo) {
+        this.checkedSearchEngine = target;
+        return;
+      }
       this.changingEngine = true;
       try {
         await HttpUtil.post("/searchEngine/setChecked", null, { id: item.key });

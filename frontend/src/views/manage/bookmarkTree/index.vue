@@ -117,21 +117,28 @@
 </template>
 
 <script>
+import ADropdown from "ant-design-vue/es/dropdown";
+import AMenu, { MenuItem as AMenuItem } from "ant-design-vue/es/menu";
+import ATooltip from "ant-design-vue/es/tooltip";
+import AButton from "ant-design-vue/es/button";
+import AEmpty from "ant-design-vue/es/empty";
+import APopconfirm from "ant-design-vue/es/popconfirm";
+import AResult from "ant-design-vue/es/result";
+import ASpin from "ant-design-vue/es/spin";
+import ATree from "ant-design-vue/es/tree";
 import AddBookmark from "@/components/main/things/AddBookmark.vue";
 import MainSearch from "@/components/main/Search.vue";
 import HttpUtil, { isStaleHttpError } from "@/util/HttpUtil.js";
 import { mapState } from "pinia";
-import {
-  BookOutlined,
-  CheckOutlined,
-  DeleteOutlined,
-  EditOutlined,
-  ExportOutlined,
-  FolderOutlined,
-  PlusOutlined,
-  ScissorOutlined,
-  SyncOutlined,
-} from "@ant-design/icons-vue";
+import BookOutlined from "@ant-design/icons-vue/es/icons/BookOutlined";
+import CheckOutlined from "@ant-design/icons-vue/es/icons/CheckOutlined";
+import DeleteOutlined from "@ant-design/icons-vue/es/icons/DeleteOutlined";
+import EditOutlined from "@ant-design/icons-vue/es/icons/EditOutlined";
+import ExportOutlined from "@ant-design/icons-vue/es/icons/ExportOutlined";
+import FolderOutlined from "@ant-design/icons-vue/es/icons/FolderOutlined";
+import PlusOutlined from "@ant-design/icons-vue/es/icons/PlusOutlined";
+import ScissorOutlined from "@ant-design/icons-vue/es/icons/ScissorOutlined";
+import SyncOutlined from "@ant-design/icons-vue/es/icons/SyncOutlined";
 import dayjs from "dayjs";
 import { downloadFile } from "@/util/FileUtil";
 import { useGlobalConfigStore } from "@/store/globalConfig";
@@ -141,6 +148,16 @@ import { exportBookmarkHtml } from "@/views/manage/bookmarkTree/helper";
 export default {
   name: "BookmarkTree",
   components: {
+    ADropdown,
+    AMenu,
+    AMenuItem,
+    ATooltip,
+    AButton,
+    AEmpty,
+    APopconfirm,
+    AResult,
+    ASpin,
+    ATree,
     AddBookmark,
     MainSearch,
     BookOutlined,

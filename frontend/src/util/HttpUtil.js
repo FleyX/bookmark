@@ -1,8 +1,14 @@
 import * as http from "axios";
-import { message, notification } from "ant-design-vue";
-import router from "../router/index";
+import message from "ant-design-vue/es/message";
+import notification from "ant-design-vue/es/notification";
 import { pinia, expireSession } from "../store/index";
 import { useGlobalConfigStore } from "../store/globalConfig";
+
+// 由路由入口注入，避免请求工具反向依赖整个页面树，导致模板热更新后重复初始化 Pinia。
+let redirectToLogin;
+export function setLoginRedirect(handler) {
+  redirectToLogin = handler;
+}
 
 const STALE_SESSION_ERROR = "STALE_SESSION";
 
@@ -71,9 +77,7 @@ async function request(url, method, params, body, isForm, redirect) {
     }
     if (globalConfig.isSessionActive(clearedSessionId)) {
       message.error("您尚未登陆，请先登陆");
-      const route = router.currentRoute.value;
-      const redirect = route.path === "/noHead/addBookmark" ? route.path : route.fullPath;
-      await router.replace({ path: "/public/login", query: { redirect } });
+      await redirectToLogin?.();
     }
     throw new Error(msg);
   } else if (code === 0) {

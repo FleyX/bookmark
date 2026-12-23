@@ -33,10 +33,13 @@
 </template>
 
 <script>
+import ADropdown from "ant-design-vue/es/dropdown";
+import AMenu, { MenuItem as AMenuItem } from "ant-design-vue/es/menu";
 import { mapState } from "pinia";
 import { useGlobalConfigStore } from "@/store/globalConfig";
 import { logout } from "@/store/index";
 export default {
+  components: { ADropdown, AMenu, AMenuItem },
   name: "homeTop",
   computed: {
     ...mapState(useGlobalConfigStore, ["userInfo"]),

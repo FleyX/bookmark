@@ -56,18 +56,20 @@
 </template>
 
 <script>
+import ABreadcrumb, { BreadcrumbItem as ABreadcrumbItem } from "ant-design-vue/es/breadcrumb";
+import AButton from "ant-design-vue/es/button";
+import AInput from "ant-design-vue/es/input";
+import APopconfirm from "ant-design-vue/es/popconfirm";
 import { loginInit } from "@/store";
 import HttpUtil from "@/util/HttpUtil";
 import { mapState } from "pinia";
-import { CheckOutlined, CloseOutlined, DeleteOutlined } from "@ant-design/icons-vue";
+import CheckOutlined from "@ant-design/icons-vue/es/icons/CheckOutlined";
+import CloseOutlined from "@ant-design/icons-vue/es/icons/CloseOutlined";
+import DeleteOutlined from "@ant-design/icons-vue/es/icons/DeleteOutlined";
 import { useTreeDataStore } from "@/store/treeData";
 export default {
   name: "AddBookmark",
-  components: {
-    CheckOutlined,
-    CloseOutlined,
-    DeleteOutlined,
-  },
+  components: { ABreadcrumb, ABreadcrumbItem, AButton, AInput, APopconfirm, CheckOutlined, CloseOutlined, DeleteOutlined },
   data() {
     return {
       loadFailed: false,

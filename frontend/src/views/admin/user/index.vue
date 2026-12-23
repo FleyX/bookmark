@@ -144,15 +144,48 @@
 </template>
 
 <script>
+import ADropdown from "ant-design-vue/es/dropdown";
+import AMenu, { MenuItem as AMenuItem } from "ant-design-vue/es/menu";
+import AAlert from "ant-design-vue/es/alert";
+import AButton from "ant-design-vue/es/button";
+import ADescriptions, { DescriptionsItem as ADescriptionsItem } from "ant-design-vue/es/descriptions";
+import ADivider from "ant-design-vue/es/divider";
+import ADrawer from "ant-design-vue/es/drawer";
+import AEmpty from "ant-design-vue/es/empty";
+import AForm, { FormItem as AFormItem } from "ant-design-vue/es/form";
+import AInput, { InputPassword as AInputPassword, InputSearch as AInputSearch } from "ant-design-vue/es/input";
+import ASpin from "ant-design-vue/es/spin";
+import ATable from "ant-design-vue/es/table";
+import ATag from "ant-design-vue/es/tag";
 import dayjs from "dayjs";
-import { DownOutlined } from "@ant-design/icons-vue";
+import DownOutlined from "@ant-design/icons-vue/es/icons/DownOutlined";
 import HttpUtil from "@/util/HttpUtil";
 import { useGlobalConfigStore } from "@/store/globalConfig";
 import { logoutClear } from "@/store/index";
 
 export default {
   name: "AdminUser",
-  components: { DownOutlined },
+  components: {
+    ADropdown,
+    AMenu,
+    AMenuItem,
+    AAlert,
+    AButton,
+    ADescriptions,
+    ADescriptionsItem,
+    ADivider,
+    ADrawer,
+    AEmpty,
+    AForm,
+    AFormItem,
+    AInput,
+    AInputPassword,
+    AInputSearch,
+    ASpin,
+    ATable,
+    ATag,
+    DownOutlined,
+  },
   data() {
     const validateProfileConfirm = (rule, value, callback) => {
       if (!value) {

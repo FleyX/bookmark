@@ -25,14 +25,24 @@
 </template>
 
 <script>
-import AddBookmark from "@/components/main/things/AddBookmark.vue";
+import ADropdown from "ant-design-vue/es/dropdown";
+import AMenu, { MenuItem as AMenuItem } from "ant-design-vue/es/menu";
+import { defineAsyncComponent } from "vue";
 import { useGlobalConfigStore } from "@/store/globalConfig";
-import { PlusOutlined, PushpinFilled } from "@ant-design/icons-vue";
+import PlusOutlined from "@ant-design/icons-vue/es/icons/PlusOutlined";
+import PushpinFilled from "@ant-design/icons-vue/es/icons/PushpinFilled";
 import { useTreeDataStore } from "@/store/treeData";
 import HttpUtil from "@/util/HttpUtil";
 export default {
   name: "pinBookmarkItem",
-  components: { AddBookmark, PlusOutlined, PushpinFilled },
+  components: {
+    ADropdown,
+    AMenu,
+    AMenuItem,
+    AddBookmark: defineAsyncComponent(() => import("@/components/main/things/AddBookmark.vue")),
+    PlusOutlined,
+    PushpinFilled,
+  },
   props: {
     pinObj: Object,
   },

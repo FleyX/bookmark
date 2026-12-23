@@ -35,7 +35,7 @@ export default {
       /**
        * 当前实际展示的背景地址
        */
-      backgroundSrc: DEFAULT_BG,
+      backgroundSrc: "",
       /**
        * 背景切换轮次，用于忽略旧地址迟到的加载结果
        */
@@ -43,9 +43,13 @@ export default {
     };
   },
   computed: {
-    ...mapState(useGlobalConfigStore, ["isPhone", "serverConfig"]),
+    ...mapState(useGlobalConfigStore, ["isPhone", "serverConfig", "serverConfigLoaded"]),
+    wallpaper() {
+      // null 表示配置仍在请求中，空字符串才回退到内置图片。
+      return this.serverConfigLoaded ? this.serverConfig.bingImgSrc || "" : null;
+    },
     backgroundImg() {
-      return `url("${this.backgroundSrc}")`;
+      return this.backgroundSrc ? `url("${this.backgroundSrc}")` : "none";
     },
     /**
      * 底栏下载地址，只在实际展示后端壁纸时提供
@@ -55,7 +59,7 @@ export default {
     },
   },
   watch: {
-    "serverConfig.bingImgSrc": {
+    wallpaper: {
       handler(src) {
         this.switchBackground(src);
       },
@@ -69,6 +73,8 @@ export default {
     switchBackground(src) {
       const url = typeof src === "string" ? src.trim() : "";
       const requestId = ++this.bgRequestId;
+      this.backgroundSrc = "";
+      if (src === null) return;
       if (!url) {
         this.backgroundSrc = DEFAULT_BG;
         return;
@@ -94,6 +100,7 @@ export default {
 .main {
   width: 100%;
   min-height: 100vh;
+  background-color: #344154;
   background-repeat: no-repeat;
   background-size: cover;
 

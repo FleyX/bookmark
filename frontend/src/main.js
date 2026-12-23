@@ -1,6 +1,8 @@
 import { createApp } from "vue";
-import Antd, { message, notification, Modal } from "ant-design-vue";
-import { createFromIconfontCN } from "@ant-design/icons-vue";
+import message from "ant-design-vue/es/message";
+import notification from "ant-design-vue/es/notification";
+import Modal from "ant-design-vue/es/modal";
+import createFromIconfontCN from "@ant-design/icons-vue/es/components/IconFont";
 import "ant-design-vue/dist/reset.css";
 import App from "./App.vue";
 import router from "./router";
@@ -14,7 +16,7 @@ const IconFont = createFromIconfontCN({
 const app = createApp(App);
 app.use(pinia);
 app.use(router);
-app.use(Antd);
+app.use(Modal);
 app.component("my-icon", IconFont);
 
 app.config.globalProperties.$message = message;

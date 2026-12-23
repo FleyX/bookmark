@@ -6,7 +6,9 @@
 </template>
 
 <script>
+import AButton from "ant-design-vue/es/button";
 export default {
+  components: { AButton },
   name: "NoPermission",
   methods: {
     toHome() {

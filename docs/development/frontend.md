@@ -4,10 +4,11 @@
 
 ## 页面和数据流
 
-- [入口](../../frontend/src/main.js)注册组件库、全局图标和消息服务。组件使用 `this.$message` 等实例方法，工具和 store 从 ant-design-vue 导入消息服务。根字号为 100px，0.16rem 对应 16px。
-- [路由](../../frontend/src/router/index.js)处理登录跳转和会话超时。后台入口根据当前账号显示。插件登录流程见[插件开发](extension.md)。
+- [入口](../../frontend/src/main.js)只全局注册通用弹窗、IconFont 和消息服务。页面与组件从 `ant-design-vue/es/...` 和 `@ant-design/icons-vue/es/icons/...` 按需导入并局部注册，避免开发服务器预构建并下发整个组件库。组件使用 `this.$message` 等实例方法，工具和 store 从 ant-design-vue 导入消息服务。根字号为 100px，0.16rem 对应 16px。
+- [首页](../../frontend/src/views/home/index.vue)等待全局配置和动态壁纸时使用纯色背景，未配置或请求失败才加载内置图。访客在当前页面切换默认引擎，登录用户使用个人设置。首次新增或编辑 Pin 时异步加载书签表单。
+- [路由](../../frontend/src/router/index.js)处理登录跳转和会话超时，通过 `setLoginRedirect` 向请求工具注册登录跳转。避免请求工具反向导入路由入口，模板热更新后再打开懒加载页面可能会重复创建 Pinia。后台入口根据当前账号显示。插件登录流程见[插件开发](extension.md)。
 - [HttpUtil](../../frontend/src/util/HttpUtil.js)添加 API 前缀与令牌，统一处理错误。例如 `await HttpUtil.get("/searchEngine/list")` 直接返回搜索引擎列表。文件上传参考[书签导入](../../frontend/src/components/main/things/AddBookmark.vue)。
-- [状态入口](../../frontend/src/store/index.js)编排登录前后初始化与退出。书签树按账号和版本缓存，持久化前参考 [treeData](../../frontend/src/store/treeData.js) 的转换逻辑。
+- [状态入口](../../frontend/src/store/index.js)编排登录前后初始化与退出。书签树按账号和版本缓存。没有缓存时直接拉取带版本的快照，命中时先检查版本。首次初始化统一刷新一次 Pin。持久化前参考 [treeData](../../frontend/src/store/treeData.js) 的转换逻辑。
 - 关于页读取 `/static/version.json`。Vite 开发服务器与构建产物使用 [统一版本文件](../../backend/version.json)，集成站点由 Go 提供相同地址。GitHub 客户端 ID 优先读取本站配置，仅开发模式回退到 `VITE_GITHUB_CLIENT_ID`。
 
 ## 验证

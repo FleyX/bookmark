@@ -28,7 +28,12 @@
 </template>
 
 <script>
-import { InboxOutlined } from "@ant-design/icons-vue";
+import AButton from "ant-design-vue/es/button";
+import AForm, { FormItem as AFormItem } from "ant-design-vue/es/form";
+import AInput from "ant-design-vue/es/input";
+import { RadioGroup as ARadioGroup } from "ant-design-vue/es/radio";
+import { UploadDragger as AUploadDragger } from "ant-design-vue/es/upload";
+import InboxOutlined from "@ant-design/icons-vue/es/icons/InboxOutlined";
 import HttpUtil from "@/util/HttpUtil";
 import { useTreeDataStore } from "@/store/treeData";
 const options = [
@@ -38,7 +43,7 @@ const options = [
 ];
 export default {
   name: "addBookmark",
-  components: { InboxOutlined },
+  components: { AButton, AForm, AFormItem, AInput, ARadioGroup, AUploadDragger, InboxOutlined },
   props: {
     isAdd: Boolean, //是否新增
     addType: String, //新增的类别

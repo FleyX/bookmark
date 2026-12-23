@@ -57,10 +57,19 @@ const globalStores = new Map();
 const httpState = {
   version: 1,
   snapshotResponses: [],
+  pinReads: 0,
+  pinResponses: [],
+  versionReads: 0,
   async get(url) {
     if (url === "/common/config/global") return {};
-    if (url === "/home/pin") return [];
-    if (url === "/user/version") return this.version;
+    if (url === "/home/pin") {
+      this.pinReads++;
+      return this.pinResponses.shift() ?? [];
+    }
+    if (url === "/user/version") {
+      this.versionReads++;
+      return this.version;
+    }
     if (url === "/bookmark/currentUser/snapshot") {
       assert.ok(this.snapshotResponses.length > 0, "snapshot response queue is empty");
       return this.snapshotResponses.shift();
@@ -107,8 +116,7 @@ const mockSources = {
     };
   `,
   "mock:antd": `
-    export const Modal = { confirm: () => ({ destroy() {} }) };
-    export const message = { warning() { throw new Error("unexpected warning"); } };
+    export default { confirm: () => ({ destroy() {} }), warning() { throw new Error("unexpected warning"); } };
   `,
   "mock:user": `export function checkJwtValid(token) { return Boolean(token); }`,
 };
@@ -117,7 +125,7 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "pinia") return { url: "mock:pinia", shortCircuit: true };
     if (specifier === "localforage") return { url: "mock:localforage", shortCircuit: true };
-    if (specifier === "ant-design-vue") return { url: "mock:antd", shortCircuit: true };
+    if (["ant-design-vue/es/message", "ant-design-vue/es/modal"].includes(specifier)) return { url: "mock:antd", shortCircuit: true };
     if (specifier === "../util/HttpUtil" || specifier === "@/util/HttpUtil") return { url: "mock:http", shortCircuit: true };
     if (specifier === "@/util/UserUtil" || specifier === "../util/UserUtil") return { url: "mock:user", shortCircuit: true };
     if (specifier.startsWith(".") && !specifier.endsWith(".js")) {
@@ -196,11 +204,26 @@ try {
   httpState.snapshotResponses.push(wireSnapshot(1));
   const initialSessionId = globalConfig.sessionId;
   await treeData.loginInit(initialSessionId, OWNER);
+  assert.equal(httpState.pinReads, 1, "cold login reads Pin once");
+  assert.equal(httpState.versionReads, 0, "cold login uses the snapshot version");
   assert.deepEqual(
     FakeBroadcastChannel.instances[0].published.at(-1),
     notification(OWNER, 1),
     "initial snapshot write must notify tabs that were already open",
   );
+  treeData.resetSession();
+
+  await treeData.loginInit(initialSessionId, OWNER);
+  assert.equal(httpState.pinReads, 2, "warm login also reads Pin once");
+  assert.equal(httpState.versionReads, 1, "warm login verifies the cached version");
+  const delayed = Promise.withResolvers();
+  httpState.pinResponses.push(delayed.promise, []);
+  const oldPins = treeData.refreshHomePinList();
+  await treeData.refreshHomePinList();
+  delayed.resolve([{ id: 1, bookmarkId: 101 }]);
+  await oldPins;
+  assert.deepEqual(treeData.homePinList, [], "late response must not restore an unpinned bookmark");
+  assert.deepEqual(treeData.homePinBookmarkIdMap, {});
   treeData.resetSession();
 
   let active = activate(1);

@@ -1,7 +1,7 @@
 import { createPinia } from "pinia";
 import { useGlobalConfigStore, readToken, SESSION_CHANGE } from "./globalConfig";
 import HttpUtil from "@/util/HttpUtil";
-import { message } from "ant-design-vue";
+import message from "ant-design-vue/es/message";
 import { useTreeDataStore } from "./treeData";
 import { checkJwtValid } from "@/util/UserUtil";
 

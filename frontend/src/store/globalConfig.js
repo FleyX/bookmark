@@ -60,6 +60,7 @@ export const useGlobalConfigStore = defineStore("globalConfig", {
      * 服务端全局配置
      */
     serverConfig: {},
+    serverConfigLoaded: false,
   }),
   actions: {
     //未登录需要进行的初始化
@@ -81,7 +82,10 @@ export const useGlobalConfigStore = defineStore("globalConfig", {
         .then((config) => {
           this.serverConfig = config;
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          this.serverConfigLoaded = true;
+        });
     },
     /**
      * 获取并校验当前账号身份。失败后保持可重试状态。

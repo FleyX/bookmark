@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import localforage from "localforage";
-import { Modal } from "ant-design-vue";
+import Modal from "ant-design-vue/es/modal";
 import HttpUtil from "../util/HttpUtil";
 import { checkJwtValid } from "@/util/UserUtil";
 import { useGlobalConfigStore } from "./globalConfig";
@@ -81,6 +81,7 @@ let snapshotRefreshTimer = null;
 let toastShow = false;
 let refreshModal = null;
 let refreshSequence = 0;
+let pinRequestSequence = 0;
 let snapshotStorageQueue = Promise.resolve();
 let pendingSnapshotWrite = null;
 let snapshotChannel = null;
@@ -221,7 +222,9 @@ export const useTreeDataStore = defineStore("treeData", {
           this.version = cached.version;
         }
         try {
-          await this.treeDataCheck(true);
+          // 没有快照时必然要读取完整树，无需再单独查询版本。
+          if (hasCachedData) await this.treeDataCheck(true);
+          else await this.refresh();
         } catch (error) {
           if (!hasCachedData || isInvalidSnapshotResponseError(error)) {
             throw error;
@@ -370,7 +373,8 @@ export const useTreeDataStore = defineStore("treeData", {
           this.cacheWritePending = true;
         }
       }
-      this.refreshHomePinList().catch(() => {});
+      // 首次加载由 loginInit 统一刷新 Pin，包含命中缓存的情况。
+      if (!this.isIniting) this.refreshHomePinList().catch(() => {});
       return true;
     },
     async refreshHomePinList() {
@@ -380,8 +384,9 @@ export const useTreeDataStore = defineStore("treeData", {
       if (owner == null || !isCurrentAccount(sessionId, owner)) {
         return;
       }
+      const sequence = ++pinRequestSequence;
       const list = await HttpUtil.get("/home/pin");
-      if (!isCurrentAccount(sessionId, owner) || this.owner !== owner) {
+      if (sequence !== pinRequestSequence || !isCurrentAccount(sessionId, owner) || this.owner !== owner) {
         return;
       }
       this.homePinList = list;

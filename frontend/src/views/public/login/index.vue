@@ -39,20 +39,23 @@
 </template>
 
 <script>
+import ATooltip from "ant-design-vue/es/tooltip";
+import AButton from "ant-design-vue/es/button";
+import ACheckbox from "ant-design-vue/es/checkbox";
+import AForm, { FormItem as AFormItem } from "ant-design-vue/es/form";
+import AInput from "ant-design-vue/es/input";
+import ASpin from "ant-design-vue/es/spin";
 import PublicSwitch from "@/components/public/Switch.vue";
 import HttpUtil from "@/util/HttpUtil.js";
 import { replaceSession } from "@/store/index";
 import { useGlobalConfigStore } from "@/store/globalConfig";
-import { GithubOutlined, LockOutlined, UserOutlined } from "@ant-design/icons-vue";
+import GithubOutlined from "@ant-design/icons-vue/es/icons/GithubOutlined";
+import LockOutlined from "@ant-design/icons-vue/es/icons/LockOutlined";
+import UserOutlined from "@ant-design/icons-vue/es/icons/UserOutlined";
 
 export default {
   name: "Login",
-  components: {
-    PublicSwitch,
-    GithubOutlined,
-    LockOutlined,
-    UserOutlined,
-  },
+  components: { ATooltip, AButton, ACheckbox, AForm, AFormItem, AInput, ASpin, PublicSwitch, GithubOutlined, LockOutlined, UserOutlined },
   data() {
     return {
       form: {

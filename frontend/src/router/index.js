@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from "vue-router";
 import { pinia, loginInit, logoutClear, usePluginSession, waitForNoLogin } from "../store/index";
 import { useGlobalConfigStore } from "../store/globalConfig";
+import { setLoginRedirect } from "@/util/HttpUtil";
 import { checkJwtValid, jwtExpiresAt } from "@/util/UserUtil";
 
 /**
@@ -52,6 +53,12 @@ const router = createRouter({
   routes,
 });
 
+function loginLocation({ path, fullPath }) {
+  return { path: "/public/login", query: { redirect: path === "/noHead/addBookmark" ? path : fullPath } };
+}
+
+setLoginRedirect(() => router.replace(loginLocation(router.currentRoute.value)));
+
 /**
  * 在此进行登录信息判断，以及重定向到登录页面
  */
@@ -66,11 +73,7 @@ router.beforeEach(async (to, from, next) => {
   if (!supportNoLogin && !checkJwtValid(globalConfig.token)) {
     //如不支持未登录进入，切jwt已过期，直接跳转到登录页面,并清理缓存
     if (globalConfig.token) await logoutClear();
-    next({
-      path: "/public/login",
-      query: { redirect: to.path === "/noHead/addBookmark" ? to.path : to.fullPath },
-      replace: true,
-    });
+    next({ ...loginLocation(to), replace: true });
     return;
   }
   next();
@@ -87,10 +90,10 @@ function checkExpiry() {
     expiryTimer = window.setTimeout(checkExpiry, Math.min(remaining, 2147483647));
     return;
   }
-  const { path, fullPath } = router.currentRoute.value;
+  const route = router.currentRoute.value;
   logoutClear(globalConfig.sessionId).then((sessionId) => {
     if (globalConfig.isSessionActive(sessionId) && !globalConfig.supportNoLogin) {
-      router.replace({ path: "/public/login", query: { redirect: path === "/noHead/addBookmark" ? path : fullPath } });
+      router.replace(loginLocation(route));
     }
   });
 }

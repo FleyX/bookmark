@@ -27,9 +27,13 @@
 </template>
 
 <script>
+import AMenu, { MenuItem as AMenuItem } from "ant-design-vue/es/menu";
 import { markRaw } from "vue";
 import { mapState } from "pinia";
-import { BookOutlined, HomeOutlined, ToolOutlined, UserOutlined } from "@ant-design/icons-vue";
+import BookOutlined from "@ant-design/icons-vue/es/icons/BookOutlined";
+import HomeOutlined from "@ant-design/icons-vue/es/icons/HomeOutlined";
+import ToolOutlined from "@ant-design/icons-vue/es/icons/ToolOutlined";
+import UserOutlined from "@ant-design/icons-vue/es/icons/UserOutlined";
 import { useGlobalConfigStore } from "@/store/globalConfig";
 
 /**
@@ -42,7 +46,7 @@ const MENUS = [
 
 export default {
   name: "AdminSide",
-  components: { BookOutlined, HomeOutlined },
+  components: { AMenu, AMenuItem, BookOutlined, HomeOutlined },
   data() {
     return {
       menus: MENUS,

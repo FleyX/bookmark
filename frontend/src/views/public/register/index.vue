@@ -43,18 +43,18 @@
 </template>
 
 <script>
+import AButton from "ant-design-vue/es/button";
+import AForm, { FormItem as AFormItem } from "ant-design-vue/es/form";
+import AInput from "ant-design-vue/es/input";
 import PublicSwitch from "@/components/public/Switch.vue";
 import httpUtil from "@/util/HttpUtil.js";
-import { LockOutlined, UserOutlined } from "@ant-design/icons-vue";
+import LockOutlined from "@ant-design/icons-vue/es/icons/LockOutlined";
+import UserOutlined from "@ant-design/icons-vue/es/icons/UserOutlined";
 import { replaceSession } from "@/store/index";
 
 export default {
   name: "Register",
-  components: {
-    PublicSwitch,
-    LockOutlined,
-    UserOutlined,
-  },
+  components: { AButton, AForm, AFormItem, AInput, PublicSwitch, LockOutlined, UserOutlined },
   data() {
     let repeatPass = (rule, value, cb) => {
       if (value === "") {

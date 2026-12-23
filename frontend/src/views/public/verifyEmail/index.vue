@@ -8,9 +8,12 @@
 </template>
 
 <script>
+import AButton from "ant-design-vue/es/button";
+import AResult from "ant-design-vue/es/result";
 import HttpUtil from "@/util/HttpUtil";
 
 export default {
+  components: { AButton, AResult },
   name: "VerifyEmail",
   data() {
     return { status: this.$route.query.key ? "info" : "error", loading: false };

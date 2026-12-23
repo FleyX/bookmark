@@ -9,7 +9,9 @@
 </template>
 
 <script>
+import ATooltip from "ant-design-vue/es/tooltip";
 export default {
+  components: { ATooltip },
   name: "homeTop",
   props: ["bgSrc"],
 };

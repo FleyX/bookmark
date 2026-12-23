@@ -43,18 +43,18 @@
 </template>
 
 <script>
+import AButton from "ant-design-vue/es/button";
+import AForm, { FormItem as AFormItem } from "ant-design-vue/es/form";
+import AInput from "ant-design-vue/es/input";
 import { logoutClear } from "@/store/index";
 import PublicSwitch from "@/components/public/Switch.vue";
 import httpUtil from "@/util/HttpUtil.js";
-import { LockOutlined, MailOutlined } from "@ant-design/icons-vue";
+import LockOutlined from "@ant-design/icons-vue/es/icons/LockOutlined";
+import MailOutlined from "@ant-design/icons-vue/es/icons/MailOutlined";
 
 export default {
   name: "ResetPassword",
-  components: {
-    PublicSwitch,
-    LockOutlined,
-    MailOutlined,
-  },
+  components: { AButton, AForm, AFormItem, AInput, PublicSwitch, LockOutlined, MailOutlined },
   data() {
     let repeatPass = (rule, value, cb) => {
       if (value === "") {

@@ -69,6 +69,9 @@
 </template>
 
 <script>
+import ATooltip from "ant-design-vue/es/tooltip";
+import AButton from "ant-design-vue/es/button";
+import AInput from "ant-design-vue/es/input";
 import manageSearchEngine from "./components/manageSearchEngine.vue";
 import { mapState } from "pinia";
 import HttpUtil from "@/util/HttpUtil";
@@ -76,7 +79,7 @@ import { useGlobalConfigStore } from "@/store/globalConfig";
 
 export default {
   name: "PersonSpace",
-  components: { manageSearchEngine },
+  components: { ATooltip, AButton, AInput, manageSearchEngine },
   data() {
     return {
       saving: false,

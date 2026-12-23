@@ -59,9 +59,15 @@
   </div>
 </template>
 <script>
+import AButton from "ant-design-vue/es/button";
+import AInput from "ant-design-vue/es/input";
+import APopconfirm from "ant-design-vue/es/popconfirm";
+import ASelect, { SelectOption as ASelectOption } from "ant-design-vue/es/select";
+import ATable from "ant-design-vue/es/table";
 import HttpUtil from "@/util/HttpUtil";
 
 export default {
+  components: { AButton, AInput, APopconfirm, ASelect, ASelectOption, ATable },
   name: "manageSearchEngine",
   data() {
     return {

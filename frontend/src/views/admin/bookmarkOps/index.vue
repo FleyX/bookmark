@@ -116,9 +116,17 @@
 </template>
 
 <script>
+import AAlert from "ant-design-vue/es/alert";
+import AButton from "ant-design-vue/es/button";
+import ACard from "ant-design-vue/es/card";
+import ACollapse, { CollapsePanel as ACollapsePanel } from "ant-design-vue/es/collapse";
+import AEmpty from "ant-design-vue/es/empty";
+import ASpin from "ant-design-vue/es/spin";
+import ATag from "ant-design-vue/es/tag";
 import HttpUtil from "@/util/HttpUtil";
 
 export default {
+  components: { AAlert, AButton, ACard, ACollapse, ACollapsePanel, AEmpty, ASpin, ATag },
   name: "AdminBookmarkOps",
   data() {
     return {
