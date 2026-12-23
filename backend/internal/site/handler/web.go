@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +16,10 @@ import (
 
 func RegisterWeb(mux *http.ServeMux, web, plugin fs.FS, release bookmark.Release, host string) error {
 	archive, err := site.PluginZIP(plugin, host)
+	if err != nil {
+		return err
+	}
+	compressed, err := gzipAssets(web)
 	if err != nil {
 		return err
 	}
@@ -47,6 +52,20 @@ func RegisterWeb(mux *http.ServeMux, web, plugin fs.FS, release bookmark.Release
 			return
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if hashedAsset.MatchString(name) {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		if data, ok := compressed[name]; ok {
+			w.Header().Add("Vary", "Accept-Encoding")
+			if acceptsGzip(r.Header) {
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+				http.ServeContent(w, r, name, info.ModTime(), bytes.NewReader(data))
+				return
+			}
+		}
 		http.ServeFileFS(w, r, web, name)
 	})
 	return nil

@@ -3,12 +3,14 @@ package handler
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -20,6 +22,9 @@ import (
 func TestIntegratedWeb(t *testing.T) {
 	web := fstest.MapFS{
 		"index.html":                       {Data: []byte("app")},
+		"assets/app-C21jwp-K.js":           {Data: []byte("console.log('loaded')")},
+		"assets/app-Be_H01XS.css":          {Data: []byte("body { color: red }")},
+		"static/app-C21jwp-K.js":           {Data: []byte("js")},
 		"assets/_app.js":                   {Data: []byte("js")},
 		"static/version.json":              {Data: []byte("stale")},
 		"static/bookmarkBrowserPlugin.zip": {Data: []byte("stale")},
@@ -45,15 +50,22 @@ func TestIntegratedWeb(t *testing.T) {
 		return w
 	}
 	for _, route := range []string{"/", "/public/login", "/manage/sso/auth", "/admin/user"} {
-		if get(route, 200).Body.String() != "app" {
+		if w := get(route, 200); w.Body.String() != "app" || w.Header().Get("Cache-Control") != "no-cache" {
 			t.Errorf("missing SPA on %s", route)
 		}
 	}
 	for _, route := range []string{"/files/private", "/assets/", "/static/", "/assets/missing.js", "/plugin/manifest.json", "/bookmark/api/unknown"} {
 		get(route, 404)
 	}
-	if get("/assets/_app.js", 200).Body.String() != "js" {
-		t.Error("missing JS")
+	for _, route := range []string{"/assets/_app.js", "/static/app-C21jwp-K.js"} {
+		if w := get(route, 200); w.Body.String() != "js" || w.Header().Get("Cache-Control") != "no-cache" {
+			t.Errorf("invalid unversioned response on %s", route)
+		}
+	}
+	for _, name := range []string{"assets/app-C21jwp-K.js", "assets/app-Be_H01XS.css"} {
+		t.Run(name, func(t *testing.T) {
+			checkAssetEncoding(t, mux, "/"+name, web[name].Data)
+		})
 	}
 	v := get("/static/version.json", 200)
 	var got bookmark.Release
@@ -78,6 +90,73 @@ func TestIntegratedWeb(t *testing.T) {
 		if err != nil || string(content) != strings.ReplaceAll(string(src.Data), "https://bookmark.invalid", "https://site.test:9443") {
 			t.Errorf("unexpected ZIP content for %s", name)
 		}
+	}
+}
+
+func checkAssetEncoding(t *testing.T, mux *http.ServeMux, route string, original []byte) {
+	t.Helper()
+	for _, tc := range []struct {
+		accept   []string
+		encoding string
+	}{
+		{nil, ""},
+		{[]string{"br, deflate"}, ""},
+		{[]string{"gzip;q=0, *;q=1"}, ""},
+		{[]string{"gzip;q=0.5, identity;q=1"}, ""},
+		{[]string{"br, gzip, deflate"}, "gzip"},
+		{[]string{"br", "GZip; Q=0.5"}, "gzip"},
+		{[]string{"*;q=0.8"}, "gzip"},
+	} {
+		r := httptest.NewRequest("GET", route, nil)
+		r.Header["Accept-Encoding"] = tc.accept
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		h := w.Header()
+		if w.Code != 200 || h.Get("Vary") != "Accept-Encoding" || h.Get("Content-Encoding") != tc.encoding ||
+			h.Get("Cache-Control") != "public, max-age=31536000, immutable" ||
+			h.Get("Content-Length") != strconv.Itoa(w.Body.Len()) {
+			t.Fatalf("accept %v: %d %v", tc.accept, w.Code, h)
+		}
+		var body io.Reader = w.Body
+		if tc.encoding == "gzip" {
+			reader, err := gzip.NewReader(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			body = reader
+		}
+		if data, err := io.ReadAll(body); err != nil || !bytes.Equal(data, original) {
+			t.Fatalf("accept %v: decoded %q, err %v", tc.accept, data, err)
+		}
+	}
+}
+
+func TestCompressedAssetHeadAndRange(t *testing.T) {
+	web := fstest.MapFS{"assets/index-C21jwp-K.js": {Data: []byte("console.log('ok')")}}
+	mux := http.NewServeMux()
+	if err := RegisterWeb(mux, web, fstest.MapFS{}, bookmark.Release{}, "https://site.test"); err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, byteRange string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "/assets/index-C21jwp-K.js", nil)
+		r.Header.Set("Accept-Encoding", "gzip")
+		if byteRange != "" {
+			r.Header.Set("Range", byteRange)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	full := request("GET", "")
+	head := request("HEAD", "")
+	if head.Code != 200 || head.Body.Len() != 0 || head.Header().Get("Content-Encoding") != "gzip" ||
+		head.Header().Get("Content-Length") != strconv.Itoa(full.Body.Len()) {
+		t.Fatalf("unexpected HEAD response: %d %v", head.Code, head.Header())
+	}
+	part := request("GET", "bytes=0-1")
+	if part.Code != 206 || part.Header().Get("Content-Length") != "2" || !bytes.Equal(part.Body.Bytes(), full.Body.Bytes()[:2]) {
+		t.Fatalf("unexpected range response: %d %v", part.Code, part.Header())
 	}
 }
 
