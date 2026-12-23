@@ -77,9 +77,9 @@ for (const [name, addresses] of Object.entries(interfaces)) {
 NODE
 )
 origin=${BOOKMARK_PLUGIN_ORIGIN:-http://${lan_ip:-127.0.0.1}:$FRONTEND_PORT}
-(cd bookmark_front && pnpm install --frozen-lockfile)
-bash scripts/package-plugin.sh bookmark_front/public/static/bookmarkBrowserPlugin.zip "$origin"
-go build -o "$state/bookmark" ./cmd/bookmark
+(cd frontend && pnpm install --frozen-lockfile)
+bash extension/scripts/package-plugin.sh frontend/public/static/bookmarkBrowserPlugin.zip "$origin"
+go build -C backend -o "$state/bookmark" ./cmd/bookmark
 
 if [[ ! -f $state/pg-password ]]; then
     if $exists || docker volume inspect "$id" >/dev/null 2>&1; then
@@ -113,7 +113,7 @@ trap stop_apps EXIT
 app=$!
 echo "$app" > "$state/app.pid"
 (
-    cd bookmark_front
+    cd frontend
     exec nohup node node_modules/vite/bin/vite.js
 ) 9>&- </dev/null >"$state/front.log" 2>&1 &
 vite=$!

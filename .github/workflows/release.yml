@@ -31,6 +31,7 @@ jobs:
         run: |
           mkdir -p .scratch/temp
           echo "TMPDIR=$PWD/.scratch/temp" >> "$GITHUB_ENV"
+          echo "GOTMPDIR=$PWD/.scratch/temp" >> "$GITHUB_ENV"
           echo "REGCTL_CONFIG=$PWD/.scratch/temp/registry.json" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
@@ -38,11 +39,13 @@ jobs:
       - name: 核对正式标签、提交、网页版版本号及确认文案
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release.mjs check
+        run: node scripts/release/release.mjs check
       - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
       - name: Go 单测和静态检查
+        working-directory: backend
         run: |
           go test -count=1 ./...
           go vet ./...
@@ -50,17 +53,17 @@ jobs:
         with:
           version: 12.21.0
       - name: 前端构建
-        working-directory: bookmark_front
+        working-directory: frontend
         run: |
           pnpm install --frozen-lockfile
           pnpm build
       - name: 前端 lint
-        working-directory: bookmark_front
+        working-directory: frontend
         run: pnpm lint
       - name: 插件打包
-        run: bash scripts/package-plugin.sh "$TMPDIR/plugin.zip" https://ci.example.org:9443
+        run: bash extension/scripts/package-plugin.sh "$TMPDIR/plugin.zip" https://ci.example.org:9443
       - name: 嵌入网页与本站插件并交叉编译双架构程序
-        run: bash scripts/build-go-site.sh --release
+        run: bash scripts/build/build-go-site.sh --release
       - uses: docker/setup-qemu-action@v3
         with:
           platforms: arm64
@@ -70,7 +73,7 @@ jobs:
           GOBIN="$TMPDIR/bin" go install github.com/regclient/regclient/cmd/regctl@v0.8.3
           echo "$TMPDIR/bin" >> "$GITHUB_PATH"
           export PATH="$TMPDIR/bin:$PATH"
-          node --test scripts/release.test.mjs
+          node --test scripts/release/release.test.mjs
       - name: 登录两仓
         env:
           GHCR_USER: ${{ github.actor }}
@@ -83,16 +86,16 @@ jobs:
       - name: 核对两仓并复用或构建集成镜像
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release.mjs prepare
+        run: node scripts/release/release.mjs prepare
       - name: 验证 Linux AMD64 集成站点
-        run: bash scripts/verify-release-image.sh amd64
+        run: bash scripts/release/verify-release-image.sh amd64
       - name: 验证 Linux ARM64 集成站点
-        run: bash scripts/verify-release-image.sh arm64
+        run: bash scripts/release/verify-release-image.sh arm64
       - name: 发布版本与 latest，匿名拉取核验后创建并核对 Release
         env:
           GH_TOKEN: ${{ github.token }}
         id: publish
-        run: node scripts/release.mjs publish
+        run: node scripts/release/release.mjs publish
       - name: Verified index ${{ steps.publish.outputs.index }}
         env:
           INDEX: ${{ steps.publish.outputs.index }}

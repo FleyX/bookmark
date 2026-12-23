@@ -1,0 +1,124 @@
+{
+  "username": "T29af3a16",
+  "body": {
+    "pairId": "11dc4f33-52db-4b35-8cba-d171c4aa22a0",
+    "profileUuid": "244e4a2f-4ec7-48ca-be8f-5cc57d29cae5",
+    "operationId": "6f4472e0-5edb-40a0-aaae-1dfd89f752d3",
+    "revision": "757d344747bbd415eadb5e8358beee7111d6cb959545fa479a2812597fcb2e9d",
+    "tree": [
+      {
+        "title": "新目录",
+        "chromeId": "E",
+        "children": [
+          {
+            "appId": 16,
+            "chromeId": "B",
+            "title": "移动后保留",
+            "url": "https://example.invalid/",
+            "children": null
+          },
+          {
+            "title": "新增链接",
+            "chromeId": "F",
+            "url": "https://new.invalid/"
+          }
+        ]
+      }
+    ]
+  },
+  "replay": {
+    "operationId": "6f4472e0-5edb-40a0-aaae-1dfd89f752d3",
+    "revision": "aa7d5991a172153e0f5119386d43d3397edbf25e094604c2cccc33f5080a9a10",
+    "tree": [
+      {
+        "appId": 18,
+        "chromeId": "E",
+        "title": "新目录",
+        "url": null,
+        "children": [
+          {
+            "appId": 16,
+            "chromeId": "B",
+            "title": "移动后保留",
+            "url": "https://example.invalid/",
+            "children": null
+          },
+          {
+            "appId": 19,
+            "chromeId": "F",
+            "title": "新增链接",
+            "url": "https://new.invalid/",
+            "children": null
+          }
+        ]
+      }
+    ],
+    "replayed": true
+  },
+  "state": {
+    "pairId": "11dc4f33-52db-4b35-8cba-d171c4aa22a0",
+    "revision": "f0c8c84d34815599b53b61dfbc1eb737fba877bdb2313fbb4feb53c4f945907b",
+    "appRevision": "b50812c686ac5209b1ac21df24fc972615522141173619feb5b38619abe0eac0",
+    "tree": [
+      {
+        "appId": 18,
+        "chromeId": "E",
+        "title": "新目录",
+        "url": null,
+        "children": [
+          {
+            "appId": 16,
+            "chromeId": "B",
+            "title": "移动后保留",
+            "url": "https://example.invalid/",
+            "children": null
+          },
+          {
+            "appId": 19,
+            "chromeId": "F",
+            "title": "新增链接",
+            "url": "https://new.invalid/",
+            "children": null
+          }
+        ]
+      },
+      {
+        "appId": 20,
+        "chromeId": null,
+        "title": "后续网页更改",
+        "url": null,
+        "children": []
+      }
+    ],
+    "acceptedOperation": {
+      "operationId": "6f4472e0-5edb-40a0-aaae-1dfd89f752d3",
+      "revision": "aa7d5991a172153e0f5119386d43d3397edbf25e094604c2cccc33f5080a9a10",
+      "tree": [
+        {
+          "appId": 18,
+          "chromeId": "E",
+          "title": "新目录",
+          "url": null,
+          "children": [
+            {
+              "appId": 16,
+              "chromeId": "B",
+              "title": "移动后保留",
+              "url": "https://example.invalid/",
+              "children": null
+            },
+            {
+              "appId": 19,
+              "chromeId": "F",
+              "title": "新增链接",
+              "url": "https://new.invalid/",
+              "children": null
+            }
+          ]
+        }
+      ],
+      "acceptedAt": "1798011929542"
+    }
+  },
+  "version": 20
+}

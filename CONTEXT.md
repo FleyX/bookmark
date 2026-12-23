@@ -4,16 +4,8 @@
 
 ## Language
 
-**前端升级**:
-指 2026 年启动的前端全面现代化迁移：Vue 2 → Vue 3、vue-cli/webpack → Vite、ant-design-vue 1 → 4、Vuex → Pinia、保持 JavaScript 不转 TS。2026-10 已完成：`bookmark_front` 已切换为 Vue 3 + Vite + antd 4 + Pinia，迁移期间的临时目录已归位。
-_Avoid_: 兼容 Node 24（该最低目标现状已满足，不构成需求）
-
-**插件契约页面**:
-浏览器插件直接依赖的两个前端页面是 `/noHead/addBookmark`（填写和保存书签）和 `/manage/sso/auth`（完成插件登录）。契约包含页面 URL 和已安装旧版插件依赖的消息流程。
-_Avoid_: noHead 页面、sso 页面（单指其一，漏掉另一方）
-
-**旧版插件**:
-在签签世界 1.x 收官版的兼容性语境中，指随网页版 1.4 发布的 Chrome 插件 1.0。该插件接管浏览器新标签页。
+**插件登录页**:
+当前浏览器插件通过 `/manage/sso/auth` 获取独立会话。右键收藏由插件自己的窗口完成。
 
 **插件弹窗**:
 点击浏览器工具栏中的签签世界图标后打开的小窗口。

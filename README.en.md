@@ -10,7 +10,7 @@ Keep one searchable bookmark library across browsers and devices. Import browser
 
 A single Go process serves the web app, API, uploads, extension and icons. PostgreSQL 16 or later is the only external dependency. Compose defaults to 18.
 
-**Existing MySQL sites must follow the [offline migration guide](docs/upgrade.md).** Upgrade the source to V33, stop writes and use web release 2.0.0 to migrate manually into an empty database. Switching back after accepting writes loses those changes.
+**Existing MySQL sites must follow the [offline migration guide](docs/deployment/upgrade.md).** Upgrade the source to V33, stop writes and use web release 2.0.0 to migrate manually into an empty database. Switching back after accepting writes loses those changes.
 
 For a new site, confirm a Go release is available on [GitHub Releases](https://github.com/FleyX/bookmark/releases). Development builds keep the previous version numbers. On Linux AMD64 or ARM64 with Docker and Compose v2, download docker-compose.yml from that release tag into an empty directory. Run `chmod 600 docker-compose.yml`. Pin the matching image tag without the v prefix. Fill in separate secrets for JWT signing, the initial admin password (6–18 ASCII letters, digits or underscores) and PostgreSQL. Set `BOOKMARK_HOST` to your browser’s origin. See [deployment](DEPLOY.md) for external PostgreSQL and standalone builds. Run the following in the deployment directory.
 
@@ -26,4 +26,4 @@ Open **关于** (About) at `/public/about` on **your own site**. Download and un
 
 ## Project resources
 
-The detailed guides are in Chinese. [Contribute](CONTRIBUTING.md) · [Local development](docs/development.md) · [Release workflow](docs/release-workflow.md) · [Issues](https://github.com/FleyX/bookmark/issues) · [Report a vulnerability privately](SECURITY.md) · [MIT license](LICENSE)
+The detailed guides are in Chinese. [Contribute](CONTRIBUTING.md) · [Local development](docs/development/README.md) · [Release workflow](docs/deployment/release.md) · [Issues](https://github.com/FleyX/bookmark/issues) · [Report a vulnerability privately](SECURITY.md) · [MIT license](LICENSE)
