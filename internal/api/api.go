@@ -4,13 +4,11 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"log"
 	"net/http"
-	"os"
 	"strings"
 
-	"github.com/FleyX/bookmark/internal/accounts"
+	accounts "github.com/FleyX/bookmark/internal/accounts/service"
 	"github.com/FleyX/bookmark/internal/apperr"
 	"github.com/FleyX/bookmark/internal/bookmarks"
 	"github.com/FleyX/bookmark/internal/site"
@@ -20,15 +18,20 @@ const prefix = "/bookmark/api"
 
 type User = accounts.User
 
+type AccountHandler interface {
+	Authenticate(context.Context, string) (*User, error)
+	GitHubConfig() (string, bool)
+	Handle(http.ResponseWriter, *http.Request, string, *User, string) (any, error)
+}
+
 type API struct {
 	Preferences   func(http.ResponseWriter, *http.Request, string, int64) (any, error)
 	Feedback      func(http.ResponseWriter, *http.Request, int64) (any, error)
 	Log           *log.Logger
-	Files         *os.Root
 	Activity      *site.Activity
 	PluginVersion string
 	GlobalConfig  site.ConfigReader
-	Accounts      *accounts.Service
+	Accounts      AccountHandler
 	Bookmarks     *bookmarks.Service
 	Authenticate  func(context.Context, string) (*User, error)
 }
@@ -95,9 +98,6 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.Activity.Record(user.ID)
 	}
 	switch resource {
-	case "GET /user/manage/page", "GET /user/manage/detail", "PUT /user/manage", "POST /user/manage",
-		"POST /user/manage/status", "POST /user/manage/admin", "POST /user/manage/resetPassword", "DELETE /user/manage":
-		write(w, a.outcome(a.manageRequest(w, r, resource)))
 	case "POST /bookmark/dealBadBookmark", "POST /user/dealAllUserBookmark":
 		write(w, a.outcome(a.problemRequest(w, r, resource, user.ID)))
 	case "POST /bookmark/allPinyinCreate":
@@ -107,8 +107,6 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(w, a.outcome(a.Preferences(w, r, resource, user.ID)))
 	case "PUT /feedback":
 		write(w, a.outcome(a.Feedback(w, r, user.ID)))
-	case "POST /baseInfo/username", "POST /user/icon", "GET /announce/user", "POST /announce/user/read":
-		write(w, a.outcome(a.profileRequest(w, r, resource, user.ID)))
 	case "POST /bookmark/sync/merge", "POST /bookmark/sync/overwrite/preview", "POST /bookmark/sync/overwrite/confirm",
 		"POST /bookmark/sync/overwrite/finalize", "GET /bookmark/sync/state", "POST /bookmark/sync/apply", "DELETE /bookmark/sync/unpair":
 		write(w, a.syncRequest(w, r, user.ID))
@@ -130,7 +128,16 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "PUT /home/pin", "DELETE /home/pin", "POST /bookmark/visitNum", "GET /bookmark/user/popular", "POST /bookmark/uploadBookmarkFile":
 		write(w, a.outcome(a.bookmarkExtras(w, r, resource, user.ID)))
 	default:
-		a.accountRequest(w, r, resource, user, token)
+		if a.Accounts == nil {
+			http.NotFound(w, r)
+			return
+		}
+		data, err := a.Accounts.Handle(w, r, resource, user, token)
+		if err == http.ErrNotSupported {
+			http.NotFound(w, r)
+			return
+		}
+		write(w, a.outcome(data, err))
 	}
 }
 
@@ -163,8 +170,7 @@ func (a API) config(ctx context.Context) Result {
 	config := globalConfig{BingImgSrc: site.Background}
 	var clientID string
 	if a.Accounts != nil {
-		clientID = a.Accounts.GitHub.ClientID
-		config.ProxyExist = a.Accounts.GitHub.ProxyEnabled
+		clientID, config.ProxyExist = a.Accounts.GitHubConfig()
 	}
 	values, err := a.GlobalConfig.PublicConfig(ctx, a.PluginVersion, clientID)
 	if err != nil {
@@ -194,76 +200,4 @@ func (a API) outcome(data any, err error) Result {
 		}
 		return Failure(0, "服务器异常")
 	}
-}
-
-func (a API) accountRequest(w http.ResponseWriter, r *http.Request, resource string, user *User, token string) {
-	ctx := r.Context()
-	s := a.Accounts
-	var body *struct {
-		Username, Email, Str, AuthCode, Code string
-		Password, Type                       *string
-		OldPassword                          *string
-		RememberMe                           bool
-	}
-	switch resource {
-	case "PUT /user", "POST /user/login", "POST /user/oAuthLogin", "POST /user/resetPassword",
-		"POST /user/checkPassword", "POST /baseInfo/password", "POST /baseInfo/email":
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 10<<20))
-		if decoder.Decode(&body) != nil || body == nil || decoder.Decode(new(any)) != io.EOF {
-			write(w, Failure(0, "服务器异常"))
-			return
-		}
-	}
-	var password string
-	if body != nil && body.Password != nil {
-		password = *body.Password
-	}
-	if s == nil {
-		http.NotFound(w, r)
-		return
-	}
-	var data any
-	var err error
-	switch resource {
-	case "PUT /user":
-		data, err = s.Register(ctx, body.Username, body.Email, password)
-	case "POST /user/login":
-		data, err = s.Login(ctx, body.Str, password, body.RememberMe)
-	case "POST /user/oAuthLogin":
-		kind := "null"
-		if body.Type != nil {
-			kind = *body.Type
-		}
-		data, err = s.OAuth(ctx, kind, body.Code, body.RememberMe)
-	case "GET /user/authCode":
-		err = s.SendCode(ctx, r.URL.Query().Get("email"))
-	case "POST /user/resetPassword":
-		err = s.ResetPassword(ctx, body.Email, password, body.AuthCode)
-	case "GET /baseInfo/verifyEmail":
-		err = s.VerifyEmail(ctx, r.URL.Query().Get("secret"))
-	case "POST /user/checkPassword":
-		if body.Password == nil {
-			write(w, Failure(0, "服务器异常"))
-			return
-		}
-		data, err = s.CheckPassword(ctx, user.ID, password)
-	case "POST /baseInfo/password":
-		var old string
-		if body.OldPassword != nil {
-			old = *body.OldPassword
-		}
-		err = s.ChangePassword(ctx, user.ID, old, password)
-	case "POST /baseInfo/email":
-		err = s.UpdateEmail(ctx, user.ID, body.OldPassword, body.Email)
-	case "GET /user/currentUserInfo":
-		data, err = s.Profile(ctx, user.ID)
-	case "POST /user/logout":
-		err = s.Logout(ctx, token)
-	case "POST /user/pluginSession":
-		data, err = s.PluginSession(ctx, user.ID, token)
-	default:
-		http.NotFound(w, r)
-		return
-	}
-	write(w, a.outcome(data, err))
 }

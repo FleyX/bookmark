@@ -12,9 +12,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/FleyX/bookmark/internal/accounts"
+	"github.com/FleyX/bookmark/internal/accounts/handler"
+	"github.com/FleyX/bookmark/internal/accounts/remote"
+	"github.com/FleyX/bookmark/internal/accounts/repository"
+	accounts "github.com/FleyX/bookmark/internal/accounts/service"
 	"github.com/FleyX/bookmark/internal/api"
 	"github.com/FleyX/bookmark/internal/postgres"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type fakeGitHub struct{ profile string }
@@ -56,6 +61,7 @@ func TestPostgresAccounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	t.Run("initialized empty site", func(t *testing.T) { testInitializedEmptySite(t, db) })
 	exec := func(q string, args ...any) {
 		t.Helper()
 		if _, err := db.Exec(ctx, q, args...); err != nil {
@@ -69,16 +75,16 @@ func TestPostgresAccounts(t *testing.T) {
 	}
 	github := &fakeGitHub{}
 	messages := make(chan string, 1)
-	s := &accounts.Service{DB: db, InitializePreferences: initializePreferences, Secret: []byte(os.Getenv("JWT_SECRET")), Host: "https://example.invalid/",
-		GitHub: accounts.GitHub{ClientID: "test", Secret: "fake", Transport: github},
+	s := testAccounts(db, accounts.Config{Host: "https://example.invalid/",
+		GitHub: remote.GitHub{ClientID: "test", Secret: "fake", Transport: github}.Lookup,
 		Mail: func(_ context.Context, to, subject, body string) error {
 			if to != "owner@test.invalid" && to != "changed@test.invalid" {
 				return errors.New("wrong recipient")
 			}
 			messages <- body
 			return nil
-		}}
-	server := httptest.NewServer(api.API{Accounts: s})
+		}})
+	server := httptest.NewServer(api.API{Accounts: handler.Handler{Service: s}})
 	defer server.Close()
 	c := client{t, server.URL}
 	c.call("POST", "/user/pluginSession", "", "", -1, "您尚未登录")
@@ -206,4 +212,45 @@ func TestPostgresAccounts(t *testing.T) {
 	c.call("GET", "/home/pin", "", deleted, 1, "")
 	exec("UPDATE sessions SET expires_at=now() WHERE user_id=(SELECT user_id FROM users WHERE username='admin')")
 	c.status(admin, false)
+}
+
+func testAccounts(db *pgxpool.Pool, config accounts.Config) *accounts.Service {
+	bind := func(tx pgx.Tx) accounts.Tx {
+		return accounts.Tx{Accounts: repository.New(tx), InitializePreferences: func(ctx context.Context, id int64) error {
+			return initializePreferences(ctx, tx, id)
+		}}
+	}
+	transactions := accounts.Transactions{
+		Write:         postgres.NewTransaction(db, bind),
+		ReadSnapshot:  postgres.NewTransactionWithOptions(db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, bind),
+		ReadCommitted: postgres.NewTransactionWithOptions(db, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, bind),
+	}
+
+	config.Secret = []byte(os.Getenv("JWT_SECRET"))
+	return accounts.New(repository.New(db), transactions, config)
+}
+
+// Shadow site tables on a single connection so this case cannot change
+// the accounts and sessions used by the live HTTP and restart checks.
+func testInitializedEmptySite(t *testing.T, db *pgxpool.Pool) {
+	ctx := t.Context()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `CREATE TEMP TABLE site_state AS SELECT true AS singleton,true AS accounts_initialized;
+ CREATE TEMP TABLE users (user_id bigint)`); err != nil {
+		t.Fatal(err)
+	}
+	s := accounts.New(nil, accounts.Transactions{Write: func(_ context.Context, work func(accounts.Tx) error) error {
+		return work(accounts.Tx{Accounts: repository.New(tx)})
+	}}, accounts.Config{Secret: []byte("test")})
+	if err := s.Initialize(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := tx.QueryRow(ctx, "SELECT count(*) FROM users").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("initialized site created administrator: count=%d err=%v", count, err)
+	}
 }

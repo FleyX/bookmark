@@ -10,12 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/FleyX/bookmark/internal/accounts"
+	"github.com/FleyX/bookmark/internal/accounts/handler"
+	accounts "github.com/FleyX/bookmark/internal/accounts/service"
 	"github.com/FleyX/bookmark/internal/api"
 )
 
 func TestManagementValidation(t *testing.T) {
-	server := httptest.NewServer(api.API{Accounts: &accounts.Service{}, Authenticate: func(context.Context, string) (*api.User, error) {
+	server := httptest.NewServer(api.API{Accounts: handler.Handler{Service: accounts.New(nil, accounts.Transactions{}, accounts.Config{})}, Authenticate: func(context.Context, string) (*api.User, error) {
 		return &api.User{ID: 1, Admin: true}, nil
 	}})
 	defer server.Close()

@@ -31,12 +31,33 @@ func TestPermissionBoundaries(t *testing.T) {
 			}
 		}
 	}
-	for _, resource := range []string{"POST /user/pluginSession", "POST /user/logout", "POST /baseInfo/email", "GET /user/currentUserInfo", "GET /user/login", "POST /unknown"} {
+	for _, resource := range []string{"POST /user/pluginSession", "POST /user/logout", "POST /baseInfo/email", "GET /user/currentUserInfo",
+		"POST /user/checkPassword", "POST /baseInfo/password", "POST /baseInfo/username", "POST /user/icon",
+		"GET /announce/user", "POST /announce/user/read", "GET /user/loginStatus", "GET /user/login", "POST /unknown"} {
 		method, route, _ := strings.Cut(resource, " ")
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest(method, prefix+route, nil))
 		if !strings.Contains(w.Body.String(), "您尚未登录") {
 			t.Error(resource)
 		}
+	}
+}
+
+func TestPublicURLs(t *testing.T) {
+	want := map[string]bool{
+		"PUT /user": true, "POST /user/login": true, "GET /user/authCode": true,
+		"POST /user/resetPassword": true, "POST /user/oAuthLogin": true,
+		"GET /baseInfo/verifyEmail": true, "GET /common/config/global": true, "GET /home/pin": true,
+	}
+	for resource, access := range permissions {
+		if access == public {
+			if !want[resource] {
+				t.Errorf("unexpected public URL %s", resource)
+			}
+			delete(want, resource)
+		}
+	}
+	for resource := range want {
+		t.Errorf("missing public URL %s", resource)
 	}
 }

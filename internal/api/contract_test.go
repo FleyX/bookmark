@@ -17,7 +17,8 @@ import (
 	"time"
 
 	"github.com/FleyX/bookmark"
-	"github.com/FleyX/bookmark/internal/accounts"
+	"github.com/FleyX/bookmark/internal/accounts/handler"
+	accounts "github.com/FleyX/bookmark/internal/accounts/service"
 	"github.com/FleyX/bookmark/internal/api"
 )
 
@@ -28,7 +29,7 @@ func TestContract(t *testing.T) {
 	}
 	server := httptest.NewServer(api.API{
 		PluginVersion: version.PluginVersion,
-		Accounts:      &accounts.Service{},
+		Accounts:      handler.Handler{Service: accounts.New(nil, accounts.Transactions{}, accounts.Config{})},
 		GlobalConfig: func(context.Context) (map[string]string, error) {
 			return map[string]string{"pluginVersion": "0.1"}, nil
 		},

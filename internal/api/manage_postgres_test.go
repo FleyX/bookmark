@@ -10,7 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/FleyX/bookmark/internal/accounts"
+	"github.com/FleyX/bookmark/internal/accounts/handler"
+	accounts "github.com/FleyX/bookmark/internal/accounts/service"
 	"github.com/FleyX/bookmark/internal/api"
 	"github.com/FleyX/bookmark/internal/apperr"
 	"github.com/FleyX/bookmark/internal/bookmarks"
@@ -48,13 +49,13 @@ func TestManagementStorage(t *testing.T) {
 			t.Fatalf("%s got %d want %d: %v", q, got, want, err)
 		}
 	}
-	s := &accounts.Service{DB: db, InitializePreferences: initializePreferences, Secret: []byte(os.Getenv("JWT_SECRET"))}
+	s := testAccounts(db, accounts.Config{})
 	files, err := os.OpenRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer files.Close()
-	server := httptest.NewServer(api.API{Accounts: s, Bookmarks: bookmarks.NewService(db), Files: files})
+	server := httptest.NewServer(api.API{Accounts: handler.Handler{Service: s, Files: files}, Bookmarks: bookmarks.NewService(db)})
 	defer server.Close()
 	c := client{t, server.URL}
 	admin := c.call("POST", "/user/login", `{"str":"admin","password":"Admin_123"}`, "", 1, "").(string)
@@ -126,6 +127,22 @@ func TestManagementStorage(t *testing.T) {
  INSERT INTO password_checks VALUES('action',901,now()+interval '1 day');
  INSERT INTO email_changes VALUES(901,'secret','a@test.invalid','c@test.invalid',now()+interval '1 day');
  CREATE TRIGGER fail_detach BEFORE UPDATE ON feedback FOR EACH ROW EXECUTE FUNCTION reject_mutation()`)
+	// Revocation is part of disabling the account. A failed revocation must
+	// leave both the previous status and the issued session intact.
+	exec(`CREATE TRIGGER fail_revocation BEFORE DELETE ON sessions FOR EACH ROW
+ WHEN (OLD.user_id=901) EXECUTE FUNCTION reject_mutation()`)
+	c.call("POST", "/user/manage/status", `{"userId":901,"status":0}`, admin, 0, "服务器异常")
+	c.status(web, true)
+	check("SELECT status FROM users WHERE user_id=901", 1)
+	exec("DROP TRIGGER fail_revocation ON sessions")
+
+	// Fail after the account and its first preference have been inserted.
+	exec(`CREATE TRIGGER fail_defaults BEFORE INSERT ON search_engine FOR EACH ROW
+ WHEN (NEW.checked=false) EXECUTE FUNCTION reject_mutation()`)
+	c.call("PUT", "/user", `{"username":"Rollback03","email":"rollback03@test.invalid","password":"Pass_123"}`, "", 0, "服务器异常")
+	check("SELECT count(*) FROM users WHERE username='Rollback03'", 0)
+	check("SELECT count(*) FROM search_engine e LEFT JOIN users u USING(user_id) WHERE u.user_id IS NULL", 0)
+	exec("DROP TRIGGER fail_defaults ON search_engine")
 	for range 2 {
 		if _, err := s.UpdateIcon(ctx, files, 901, "test.png", strings.NewReader("fixture")); err != nil {
 			t.Fatal(err)
@@ -138,7 +155,11 @@ func TestManagementStorage(t *testing.T) {
 	c.call("DELETE", remove, "", admin, 0, "服务器异常")
 	c.status(web, true)
 	check("SELECT count(*) FROM login_failures WHERE identifier='fixture'", 1)
-	check("SELECT count(*) FROM feedback WHERE user_id=901", 1)
+	for _, table := range []string{"users", "search_engine", "reset_codes", "password_checks", "email_changes", "feedback", "user_notify_announce", "pin_bookmark", "bookmark_sync_pair"} {
+		check("SELECT count(*) FROM "+table+" WHERE user_id=901", 1)
+	}
+	check("SELECT count(*) FROM bookmark WHERE user_id=901", 1104)
+	check("SELECT count(*) FROM feedback WHERE user_id=902", 1)
 	check("SELECT count(*) FROM bookmark_sync_item WHERE user_id=901", 1)
 	avatars := func(want int) {
 		t.Helper()
@@ -199,7 +220,7 @@ func TestManagementStorage(t *testing.T) {
  SELECT id,name,name||'@test.invalid',password,0,0,true FROM users
  CROSS JOIN (VALUES(903,'third'),(904,'fourth')) AS fixture(id,name) WHERE user_id=1`)
 		t.Run(string(isolation), func(t *testing.T) {
-			testLastAdmin(t, s, isolation)
+			testLastAdmin(t, db, isolation)
 		})
 		exec(`UPDATE users SET is_admin=true WHERE user_id=1;
  DELETE FROM users WHERE user_id IN(903,904); DELETE FROM pending_avatar_cleanup WHERE user_id=904`)
@@ -215,17 +236,17 @@ func TestManagementStorage(t *testing.T) {
 	exec("DELETE FROM users WHERE user_id=902")
 }
 
-func testLastAdmin(t *testing.T, site *accounts.Service, isolation pgx.TxIsoLevel) {
+func testLastAdmin(t *testing.T, site *pgxpool.Pool, isolation pgx.TxIsoLevel) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	cfg := site.DB.Config()
+	cfg := site.Config()
 	cfg.ConnConfig.RuntimeParams["default_transaction_isolation"] = string(isolation)
 	db, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	s := &accounts.Service{DB: db, InitializePreferences: initializePreferences, Secret: site.Secret}
+	s := testAccounts(db, accounts.Config{})
 	var level string
 	if err := db.QueryRow(ctx, "SHOW transaction_isolation").Scan(&level); err != nil || level != string(isolation) {
 		t.Fatalf("default isolation %q: %v", level, err)
@@ -233,7 +254,7 @@ func testLastAdmin(t *testing.T, site *accounts.Service, isolation pgx.TxIsoLeve
 
 	// Hold the singleton until all three writers have taken their initial
 	// snapshots. A repeatable-read writer would keep that snapshot after waiting.
-	gate, err := site.DB.Begin(ctx)
+	gate, err := site.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

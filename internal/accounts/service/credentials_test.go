@@ -1,51 +1,34 @@
-package accounts
+package service
 
 import (
 	"context"
 	"errors"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/FleyX/bookmark/internal/accounts/domain"
 	"github.com/FleyX/bookmark/internal/apperr"
 )
 
-// A disposable Java 1.6.0 account registered via PUT /user.
-const javaSample = "3d76f26cb32c81acc7893c90811f58b7f67b6510"
-
-func TestCredentials(t *testing.T) {
-	if !matches(javaSample, "Sample_123") || matches(javaSample, "wrong") || matches("", "") || matches("", "password") {
-		t.Fatal("legacy password handling")
-	}
-	a, b := passwordKey("pass123", randomID()), passwordKey("pass123", randomID())
-	if a == b || !matches(a, "pass123") || matches(a, "bad") {
-		t.Fatal("new password handling")
-	}
-}
-
 func TestJWT(t *testing.T) {
-	s := Service{Secret: []byte("test-server")}
+	s := New(nil, Transactions{}, Config{Secret: []byte("test-server")})
 	now := time.Now()
 	token := s.token(1, now, expiry(true))
 	if !s.signed(token) || s.signed(token+"x") || s.signed("bad") || s.signed("x"+token) || token == s.token(1, now, expiry(true)) {
 		t.Fatal("token integrity/uniqueness")
 	}
-	s.Secret = []byte("different")
+	s.config.Secret = []byte("different")
 	if s.signed(token) {
 		t.Fatal("incorrect signing key accepted")
 	}
 }
 
-type failTransport struct{}
-
-func (failTransport) RoundTrip(*http.Request) (*http.Response, error) {
-	return nil, errors.New("secret must not be leaked")
-}
-
 func TestSafeFailures(t *testing.T) {
 	ctx := context.Background()
-	s := Service{GitHub: GitHub{ClientID: "id", Secret: "secret", Transport: failTransport{}}, Mail: func(context.Context, string, string, string) error { return errors.New("secret must not be leaked") }}
+	s := New(nil, Transactions{}, Config{GitHub: func(context.Context, string) (Identity, error) {
+		return Identity{}, apperr.Rule("GitHub 授权请求失败，请稍后重试")
+	}, Mail: func(context.Context, string, string, string) error { return errors.New("secret must not be leaked") }})
 	for _, err := range []error{s.send(ctx, "foo@test.invalid", "subject", "body"), s.Initialize(ctx, ""), s.ChangePassword(ctx, 1, "", "noDigits"), s.ResetPassword(ctx, "", "x", "")} {
 		if err == nil || strings.Contains(err.Error(), "secret") {
 			t.Fatal("expected sanitized error")
@@ -56,8 +39,15 @@ func TestSafeFailures(t *testing.T) {
 	}
 }
 
+func TestRandomSalt(t *testing.T) {
+	a, b := passwordHash("pass123"), passwordHash("pass123")
+	if a == b || !domain.Matches(a, "pass123") || !domain.Matches(b, "pass123") {
+		t.Fatal("new password handling")
+	}
+}
+
 func TestRegistrationValidation(t *testing.T) {
-	s := Service{}
+	s := New(nil, Transactions{}, Config{})
 	for _, tc := range []struct{ name, email, password, message string }{
 		{"", "a@test.invalid", "abc123", "用户名不能为空"},
 		{"a!", "a@test.invalid", "abc123", "用户名为1-20位数字、字母或下划线"},

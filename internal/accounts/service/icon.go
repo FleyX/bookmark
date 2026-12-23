@@ -1,4 +1,4 @@
-package accounts
+package service
 
 import (
 	"context"
@@ -12,22 +12,16 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/FleyX/bookmark/internal/accounts/domain"
 )
 
-var imageName = regexp.MustCompile(`(?i)^.+\.(png|jpe?g|gif|webp|bmp|ico|avif)$`)
-
 func (s *Service) UpdateIcon(ctx context.Context, root *os.Root, id int64, name string, src io.Reader) (string, error) {
-	const limit = 200 * 1024
-	data, err := io.ReadAll(io.LimitReader(src, limit+1))
+	data, err := io.ReadAll(io.LimitReader(src, domain.AvatarLimit+1))
 	if err != nil {
 		return "", err
 	}
-	if len(data) > limit {
-		return "", form("文件大小超过限制")
-	}
-	if len(data) == 0 || !imageName.MatchString(name) {
-		return "", form("请选择有效的头像图片")
+	if err := domain.ValidateAvatar(name, len(data)); err != nil {
+		return "", err
 	}
 	if err := root.MkdirAll("icon", 0755); err != nil {
 		return "", err
@@ -47,11 +41,7 @@ func (s *Service) UpdateIcon(ctx context.Context, root *os.Root, id int64, name 
 		}
 		url := "/files/public/" + file
 		if err == nil {
-			tag, updateErr := s.DB.Exec(ctx, "UPDATE users SET icon=$2 WHERE user_id=$1 AND status=1", id, url)
-			err = updateErr
-			if err == nil && tag.RowsAffected() == 0 {
-				err = ErrSession
-			}
+			err = sessionError(s.store.UpdateIcon(ctx, id, url))
 		}
 		if err != nil {
 			root.Remove(file)
@@ -74,19 +64,14 @@ func (s *Service) CleanupAvatars(ctx context.Context, root *os.Root) {
 }
 
 func (s *Service) cleanupAvatars(ctx context.Context, root *os.Root) error {
-	rows, err := s.DB.Query(ctx, "SELECT user_id FROM pending_avatar_cleanup")
-	if err != nil {
-		return err
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	ids, err := s.store.PendingAvatars(ctx)
 	if err != nil || len(ids) == 0 {
 		return err
 	}
 	if err = removeAvatars(root, ids); err != nil {
 		return err
 	}
-	_, err = s.DB.Exec(ctx, "DELETE FROM pending_avatar_cleanup WHERE user_id=ANY($1)", ids)
-	return err
+	return s.store.AcknowledgeAvatars(ctx, ids)
 }
 
 func removeAvatars(root *os.Root, ids []int64) error {
@@ -120,7 +105,7 @@ func removeAvatars(root *os.Root, ids []int64) error {
 		for _, entry := range entries {
 			name := entry.Name()
 			match := avatarName.FindStringSubmatch(name)
-			if match == nil || !owners[match[1]] || !entry.Type().IsRegular() || !imageName.MatchString(name) {
+			if match == nil || !owners[match[1]] || !entry.Type().IsRegular() || !domain.ImageName(name) {
 				continue
 			}
 			if err := root.Remove("icon/" + name); err != nil && !errors.Is(err, os.ErrNotExist) {

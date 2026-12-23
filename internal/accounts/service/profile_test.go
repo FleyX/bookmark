@@ -1,4 +1,4 @@
-package accounts
+package service
 
 import (
 	"testing"
@@ -7,7 +7,7 @@ import (
 )
 
 func TestRejectedProfileInput(t *testing.T) {
-	s := new(Service)
+	s := New(nil, Transactions{}, Config{})
 	for _, tc := range []struct {
 		err     error
 		message string

@@ -28,12 +28,12 @@ func TestProxySettings(t *testing.T) {
 	} {
 		t.Setenv("PROXY_IP", tc.host)
 		t.Setenv("PROXY_PORT", tc.port)
-		s, err := newAccounts(nil)
-		if err != nil || (s.GitHub.Transport != nil) != tc.enabled {
+		github, err := newGitHub()
+		if err != nil || (github.Transport != nil) != tc.enabled {
 			t.Fatalf("unexpected transport setting: %v", err)
 		}
-		handler := api.API{Accounts: s, GlobalConfig: func(context.Context) (map[string]string, error) {
-			return map[string]string{}, nil
+		handler := api.API{Accounts: newAccountHandler(nil, github), GlobalConfig: func(context.Context) (map[string]string, error) {
+			return map[string]string{"githubClientId": "stale", "pluginVersion": "stale"}, nil
 		}}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest("GET", "/bookmark/api/common/config/global", nil))
@@ -95,11 +95,11 @@ func TestGitHubProxy(t *testing.T) {
 	t.Setenv("PROXY_PORT", port)
 	t.Setenv("GITHUB_CLIENT_ID", "test-id")
 	t.Setenv("GITHUB_SECRET", "test-secret")
-	s, err := newAccounts(nil)
+	github, err := newGitHub()
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport := s.GitHub.Transport.(*http.Transport)
+	transport := github.Transport.(*http.Transport)
 	transport.TLSClientConfig = fixture.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 	transport.TLSClientConfig.ServerName = "example.com"
 	dial := transport.DialContext
@@ -110,6 +110,7 @@ func TestGitHubProxy(t *testing.T) {
 		}
 		return dial(ctx, network, addr)
 	}
+	s := newAccountHandler(nil, github)
 	if _, err := s.OAuth(t.Context(), "github", "test-code", false); err == nil || err.Error() != "登录异常，请稍后重试" {
 		t.Fatal("expected sanitized profile request failure")
 	}

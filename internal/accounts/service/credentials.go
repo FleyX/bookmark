@@ -1,11 +1,8 @@
-package accounts
+package service
 
 import (
 	"crypto/hmac"
-	"crypto/md5"
-	"crypto/pbkdf2"
 	"crypto/rand"
-	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -13,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/FleyX/bookmark/internal/accounts/domain"
 )
 
 func randomID() string {
@@ -21,41 +20,14 @@ func randomID() string {
 	return hex.EncodeToString(id[:])
 }
 
-func passwordKey(password, salt string) string {
-	key, err := pbkdf2.Key(sha256.New, password, []byte(salt), 600000, 32)
-	if err != nil {
-		panic(err)
-	} // fixed, valid parameters
-	return "pbkdf2-sha256$600000$" + salt + "$" + hex.EncodeToString(key)
-}
-
-func matches(stored, password string) bool {
-	if password == "" || stored == "" {
-		return false
-	}
-	var candidate string
-	if len(stored) == 40 {
-		// V33 HashUtil hashes the lowercase hexadecimal MD5 string.
-		md := md5.Sum([]byte(password))
-		hash := sha1.Sum([]byte(hex.EncodeToString(md[:])))
-		candidate = hex.EncodeToString(hash[:])
-	} else {
-		fields := strings.Split(stored, "$")
-		if len(fields) != 4 || fields[0] != "pbkdf2-sha256" || fields[1] != "600000" {
-			return false
-		}
-		candidate = passwordKey(password, fields[2])
-	}
-	return hmac.Equal([]byte(candidate), []byte(stored))
-}
-
+func passwordHash(password string) string { return domain.PasswordKey(password, randomID()) }
 func digest(value string) []byte {
 	d := sha256.Sum256([]byte(value))
 	return d[:]
 }
 
 func (s *Service) mac(value string) []byte {
-	h := hmac.New(sha256.New, s.Secret)
+	h := hmac.New(sha256.New, s.config.Secret)
 	h.Write([]byte(value))
 	return h.Sum(nil)
 }

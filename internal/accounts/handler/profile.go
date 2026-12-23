@@ -1,4 +1,4 @@
-package api
+package handler
 
 import (
 	"encoding/json"
@@ -7,16 +7,17 @@ import (
 	"strconv"
 )
 
-func (a API) profileRequest(w http.ResponseWriter, r *http.Request, resource string, id int64) (any, error) {
+func (a Handler) profileRequest(w http.ResponseWriter, r *http.Request, resource string, id int64) (any, error) {
 	ctx := r.Context()
-	s := a.Accounts
+	s := a.Service
 	switch resource {
 	case "GET /announce/user":
 		status, err := strconv.ParseInt(r.URL.Query().Get("status"), 10, 32)
 		if err != nil {
 			return nil, err
 		}
-		return s.Announcements(ctx, id, int32(status))
+		list, err := s.Announcements(ctx, id, int32(status))
+		return announcements(list), err
 	case "POST /announce/user/read":
 		r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
 		value, err := strconv.ParseInt(r.FormValue("notifyAnnounceId"), 10, 32)

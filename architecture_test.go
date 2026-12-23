@@ -31,9 +31,9 @@ func classify(dir string) layer {
 	// Site services expose their public API at the module root.
 	case "site", "siteicons":
 		return layer{module, "service"}
-	case "site/remote", "siteicons/remote":
+	case "accounts/remote", "site/remote", "siteicons/remote":
 		return layer{module, "remote"}
-	case "accounts", "bookmarks":
+	case "bookmarks":
 		return layer{module, "legacy"}
 	case "apperr":
 		return layer{module, "shared"}
@@ -49,7 +49,7 @@ func classify(dir string) layer {
 }
 
 var database = regexp.MustCompile(`^(database/sql|github\.com/(jackc/pgx|go-sql-driver/mysql)|modernc\.org/sqlite)(/|$)`)
-var pure = regexp.MustCompile(`^(bytes|cmp|context|encoding|errors|fmt|hash|html|iter|maps|math|net/url|net/netip|path|reflect|regexp|slices|sort|strconv|strings|time|unicode)(/|$)`)
+var pure = regexp.MustCompile(`^(bytes|cmp|context|crypto/(hmac|md5|pbkdf2|sha1|sha256)|encoding|errors|fmt|hash|html|iter|maps|math|net/mail|net/url|net/netip|path|reflect|regexp|slices|sort|strconv|strings|time|unicode)(/|$)`)
 
 func (from layer) permits(to layer) bool {
 	if to.role == "shared" || from.role == "legacy" {
@@ -191,6 +191,10 @@ func TestArchitecture(t *testing.T) {
 }
 
 func TestArchitectureExamples(t *testing.T) {
+	if rule := (layer{"oldmodule", "legacy"}).importRule(project + "internal/tree/repository"); !strings.Contains(rule, "跨模块访问 Repository") {
+		t.Errorf("legacy module accessed another module's repository: %s", rule)
+	}
+
 	if got, err := checkFile("internal/newmodule/file.go", "package newmodule"); err != nil || len(got) != 1 ||
 		!strings.Contains(got[0], "internal/newmodule/file.go:1:1: 新增业务包") {
 		t.Fatalf("unclassified module: %v, %v", got, err)
@@ -227,7 +231,17 @@ func TestArchitectureExamples(t *testing.T) {
 		{"tree/repository", `import "github.com/FleyX/bookmark/internal/tree/service"`, "非法依赖方向"},
 		{"tree/service", `import "github.com/FleyX/bookmark/internal/tree/handler"`, "非法依赖方向"},
 		{"tree/service", `import "github.com/FleyX/bookmark/internal/sync/domain"`, "非法依赖方向"},
-		{"accounts", `import "github.com/FleyX/bookmark/internal/tree/repository"`, "跨模块访问 Repository"},
+		{"accounts/remote", `import "net/http"; import "net/smtp"; import "github.com/FleyX/bookmark/internal/accounts/domain"`, ""},
+		{"accounts/remote", `import "github.com/FleyX/bookmark/internal/accounts/service"`, "非法依赖方向"},
+		{"accounts/remote", `import "github.com/FleyX/bookmark/internal/accounts/repository"`, "非法依赖方向"},
+		{"accounts/remote", `import "github.com/jackc/pgx/v5"`, "禁止访问数据库"},
+		{"accounts/remote", `const q = "SELECT 1"`, "禁止编写 SQL"},
+		{"accounts/service", `import "github.com/FleyX/bookmark/internal/accounts/remote"`, "非法依赖方向"},
+		{"accounts/handler", `import "github.com/FleyX/bookmark/internal/accounts/remote"`, "非法依赖方向"},
+		{"accounts/domain", `import "crypto/rand"`, "Domain"},
+		{"accounts/domain", `import "net/smtp"`, "Domain"},
+		{"accounts/domain", `import "crypto/pbkdf2"; import "net/mail"`, ""},
+		{"accounts/service", `import "github.com/FleyX/bookmark/internal/tree/repository"`, "跨模块访问 Repository"},
 	} {
 		name := "internal/" + tc.dir + "/example.go"
 		got, err := checkFile(name, "package example\n"+tc.source)

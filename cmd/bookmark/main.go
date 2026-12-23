@@ -61,11 +61,11 @@ func serve(ctx context.Context, release bookmark.Release) error {
 	if err := postgres.Initialize(startup, db); err != nil {
 		return err
 	}
-	accountService, err := newAccounts(db)
+	accountHandler, err := newAccounts(db)
 	if err != nil {
 		return err
 	}
-	if err := accountService.Initialize(startup, os.Getenv("INITIAL_ADMIN_PASSWORD")); err != nil {
+	if err := accountHandler.Initialize(startup, os.Getenv("INITIAL_ADMIN_PASSWORD")); err != nil {
 		return err
 	}
 	cancel()
@@ -88,6 +88,7 @@ func serve(ctx context.Context, release bookmark.Release) error {
 		return err
 	}
 	defer files.Close()
+	accountHandler.Files = files
 	host, configured := os.LookupEnv("BOOKMARK_BING_HOST")
 	if !configured {
 		host = "https://cn.bing.com"
@@ -102,7 +103,7 @@ func serve(ctx context.Context, release bookmark.Release) error {
 	}
 	jobs, stopJobs := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	wg.Go(func() { accountService.Cleanup(jobs, files) })
+	wg.Go(func() { accountHandler.Cleanup(jobs, files) })
 	if host != "" {
 		background := site.BackgroundJob{Fetch: siteremote.Background(host), Save: siterepo.Files{Root: files}.SaveBackground}
 		wg.Go(func() { background.Run(jobs) })
@@ -119,9 +120,8 @@ func serve(ctx context.Context, release bookmark.Release) error {
 	mux.Handle("/bookmark/api/", api.API{
 		Log:           log.Default(),
 		PluginVersion: release.PluginVersion,
-		Files:         files,
 		Activity:      activity,
-		Accounts:      accountService,
+		Accounts:      accountHandler,
 		Preferences:   newPreferences(db).Handle,
 		Feedback:      newFeedback(db).Submit,
 		Bookmarks:     bookmarks.NewService(db),
