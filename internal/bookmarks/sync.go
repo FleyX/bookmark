@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FleyX/bookmark/internal/bookmarks/service"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -47,7 +48,8 @@ type syncSession struct {
 	paths               map[int64]string
 	parents             map[string]string
 	affected            []affectedProfile
-	changed, moved      bool
+	writer              *service.Writer
+	moved               bool
 }
 
 func (s Service) Sync(ctx context.Context, owner int64, action string, in *SyncInput) (any, error) {
@@ -73,14 +75,13 @@ func (s Service) Sync(ctx context.Context, owner int64, action string, in *SyncI
 		}
 	}
 	var result any
-	err := s.withOwner(ctx, owner, func(tx pgx.Tx) error {
-		ss.tx = tx
-		var err error
-		result, err = ss.run(action)
-		if err == nil && ss.changed {
-			return bumpVersion(ctx, tx, owner)
-		}
-		return err
+	err := s.within(ctx, func(tx pgx.Tx) error {
+		return bindTree(tx).WithOwner(ctx, owner, func(w *service.Writer) error {
+			ss.tx, ss.writer = tx, w
+			var err error
+			result, err = ss.run(action)
+			return err
+		})
 	})
 	return result, err
 }
@@ -161,15 +162,18 @@ func (s *syncSession) run(action string) (any, error) {
 }
 
 func (s *syncSession) loadRoot() error {
-	var kind int
-	err := s.tx.QueryRow(s.ctx, `SELECT path||'.'||bookmark_id,name,type FROM bookmark WHERE user_id=$1 AND bookmark_id=$2`, s.owner, *s.in.AppRootBookmarkID).Scan(&s.rootPath, &s.rootTitle, &kind)
-	if errors.Is(err, pgx.ErrNoRows) {
+	n, err := s.writer.Find(s.ctx, *s.in.AppRootBookmarkID)
+	if err != nil {
+		return err
+	}
+	if n == nil {
 		return Error("应用同步目录不存在或无权访问")
 	}
-	if err == nil && kind != 1 {
+	if n.Type != 1 {
 		return Error("所选应用书签不是目录")
 	}
-	return err
+	s.rootPath, s.rootTitle = n.FullPath(), n.Name
+	return nil
 }
 
 func (s *syncSession) checkScope(action string) error {
@@ -292,33 +296,22 @@ func (s *syncSession) loadTree() error {
 	if err := s.loadMappings(); err != nil {
 		return err
 	}
-	// path uses C collation. The half-open range covers precisely the "."
-	// prefix (next byte "/"), even in a generic plan with a parameterized root.
-	rows, err := s.tx.Query(s.ctx, `SELECT b.bookmark_id,b.path,b.name,CASE WHEN b.type=0 THEN b.url END,b.sort
- FROM bookmark b
- WHERE b.user_id=$1 AND (b.path=$2 OR (b.path >= $2||'.' AND b.path < $2||'/')) ORDER BY b.path,b.sort,b.bookmark_id`, s.owner, s.rootPath)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
 	s.current = map[int64]*SyncNode{}
 	s.sorts = map[int64]int64{}
 	s.paths = map[int64]string{}
 	s.tree = []*SyncNode{}
 	children := map[string]*[]*SyncNode{s.rootPath: &s.tree}
-	for rows.Next() {
-		n := new(SyncNode)
-		var path string
-		var sort int64
-		if err := rows.Scan(&n.AppID, &path, &n.Title, &n.URL, &sort); err != nil {
-			return err
+	return s.writer.WalkSubtree(s.ctx, s.rootPath, func(row Node) error {
+		id, path := row.ID, row.Path
+		n := &SyncNode{AppID: &id, Title: row.Name}
+		if row.Type == 0 {
+			n.URL = &row.URL
 		}
-		id := *n.AppID
 		if chrome, ok := s.mappings[id]; ok {
 			n.ChromeID = &chrome
 		}
 		s.current[id] = n
-		s.sorts[id] = sort
+		s.sorts[id] = row.Sort
 		s.paths[id] = path
 		siblings := children[path]
 		if siblings == nil {
@@ -329,8 +322,8 @@ func (s *syncSession) loadTree() error {
 			n.Children = []*SyncNode{}
 			children[childPath(path, id)] = &n.Children
 		}
-	}
-	return rows.Err()
+		return nil
+	})
 }
 
 func (s *syncSession) state() (any, error) {

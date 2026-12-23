@@ -126,7 +126,7 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			write(w, Success([]any{}))
 			return
 		}
-		write(w, a.outcome(a.Bookmarks.Home(r.Context(), user.ID)))
+		write(w, a.outcome(homeResponse(a.Bookmarks.Home(r.Context(), user.ID))))
 	case "PUT /home/pin", "DELETE /home/pin", "POST /bookmark/visitNum", "GET /bookmark/user/popular", "POST /bookmark/uploadBookmarkFile":
 		write(w, a.outcome(a.bookmarkExtras(w, r, resource, user.ID)))
 	default:

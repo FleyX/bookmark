@@ -1,18 +1,14 @@
-package bookmarks
+package domain
 
 import (
 	"strings"
 	"unicode"
 	"unicode/utf16"
-
-	"github.com/mozillazg/go-pinyin"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/language"
 )
 
 // SearchKey matches the fields read by BookmarkSearchUtil. The legacy URL
 // suffix is a preview only. The web index reads the complete URL separately.
-func SearchKey(name, url string) string {
+func SearchKey(name, lowerName, url string, readings func(rune) []string) string {
 	var full, initials strings.Builder
 	ascii := false
 	for _, r := range name {
@@ -32,7 +28,7 @@ func SearchKey(name, url string) string {
 			continue
 		}
 		if unicode.Is(unicode.Han, r) {
-			if py := pinyin.SinglePinyin(r, pinyin.Args{}); len(py) > 0 {
+			if py := readings(r); len(py) > 0 {
 				syllable := strings.ReplaceAll(py[0], "v", "ü")
 				full.WriteString(syllable)
 				initials.WriteByte(syllable[0])
@@ -42,7 +38,7 @@ func SearchKey(name, url string) string {
 		full.WriteRune(r)
 		initials.WriteRune(r)
 	}
-	key := cases.Lower(language.Und).String(name) + "||" + full.String() + "||" + initials.String()
+	key := lowerName + "||" + full.String() + "||" + initials.String()
 	if url == "" {
 		return key
 	}

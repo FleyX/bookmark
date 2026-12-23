@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FleyX/bookmark/internal/bookmarks/service"
 	"github.com/FleyX/bookmark/internal/postgres"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -100,38 +101,45 @@ func TestPairingIconQueue(t *testing.T) {
  VALUES('pairicons','pairicons@test.invalid',0,0) RETURNING user_id`).Scan(&s.owner); err != nil {
 		t.Fatal(err)
 	}
-	url := "https://example.invalid/"
-	n := &SyncNode{Title: "同步链接", URL: &url}
-	if err := s.insertNode(n, "", 1); err != nil {
-		t.Fatal(err)
-	}
-	check := func(wantIcon string, wantPending bool) {
-		t.Helper()
-		var icon string
-		var pending bool
-		if err := tx.QueryRow(ctx, "SELECT icon,icon_pending FROM bookmark WHERE bookmark_id=$1", *n.AppID).Scan(&icon, &pending); err != nil {
+	err = bindTree(tx).WithOwner(ctx, s.owner, func(w *service.Writer) error {
+		s.writer = w
+		url := "https://example.invalid/"
+		n := &SyncNode{Title: "同步链接", URL: &url}
+		if err := s.insertNode(n, "", 1); err != nil {
 			t.Fatal(err)
 		}
-		if icon != wantIcon || pending != wantPending {
-			t.Fatalf("icon=%q pending=%t, want %q %t", icon, pending, wantIcon, wantPending)
+		check := func(wantIcon string, wantPending bool) {
+			t.Helper()
+			var icon string
+			var pending bool
+			if err := tx.QueryRow(ctx, "SELECT icon,icon_pending FROM bookmark WHERE bookmark_id=$1", *n.AppID).Scan(&icon, &pending); err != nil {
+				t.Fatal(err)
+			}
+			if icon != wantIcon || pending != wantPending {
+				t.Fatalf("icon=%q pending=%t, want %q %t", icon, pending, wantIcon, wantPending)
+			}
 		}
-	}
-	check("", true)
-	const saved = "/files/public/site-icons/example.png"
-	if _, err := tx.Exec(ctx, "UPDATE bookmark SET icon=$2 WHERE bookmark_id=$1", *n.AppID, saved); err != nil {
+		check("", true)
+		const saved = "/files/public/site-icons/example.png"
+		if _, err := tx.Exec(ctx, "UPDATE bookmark SET icon=$2 WHERE bookmark_id=$1", *n.AppID, saved); err != nil {
+			t.Fatal(err)
+		}
+		s.current = map[int64]*SyncNode{*n.AppID: n}
+		n.Title = "保留图标"
+		if err := s.replaceTree([]*SyncNode{n}); err != nil {
+			t.Fatal(err)
+		}
+		check(saved, false)
+		url = "https://EXAMPLE.invalid"
+		if err := s.replaceTree([]*SyncNode{n}); err != nil {
+			t.Fatal(err)
+		}
+		check("", true)
+		return nil
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	s.current = map[int64]*SyncNode{*n.AppID: n}
-	n.Title = "保留图标"
-	if err := s.replaceTree([]*SyncNode{n}); err != nil {
-		t.Fatal(err)
-	}
-	check(saved, false)
-	url = "https://EXAMPLE.invalid"
-	if err := s.replaceTree([]*SyncNode{n}); err != nil {
-		t.Fatal(err)
-	}
-	check("", true)
 }
 
 func TestPairingRollback(t *testing.T) {
@@ -329,7 +337,11 @@ func TestPairingScope(t *testing.T) {
 	if _, err := tx.Exec(ctx, "SET LOCAL plan_cache_mode=force_generic_plan"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.loadTree(); err != nil || len(s.current) != 2 || s.current[72] == nil || s.current[73] == nil {
+	err = bindTree(tx).WithOwner(ctx, s.owner, func(w *service.Writer) error {
+		s.writer = w
+		return s.loadTree()
+	})
+	if err != nil || len(s.current) != 2 || s.current[72] == nil || s.current[73] == nil {
 		t.Fatalf("scope %v: %v", s.current, err)
 	}
 	if err := s.checkScope("apply"); err != Error("同步目录范围重叠，请先移开重叠目录") {

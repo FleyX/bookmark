@@ -132,17 +132,15 @@ func (s *syncSession) insertNode(n *SyncNode, path string, sort int64) error {
 	if len(path) > 500 {
 		return Error("Chrome 目录路径超过数据库长度限制：" + n.Title)
 	}
-	kind, url := 1, ""
+	row := Node{Type: 1, Path: path, Sort: sort, Name: n.Title}
 	if n.URL != nil {
-		kind, url = 0, *n.URL
+		row.Type, row.URL = 0, *n.URL
 	}
-	search := SearchKey(n.Title, url)
-	if len(search) > 65535 {
-		return Error("Chrome 节点搜索索引超过数据库长度限制：" + n.Title)
+	if err := s.writer.SaveNode(s.ctx, &row); err != nil {
+		return err
 	}
-	s.changed = true
-	return s.tx.QueryRow(s.ctx, `INSERT INTO bookmark(user_id,path,type,name,url,sort,search_key,add_time,create_time)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8) RETURNING bookmark_id`, s.owner, path, kind, n.Title, url, sort, search, time.Now().UnixMilli()).Scan(&n.AppID)
+	n.AppID = &row.ID
+	return nil
 }
 
 // The owner lock covers loading the original bindings and writing the

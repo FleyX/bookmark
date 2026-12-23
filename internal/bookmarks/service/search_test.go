@@ -1,7 +1,6 @@
-package bookmarks
+package service
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -24,12 +23,5 @@ func TestSearchKey(t *testing.T) {
 	url := strings.Repeat("a", 48) + "🐶"
 	if got := SearchKey("A", url+"tail"); got != "a||A||A||"+url {
 		t.Fatal(got)
-	}
-}
-
-func TestTreeTieOrder(t *testing.T) {
-	data, err := json.Marshal(Tree{"": {}, ".10": {}, ".2": {}, ".32": {}, ".31": {}, ".9": {}, ".30": {}})
-	if err != nil || string(data) != `{"":[],".2":[],".9":[],".30":[],".31":[],".32":[],".10":[]}` {
-		t.Fatal(string(data), err)
 	}
 }

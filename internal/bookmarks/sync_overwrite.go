@@ -242,12 +242,7 @@ func (s *syncSession) replaceTree(tree []*SyncNode) error {
 			obsolete = append(obsolete, id)
 		}
 	}
-	if len(obsolete) == 0 {
-		return nil
-	}
-	s.changed = true
-	_, err := s.tx.Exec(s.ctx, "DELETE FROM bookmark WHERE user_id=$1 AND bookmark_id=ANY($2)", s.owner, obsolete)
-	return err
+	return s.writer.DeleteNodes(s.ctx, obsolete)
 }
 
 func (s *syncSession) writeChildren(nodes []*SyncNode, path string, retained map[int64]bool) error {
@@ -288,16 +283,8 @@ func (s *syncSession) updateNode(n *SyncNode, path string, sort int64) error {
 	if n.URL != nil {
 		value = *n.URL
 	}
-	search := SearchKey(n.Title, value)
-	if len(search) > 65535 {
-		return Error("Chrome 节点搜索索引超过数据库长度限制：" + n.Title)
-	}
-	tag, err := s.tx.Exec(s.ctx, `UPDATE bookmark SET path=$3,sort=$4,name=$5,url=$6,
- search_key=CASE WHEN name<>$5 OR url<>$6 THEN $7 ELSE search_key END
- WHERE user_id=$1 AND bookmark_id=$2 AND (path<>$3 OR sort<>$4 OR name<>$5 OR url<>$6)`, s.owner, id, path, sort, n.Title, value, search)
-	s.changed = s.changed || tag.RowsAffected() > 0
 	if s.paths[id] != path {
 		s.moved = true
 	}
-	return err
+	return s.writer.SaveNode(s.ctx, &Node{ID: id, Path: path, Sort: sort, Name: n.Title, URL: value})
 }

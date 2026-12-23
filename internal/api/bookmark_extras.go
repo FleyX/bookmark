@@ -12,14 +12,20 @@ func (a API) bookmarkExtras(w http.ResponseWriter, r *http.Request, resource str
 	r.Body = http.MaxBytesReader(w, r.Body, 10<<20)
 	switch resource {
 	case "GET /bookmark/user/popular":
-		return s.Popular(ctx, owner)
+		nodes, err := s.Popular(ctx, owner)
+		result := make([]bookmarkPopularItem, len(nodes))
+		for i, n := range nodes {
+			result[i].bookmarkNode = nodeResponse(n)
+		}
+		return result, err
 	case "PUT /home/pin":
 		var body *struct{ BookmarkID int32 }
 		d := json.NewDecoder(r.Body)
 		if d.Decode(&body) != nil || body == nil || d.Decode(new(any)) != io.EOF {
 			return nil, io.ErrUnexpectedEOF
 		}
-		return s.Pin(ctx, owner, int64(body.BookmarkID))
+		pin, err := s.Pin(ctx, owner, int64(body.BookmarkID))
+		return bookmarkPin(pin), err
 	case "POST /bookmark/uploadBookmarkFile":
 		file, h, err := r.FormFile("file")
 		if err != nil {

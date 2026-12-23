@@ -1,4 +1,4 @@
-package bookmarks
+package service
 
 import (
 	"bytes"
@@ -9,13 +9,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/FleyX/bookmark/internal/siteicons"
 	"golang.org/x/net/html"
 )
 
 const invalidHTML Error = "书签文件不完整或格式错误，请重新从浏览器导出 HTML 文件"
 
-func importedIcon(value string) string {
+func importedIcon(value string, inline func(string) string) string {
 	// Only accept local favicon files or embedded raster images. In particular
 	// the shared /static/ placeholder must remain eligible for icon discovery.
 	if len(value) > 1<<20 {
@@ -30,7 +29,7 @@ func importedIcon(value string) string {
 	if !strings.HasPrefix(strings.ToLower(value), "data:image/") {
 		return ""
 	}
-	return siteicons.Inline(value)
+	return inline(value)
 }
 
 func importTime(seconds int64) int64 {
@@ -42,7 +41,7 @@ func importTime(seconds int64) int64 {
 
 // Netscape exports omit closing DT, DD and P tags. Require explicit list
 // and link endings so a truncated upload cannot silently import a prefix.
-func readHTML(data []byte) ([]*entry, error) {
+func readHTML(data []byte, inline func(string) string) ([]*entry, error) {
 	if !utf8.Valid(data) {
 		return nil, Error("请使用 UTF-8 编码的书签文件")
 	}
@@ -78,9 +77,9 @@ func readHTML(data []byte) ([]*entry, error) {
 				if tag != t.Data {
 					return nil, invalidHTML
 				}
-				current.name = title.String()
+				current.Name = title.String()
 				title.Reset()
-				if utf8.RuneCountInString(current.name) > 2000 {
+				if utf8.RuneCountInString(current.Name) > 2000 {
 					return nil, Error("书签名称超过 2000 个字符")
 				}
 				if tag == "a" {
@@ -128,9 +127,9 @@ func readHTML(data []byte) ([]*entry, error) {
 			for _, attr := range t.Attr {
 				switch attr.Key {
 				case "href":
-					current.url = attr.Val
+					current.URL = attr.Val
 				case "icon":
-					current.icon = importedIcon(attr.Val)
+					current.icon = importedIcon(attr.Val, inline)
 				case "add_date":
 					if n, err := strconv.ParseInt(attr.Val, 10, 64); err == nil {
 						current.added = importTime(n)
@@ -138,9 +137,9 @@ func readHTML(data []byte) ([]*entry, error) {
 				}
 			}
 			if tag == "h3" {
-				current.kind = 1
-				current.url, current.icon = "", ""
-			} else if strings.TrimSpace(current.url) == "" {
+				current.Kind = 1
+				current.URL, current.icon = "", ""
+			} else if strings.TrimSpace(current.URL) == "" {
 				return nil, invalidHTML
 			}
 			parent := stack[len(stack)-1]
