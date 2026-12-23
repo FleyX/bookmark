@@ -3,18 +3,13 @@ package site
 import (
 	"archive/zip"
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io/fs"
-	"net/http"
 	"net/netip"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/FleyX/bookmark"
 	"golang.org/x/net/idna"
 )
 
@@ -54,11 +49,15 @@ func siteOrigin(raw string) (string, error) {
 
 // The standard packer already injected the release version and formatted
 // both files. Replace only its reserved origin, once per process.
-func pluginZIP(plugin fs.FS, origin string) ([]byte, error) {
+func PluginZIP(plugin fs.FS, host string) ([]byte, error) {
+	origin, err := siteOrigin(host)
+	if err != nil {
+		return nil, err
+	}
 	const placeholder = "https://bookmark.invalid"
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	err := fs.WalkDir(plugin, ".", func(name string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(plugin, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -86,47 +85,4 @@ func pluginZIP(plugin fs.FS, origin string) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
-}
-
-func RegisterWeb(mux *http.ServeMux, web, plugin fs.FS, release bookmark.Release, host string) error {
-	origin, err := siteOrigin(host)
-	if err != nil {
-		return err
-	}
-	archive, err := pluginZIP(plugin, origin)
-	if err != nil {
-		return err
-	}
-	mux.HandleFunc("GET /static/bookmarkBrowserPlugin.zip", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "application/zip")
-		http.ServeContent(w, r, "bookmarkBrowserPlugin.zip", time.Time{}, bytes.NewReader(archive))
-	})
-	mux.HandleFunc("GET /static/version.json", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(release)
-	})
-	// Only client routes fall back to the SPA. Never list directories or
-	// serve index.html for missing uploads, API methods or asset chunks.
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		name := strings.TrimPrefix(r.URL.Path, "/")
-		prefix, _, _ := strings.Cut(name, "/")
-		if prefix == "files" || prefix == "bookmark" || (r.Method != "GET" && r.Method != "HEAD") {
-			http.NotFound(w, r)
-			return
-		}
-		if prefix != "assets" && prefix != "static" && path.Ext(name) == "" {
-			name = "index.html"
-		}
-		info, err := fs.Stat(web, name)
-		if err != nil || !info.Mode().IsRegular() {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		http.ServeFileFS(w, r, web, name)
-	})
-	return nil
 }

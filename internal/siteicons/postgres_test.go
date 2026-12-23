@@ -19,6 +19,9 @@ import (
 	"github.com/FleyX/bookmark/internal/bookmarks"
 	"github.com/FleyX/bookmark/internal/postgres"
 	"github.com/FleyX/bookmark/internal/siteicons"
+	iconremote "github.com/FleyX/bookmark/internal/siteicons/remote"
+	iconrepo "github.com/FleyX/bookmark/internal/siteicons/repository"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestPostgresIcons(t *testing.T) {
@@ -79,7 +82,13 @@ func TestPostgresIcons(t *testing.T) {
 	start := func(allow bool) func() {
 		job, stop := context.WithCancel(ctx)
 		var wg sync.WaitGroup
-		wg.Go(func() { siteicons.Run(job, db, files, allow) })
+		worker := siteicons.Worker{
+			Queue:       iconrepo.Queue{Pool: db},
+			Transaction: postgres.NewTransaction(db, func(tx pgx.Tx) siteicons.Writer { return iconrepo.Writer{Tx: tx} }),
+			Cache:       iconrepo.Cache{Root: files},
+			Downloader:  iconremote.NewClient(allow),
+		}
+		wg.Go(func() { worker.Run(job) })
 		return func() { stop(); wg.Wait() }
 	}
 	var hits atomic.Int32

@@ -2,38 +2,39 @@ package siteicons
 
 import (
 	"context"
-	"crypto/sha256"
-	"fmt"
 	"log"
-	"net"
-	"net/http"
 	"net/url"
-	"os"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/FleyX/bookmark/internal/siteicons/domain"
 )
 
 const workers = 4
 
-type task struct {
-	id, owner int64
-	target    string
+type Queue interface {
+	Pending(context.Context) ([]domain.Task, error)
 }
 
-type service struct {
-	db     *pgxpool.Pool
-	files  *os.Root
-	client *http.Client
+type Writer interface {
+	LockOwner(context.Context, int64) (bool, error)
+	Complete(context.Context, int64, []domain.Task, string) (bool, error)
+	BumpVersion(context.Context, int64) error
 }
 
-func Run(ctx context.Context, db *pgxpool.Pool, files *os.Root, allowPrivate bool) {
-	var dialer net.Dialer
-	n := network{allowPrivate, net.DefaultResolver.LookupNetIP, dialer.DialContext}
-	s := service{db, files, n.client()}
+type Cache interface {
+	Lookup(host string) string
+	Publish(host string, data []byte) (string, error)
+}
+
+type Worker struct {
+	Queue       Queue
+	Transaction func(context.Context, func(Writer) error) error
+	Cache       Cache
+	Downloader  Downloader
+}
+
+func (s Worker) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		count, err := s.batch(ctx)
 		if err != nil && ctx.Err() == nil {
@@ -52,26 +53,14 @@ func Run(ctx context.Context, db *pgxpool.Pool, files *os.Root, allowPrivate boo
 
 // Fetch once per authority per batch. The queue lives in PostgreSQL, so a
 // restart needs no replay and large imports never create unbounded goroutines.
-func (s service) batch(ctx context.Context) (int, error) {
-	rows, err := s.db.Query(ctx, `SELECT bookmark_id,user_id,url FROM bookmark WHERE icon_pending
- ORDER BY bookmark_id LIMIT 64`)
-	if err != nil {
-		return 0, err
-	}
-	tasks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (task, error) {
-		var t task
-		err := row.Scan(&t.id, &t.owner, &t.target)
-		return t, err
-	})
+func (s Worker) batch(ctx context.Context) (int, error) {
+	tasks, err := s.Queue.Pending(ctx)
 	if err != nil || len(tasks) == 0 {
 		return 0, err
 	}
-	groups := map[string][]task{}
+	groups := map[string][]domain.Task{}
 	for _, t := range tasks {
-		key := ""
-		if u, err := url.Parse(t.target); err == nil && validURL(u) {
-			key = strings.ToLower(u.Host)
-		}
+		key := t.Host()
 		groups[key] = append(groups[key], t)
 	}
 	queue := make(chan string, len(groups))
@@ -87,11 +76,11 @@ func (s service) batch(ctx context.Context) (int, error) {
 				group := groups[host]
 				icon := ""
 				if host != "" {
-					icon = s.icon(ctx, host, group[0].target)
+					icon = s.icon(ctx, host, group[0].Target)
 				}
-				owners := make(map[int64][]task)
+				owners := make(map[int64][]domain.Task)
 				for _, t := range group {
-					owners[t.owner] = append(owners[t.owner], t)
+					owners[t.Owner] = append(owners[t.Owner], t)
 				}
 				for owner, items := range owners {
 					if err := s.finish(ctx, owner, items, icon); err != nil {
@@ -107,30 +96,19 @@ func (s service) batch(ctx context.Context) (int, error) {
 	return len(tasks), <-failures
 }
 
-func (s service) icon(ctx context.Context, host, target string) string {
-	name := fmt.Sprintf("site-icons/%x.png", sha256.Sum256([]byte(host)))
-	path := "/files/public/" + name
-	if stat, err := s.files.Stat(name); err == nil && stat.Mode().IsRegular() && stat.Size() > 0 {
+func (s Worker) icon(ctx context.Context, host, target string) string {
+	if path := s.Cache.Lookup(host); path != "" {
 		return path
 	}
 	u, _ := url.Parse(target)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	data := discover(ctx, s.client, u)
-	if len(data) == 0 || s.files.MkdirAll("site-icons", 0755) != nil {
+	data := discover(ctx, s.Downloader, u)
+	if len(data) == 0 {
 		return ""
 	}
-	tmp := fmt.Sprintf("site-icons/.download-%d", time.Now().UnixNano())
-	f, err := s.files.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	path, err := s.Cache.Publish(host, data)
 	if err != nil {
-		return ""
-	}
-	defer s.files.Remove(tmp)
-	_, err = f.Write(data)
-	if closeErr := f.Close(); err != nil || closeErr != nil {
-		return ""
-	}
-	if s.files.Rename(tmp, name) != nil {
 		return ""
 	}
 	return path
@@ -138,25 +116,16 @@ func (s service) icon(ctx context.Context, host, target string) string {
 
 // Lock in the same order as other tree writers. Never hold a database
 // connection while waiting on a remote host.
-func (s service) finish(ctx context.Context, owner int64, items []task, icon string) error {
-	ids := make([]int64, len(items))
-	urls := make([]string, len(items))
-	for i, t := range items {
-		ids[i], urls[i] = t.id, t.target
-	}
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "SELECT FROM users WHERE user_id=$1 FOR UPDATE", owner)
-		if err != nil || tag.RowsAffected() == 0 {
+func (s Worker) finish(ctx context.Context, owner int64, items []domain.Task, icon string) error {
+	return s.Transaction(ctx, func(w Writer) error {
+		ok, err := w.LockOwner(ctx, owner)
+		if err != nil || !ok {
 			return err
 		}
-		tag, err = tx.Exec(ctx, `UPDATE bookmark b SET icon=$4,icon_pending=false
- FROM unnest($2::bigint[],$3::text[]) AS expected(id,target)
- WHERE b.user_id=$1 AND b.bookmark_id=expected.id AND b.url=expected.target
- AND b.type=0 AND b.icon='' AND b.icon_pending`, owner, ids, urls, icon)
-		if err != nil || tag.RowsAffected() == 0 || icon == "" {
+		changed, err := w.Complete(ctx, owner, items, icon)
+		if err != nil || !changed || icon == "" {
 			return err
 		}
-		_, err = tx.Exec(ctx, "UPDATE users SET version=version+1 WHERE user_id=$1", owner)
-		return err
+		return w.BumpVersion(ctx, owner)
 	})
 }

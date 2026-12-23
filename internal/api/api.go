@@ -27,7 +27,7 @@ type API struct {
 	Files         *os.Root
 	Activity      *site.Activity
 	PluginVersion string
-	GlobalConfig  func(context.Context) (map[string]string, error)
+	GlobalConfig  site.ConfigReader
 	Accounts      *accounts.Service
 	Bookmarks     *bookmarks.Service
 	Authenticate  func(context.Context, string) (*User, error)
@@ -160,17 +160,17 @@ type globalConfig struct {
 }
 
 func (a API) config(ctx context.Context) Result {
-	values, err := a.GlobalConfig(ctx)
+	config := globalConfig{BingImgSrc: site.Background}
+	var clientID string
+	if a.Accounts != nil {
+		clientID = a.Accounts.GitHub.ClientID
+		config.ProxyExist = a.Accounts.GitHub.ProxyEnabled
+	}
+	values, err := a.GlobalConfig.PublicConfig(ctx, a.PluginVersion, clientID)
 	if err != nil {
 		return a.outcome(nil, err)
 	}
-	values["pluginVersion"] = a.PluginVersion
-	config := globalConfig{BingImgSrc: site.Background, Map: values}
-	values["githubClientId"] = ""
-	if a.Accounts != nil {
-		values["githubClientId"] = a.Accounts.GitHub.ClientID
-		config.ProxyExist = a.Accounts.GitHub.ProxyEnabled
-	}
+	config.Map = values
 	return Success(config)
 }
 

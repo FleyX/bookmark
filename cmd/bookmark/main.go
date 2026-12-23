@@ -17,7 +17,14 @@ import (
 	"github.com/FleyX/bookmark/internal/bookmarks"
 	"github.com/FleyX/bookmark/internal/postgres"
 	"github.com/FleyX/bookmark/internal/site"
+	sitehandler "github.com/FleyX/bookmark/internal/site/handler"
+	siteremote "github.com/FleyX/bookmark/internal/site/remote"
+	siterepo "github.com/FleyX/bookmark/internal/site/repository"
 	"github.com/FleyX/bookmark/internal/siteicons"
+	iconhandler "github.com/FleyX/bookmark/internal/siteicons/handler"
+	iconremote "github.com/FleyX/bookmark/internal/siteicons/remote"
+	iconrepo "github.com/FleyX/bookmark/internal/siteicons/repository"
+	"github.com/jackc/pgx/v5"
 )
 
 func main() {
@@ -76,7 +83,7 @@ func serve(ctx context.Context, release bookmark.Release) error {
 	if dir == "" {
 		dir = "storage/uploads"
 	}
-	files, err := site.OpenFiles(dir)
+	files, err := siterepo.OpenFiles(dir)
 	if err != nil {
 		return err
 	}
@@ -85,20 +92,30 @@ func serve(ctx context.Context, release bookmark.Release) error {
 	if !configured {
 		host = "https://cn.bing.com"
 	}
-	activity := new(site.Activity)
+	store := siterepo.Site{Pool: db}
+	activity := site.NewActivity(store)
+	worker := siteicons.Worker{
+		Queue:       iconrepo.Queue{Pool: db},
+		Transaction: postgres.NewTransaction(db, func(tx pgx.Tx) siteicons.Writer { return iconrepo.Writer{Tx: tx} }),
+		Cache:       iconrepo.Cache{Root: files},
+		Downloader:  iconremote.NewClient(os.Getenv("BOOKMARK_ICON_ALLOW_PRIVATE") == "true"),
+	}
 	jobs, stopJobs := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { accountService.Cleanup(jobs, files) })
-	wg.Go(func() { site.RunBackground(jobs, files, host) })
-	wg.Go(func() { activity.Run(jobs, db) })
-	wg.Go(func() { siteicons.Run(jobs, db, files, os.Getenv("BOOKMARK_ICON_ALLOW_PRIVATE") == "true") })
+	if host != "" {
+		background := site.BackgroundJob{Fetch: siteremote.Background(host), Save: siterepo.Files{Root: files}.SaveBackground}
+		wg.Go(func() { background.Run(jobs) })
+	}
+	wg.Go(func() { activity.Run(jobs) })
+	wg.Go(func() { worker.Run(jobs) })
 	defer func() {
 		stopJobs()
 		wg.Wait()
-		activity.Flush(db)
+		activity.Flush()
 	}()
-	mux.HandleFunc("GET "+siteicons.Default, siteicons.ServeDefault)
-	mux.Handle("GET /files/public/", site.Public(files))
+	mux.HandleFunc("GET "+siteicons.Default, iconhandler.ServeDefault)
+	mux.Handle("GET /files/public/", sitehandler.Public(files))
 	mux.Handle("/bookmark/api/", api.API{
 		Log:           log.Default(),
 		PluginVersion: release.PluginVersion,
@@ -108,9 +125,7 @@ func serve(ctx context.Context, release bookmark.Release) error {
 		Preferences:   newPreferences(db).Handle,
 		Feedback:      newFeedback(db).Submit,
 		Bookmarks:     bookmarks.NewService(db),
-		GlobalConfig: func(ctx context.Context) (map[string]string, error) {
-			return postgres.GlobalConfig(ctx, db)
-		},
+		GlobalConfig:  store.GlobalConfig,
 	})
 	server := &http.Server{
 		Handler:           mux,

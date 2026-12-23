@@ -203,20 +203,3 @@ func currentVersion(ctx context.Context, tx pgx.Tx) (int, error) {
 	}
 	return version, nil
 }
-
-func GlobalConfig(ctx context.Context, db *pgxpool.Pool) (map[string]string, error) {
-	rows, err := db.Query(ctx, "SELECT code, value FROM global_config")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	values := make(map[string]string)
-	for rows.Next() {
-		var key, value string
-		if err := rows.Scan(&key, &value); err != nil {
-			return nil, err
-		}
-		values[key] = value
-	}
-	return values, rows.Err()
-}

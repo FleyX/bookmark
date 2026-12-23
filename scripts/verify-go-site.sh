@@ -78,6 +78,7 @@ start() {
         endpoint=$(compose port postgres 5432)
         [[ $endpoint =~ ^127\.0\.0\.1:[0-9]+$ ]]
         export BOOKMARK_DATABASE_URL="postgres://bookmark@$endpoint/bookmark?sslmode=disable"
+        : > "$work/server.log"
         (cd "$work" && exec "$binary") > "$work/server.log" 2>&1 &
         pid=$!
         base=
@@ -109,17 +110,26 @@ while read -r asset; do
     [[ -s $work/asset ]] && ! cmp -s "$work/index" "$work/asset" || exit 1
 done < "$work/assets"
 curl -fsS "$base/static/img/homeBg.jpg" | cmp - bookmark_front/public/static/img/homeBg.jpg
-curl -fsS "$base/static/img/default-website-icon.svg" | cmp - internal/siteicons/default-website-icon.svg
+curl -fsS "$base/static/img/default-website-icon.svg" | cmp - internal/siteicons/handler/default-website-icon.svg
 for route in files/private files/public/ files/public/escape files/public/%2e%2e/private assets/missing.js static/missing; do
     [[ $(curl -sS -o /dev/null -w '%{http_code}' "$base/$route") == 404 ]]
 done
 token=$(curl -fsS "$base/bookmark/api/user/login" -H 'Content-Type: application/json' \
     -d "{\"str\":\"admin\",\"password\":\"$INITIAL_ADMIN_PASSWORD\"}" | jq -er '.data')
+if [[ $target == binary ]]; then
+    # A protected request below must be flushed before the pool is closed.
+    compose exec -T postgres psql -U bookmark -d bookmark -v ON_ERROR_STOP=1 \
+        -c "UPDATE users SET last_active_time='2000-01-01' WHERE username='admin'" >/dev/null
+fi
 avatar=$(curl -fsS "$base/bookmark/api/user/icon" -H "jwt-token: $token" \
     -F file=@bookmark_front/public/static/img/bookmarkLogo.png | jq -er '.data')
 [[ $avatar == /files/public/icon/*.png ]]
 cmp "$uploads$avatar" bookmark_front/public/static/img/bookmarkLogo.png
 stop_binary
+if [[ $target == binary ]]; then
+    compose exec -T postgres psql -U bookmark -d bookmark -At -v ON_ERROR_STOP=1 \
+        -c "SELECT last_active_time > '2000-01-01' FROM users WHERE username='admin'" | grep -qx t
+fi
 compose down
 start
 curl -fsS "$base/bookmark/api/user/currentUserInfo" -H "jwt-token: $token" | jq -e --arg avatar "$avatar" '.data.icon == $avatar' >/dev/null

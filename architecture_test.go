@@ -28,7 +28,12 @@ func classify(dir string) layer {
 	switch dir {
 	case "api":
 		return layer{module, "handler"}
-	case "accounts", "bookmarks", "site", "siteicons":
+	// Site services expose their public API at the module root.
+	case "site", "siteicons":
+		return layer{module, "service"}
+	case "site/remote", "siteicons/remote":
+		return layer{module, "remote"}
+	case "accounts", "bookmarks":
 		return layer{module, "legacy"}
 	case "apperr":
 		return layer{module, "shared"}
@@ -58,6 +63,8 @@ func (from layer) permits(to layer) bool {
 		return to.role == "service" || (from.module == "api" && to.role == "legacy")
 	case "service":
 		return to.role == "service" || (from.module == to.module && (to.role == "domain" || to.role == "repository"))
+	case "remote":
+		return from.module == to.module && to.role == "domain"
 	case "repository":
 		return to.module == "postgres" || (from.module == to.module && to.role == "domain")
 	}
@@ -68,9 +75,9 @@ func (from layer) importRule(pkg string) string {
 	if from.role == "infrastructure" && from.module == "migration" {
 		return ""
 	}
-	if (from.role == "handler" || from.role == "service") &&
+	if (from.role == "handler" || from.role == "service" || from.role == "remote") &&
 		(database.MatchString(pkg) || pkg == project+"internal/postgres") {
-		return "Handler 和 Service 禁止访问数据库"
+		return "Handler、Service 和网络适配器禁止访问数据库"
 	}
 	if (from.role == "service" || from.role == "repository") && (pkg == "net/http" || strings.HasPrefix(pkg, "net/http/")) {
 		return "Service 和 Repository 禁止处理 HTTP"
@@ -140,7 +147,7 @@ func checkFile(name string, src any) ([]string, error) {
 		}
 	}
 	switch from.role {
-	case "handler", "service", "domain":
+	case "handler", "service", "domain", "remote":
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch v := n.(type) {
 			case *ast.BasicLit:
@@ -195,6 +202,11 @@ func TestArchitectureExamples(t *testing.T) {
 		{"tree/handler", "func f(){ h.pool.Query(ctx, q) }", "禁止访问数据库"},
 		{"tree/service", `import "github.com/FleyX/bookmark/internal/sync/service"; func f(){ service.Prune() }`, ""},
 		{"tree/service", `import "github.com/FleyX/bookmark/internal/tree/repository"`, ""},
+		{"site", `import "net/http"`, "禁止处理 HTTP"},
+		{"siteicons", `const q = "SELECT 1"`, "禁止编写 SQL"},
+		{"bookmarks/service", `import "github.com/FleyX/bookmark/internal/siteicons"`, ""},
+		{"siteicons/remote", `import "net/http"`, ""},
+		{"site/remote", `import "github.com/jackc/pgx/v5"`, "禁止访问数据库"},
 		{"tree/domain", `import "strings"`, ""},
 		{"tree/domain", `import "net/netip"`, ""},
 		{"tree/domain", `import "net"`, "Domain"},

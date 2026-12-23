@@ -9,7 +9,7 @@ import (
 	"os"
 
 	"github.com/FleyX/bookmark"
-	"github.com/FleyX/bookmark/internal/site"
+	"github.com/FleyX/bookmark/internal/site/handler"
 )
 
 // scripts/build-go-site.sh prepares both trees in a disposable module copy.
@@ -27,5 +27,5 @@ func registerWeb(mux *http.ServeMux, release bookmark.Release) error {
 	if err != nil {
 		return err
 	}
-	return site.RegisterWeb(mux, web, plugin, release, os.Getenv("BOOKMARK_HOST"))
+	return handler.RegisterWeb(mux, web, plugin, release, os.Getenv("BOOKMARK_HOST"))
 }
