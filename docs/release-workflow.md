@@ -8,7 +8,7 @@
 
 发布者审核并合入目标提交，推送指向该发布提交的正式标签。GitHub 收到标签后校验版本及文案，运行 Go 单测、vet 和集成程序交叉编译、前端构建和 lint、插件打包及双架构站点检查。成功后向两个公开仓库发布同一份 Linux AMD64 和 ARM64 镜像，标签只有 `X.Y.Z` 和 `latest`，匿名核验通过后创建对应的唯一正式 GitHub Release。
 
-维护者可在本地用私有自动化完成计划、一次确认、同步、核验和官网更新。它不属于公共工作流。其他发布者可直接在有权限的 GitHub 仓库按上述标签流程操作；自行发布到其他镜像仓库前，需调整发布校验中的仓库名和工作流的登录配置。
+发布者可直接在有权限的 GitHub 仓库按上述标签流程操作；自行发布到其他镜像仓库前，需调整发布校验中的仓库名和工作流的登录配置。
 
 ## 本地验证发布链路
 
@@ -29,7 +29,7 @@ bash scripts/verify-release-image.sh arm64
 - 在 GitHub 保护正式标签，限制创建者，禁止改写和删除。只允许该工作流写入两个镜像仓库，避免外部写入绕过共用的并发锁。若启用不可变标签规则，保留 `latest` 可更新。
 - 阿里云仓库 `registry.cn-hangzhou.aliyuncs.com/az3/bookmark` 须允许公开拉取。在 GitHub 仓库配置 Actions secrets `ACR_USERNAME` 和 `ACR_PASSWORD`，使用有推送权限的 ACR 用户名和访问凭证。
 - GitHub Container Registry（GHCR）使用工作流自带的 `GITHUB_TOKEN`。允许 `packages: write` 发布 `ghcr.io/fleyx/bookmark`，允许 `contents: write` 创建 Release。若同名包已存在，在包的 Manage Actions access 中授权本仓库写入，并确认包可公开拉取。
-- 首次推送创建的 GHCR 包默认私有。推送后在 GitHub 账号的 Packages → bookmark → Package settings → Change visibility 中确认包内容可以公开，再设为 Public。若匿名核验已失败，在原运行选择 **Re-run all jobs**，随后用 `./local/release.sh resume` 恢复中断的本地发布。无需重推标签，工作流会复用已上传的版本镜像。
+- 首次推送创建的 GHCR 包默认私有。推送后在 GitHub 账号的 Packages → bookmark → Package settings → Change visibility 中确认包内容可以公开，再设为 Public。若匿名核验已失败，在原运行选择 **Re-run all jobs**。无需重推标签，工作流会复用已上传的版本镜像。
 - CI 发布工具 `regctl` 用于在本地 OCI 目录和两个仓库之间保留原始多架构清单及所有层。工作流通过 `go install github.com/regclient/regclient/cmd/regctl@v0.8.3` 安装。离线逻辑测试使用 Node.js 24、Bash 和该命令，运行 `node --test scripts/release.test.mjs`，不需要仓库凭据。
 
 ## 定版与确认
@@ -65,7 +65,7 @@ Go 首次正式发布还需从独立环境按公开指南进行空库安装和�
 1. 保存确认的标签、发布提交 SHA 和规范化正文。先核对 GitHub 同步后的标签解引用为该 SHA，且提交中的文案与确认记录一致。读取目标仓库 `actions/workflows/release.yml` 得到工作流 ID。
 2. 用该工作流的 `runs?event=push&head_sha=<SHA>` 查找记录。只接受目标仓库自身的 `push`、对应工作流 ID 和路径、`head_sha` 及完整 `display_title`（`Release vX.Y.Z @ <完整 SHA>`）全部匹配的唯一运行。记录 `id` 和 `run_attempt`，重试沿用同一个运行 ID 并等待新尝试。轮询该 ID，要求最新尝试 `status=completed`、`conclusion=success`，并核对该尝试中 `release` 作业成功。跳过、取消、超时、歧义和任何不匹配均停止。
 3. CI 在两仓匿名拉取完整镜像并验证 Linux AMD64/ARM64、版本和提交。取该次成功的 `release` 作业中唯一成功的 `Verified index sha256:…` 步骤，将完整的 `sha256:…` 记为 `index`。重试时必须匹配已记录的摘要。缺失或不一致时停止。
-4. 本地发布脚本会自动传入该摘要。手动核验时，在发布提交的干净 checkout 根目录使用已登录的 `gh` 和 Node.js 24 执行下列命令。本机核对 GitHub 标签、唯一正式 Release 的元数据和正文，并匿名读取两仓版本与 `latest` 的四份索引。四者均需包含双架构并匹配 CI 摘要。本机无需安装 `regctl`，也不下载镜像层。只接受退出码 0，保留输出摘要。若已有更高正式版，禁止推进旧版官网部署。
+4. 在发布提交的干净 checkout 根目录使用已登录的 `gh` 和 Node.js 24 执行下列命令。本机核对 GitHub 标签、唯一正式 Release 的元数据和正文，并匿名读取两仓版本与 `latest` 的四份索引。四者均需包含双架构并匹配 CI 摘要。本机无需安装 `regctl`，也不下载镜像层。只接受退出码 0，保留输出摘要。若已有更高正式版，禁止推进旧版官网部署。
 
 ```bash
 RELEASE_INDEX="$index" GITHUB_REPOSITORY="$owner_repo" GITHUB_REF="refs/tags/$tag" GITHUB_SHA="$release_sha" \
@@ -83,9 +83,3 @@ RELEASE_INDEX="$index" GITHUB_REPOSITORY="$owner_repo" GITHUB_REF="refs/tags/$ta
 ## 官网更新与重试
 
 官网只能使用完成上述核验的正式版。首次从旧站切换须单独安排维护窗口，先按[升级指南](upgrade.md)备份、停写、排空队列和停用旧应用。在新项目中固定已核验的 2.0.0 镜像，用 MySQL V33 和空 PostgreSQL 16+ 手动迁移并核验，之后才可启动。不得对原 MySQL 项目直接换镜像或让自动化先启动空库。官网之外完成演练，不在官网试运行开发版。
-
-后续 Go 版本复用已切换的 Compose 项目。普通启动只升级 PostgreSQL 结构，发布脚本不自动备份、转换或回退。
-
-常规更新核验通过后，脚本只拉取官网应用镜像。拉取的镜像摘要必须与 CI 一致，随后仅更新应用服务并等待健康检查通过。核对运行镜像 ID，再从公网检查首页、全局配置接口和静态版本文件。网页版和插件版本须与发布记录一致，接口返回的插件版本也须与静态文件一致。
-
-官网更新失败时保留发布记录和产物。先确认容器状态，若迁移失败则核查数据库，若容器健康但公网版本不符则检查代理和缓存。排障后按原记录重新核验并重试官网部署，无需重发标签。

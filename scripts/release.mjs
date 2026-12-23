@@ -1,4 +1,4 @@
-// 发布工作流及本地发布脚本共用的只读结果核验。所有外部参数均按 argv 或 JSON 传递。
+// 发布工作流与只读结果核验。所有外部参数均按 argv 或 JSON 传递。
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

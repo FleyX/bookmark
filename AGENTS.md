@@ -9,7 +9,7 @@
 - 数据库变更在 `internal/postgres/migrations` 追加连续的 `V数字__中文描述.sql`，同步升级版本与测试，不改已发布脚本。使用 PostgreSQL 16 可事务化语法，跑 `bash scripts/verify-go-postgres.sh`。跨库逻辑在 `internal/migration`，只允许网页版 2.0.0 手动读取 MySQL V33 并写入独立空库，禁止在普通启动时导入。
 - [前端](bookmark_front/AGENTS.md)使用 Vue 3、ant-design-vue 4、Vite 和 pnpm。改动后在 bookmark_front 执行 `pnpm build` 与 `pnpm lint`。
 - [浏览器插件](浏览器插件/AGENTS.md)使用 MV3 和原生 JS，无需编译。改动后运行 `bash scripts/package-plugin.sh "$TMPDIR/plugin.zip" http://127.0.0.1:4531`。涉及客户端契约、权限或同步时用隔离账号验证网页与插件。
-- 不新增依赖，确需引入先确认并说明理由。所有相关验证必须全绿。开发完成后在根目录执行 `bash start-local.sh`，确认前后端及代理就绪。不可结束无关端口进程。见[开发指南](docs/development.md)。
+- 不新增依赖，确需引入先确认并说明理由。所有相关验证必须全绿。开发完成后在根目录执行 `bash start-local.sh`，确认前后端及代理就绪。启动成功后，向用户报告访问地址时只展示脚本输出的局域网网址（含端口），不展示前端或 API 的回环地址。若脚本未输出局域网网址，说明未检测到局域网地址。不可结束无关端口进程。见[开发指南](docs/development.md)。
 
 ## 隔离与部署
 
