@@ -20,8 +20,7 @@ type layer struct {
 	module, role string
 }
 
-// Only the existing flat packages are transitional. Their subpackages and
-// every new module must declare a layer, even before the parent is migrated.
+// Business modules must declare a layer unless explicitly classified below.
 func classify(dir string) layer {
 	dir = strings.TrimPrefix(dir, "internal/")
 	module, rest, _ := strings.Cut(dir, "/")
@@ -33,8 +32,6 @@ func classify(dir string) layer {
 		return layer{module, "service"}
 	case "accounts/remote", "site/remote", "siteicons/remote":
 		return layer{module, "remote"}
-	case "bookmarks":
-		return layer{module, "legacy"}
 	case "apperr":
 		return layer{module, "shared"}
 	case "postgres", "migration":
@@ -52,7 +49,7 @@ var database = regexp.MustCompile(`^(database/sql|github\.com/(jackc/pgx|go-sql-
 var pure = regexp.MustCompile(`^(bytes|cmp|context|crypto/(hmac|md5|pbkdf2|sha1|sha256)|encoding|errors|fmt|hash|html|iter|maps|math|net/mail|net/url|net/netip|path|reflect|regexp|slices|sort|strconv|strings|time|unicode)(/|$)`)
 
 func (from layer) permits(to layer) bool {
-	if to.role == "shared" || from.role == "legacy" {
+	if to.role == "shared" {
 		return true
 	}
 	if from.module == to.module && from.role == to.role {
@@ -60,7 +57,7 @@ func (from layer) permits(to layer) bool {
 	}
 	switch from.role {
 	case "handler":
-		return to.role == "service" || (from.module == "api" && to.role == "legacy")
+		return to.role == "service"
 	case "service":
 		return to.role == "service" || (from.module == to.module && (to.role == "domain" || to.role == "repository"))
 	case "remote":
@@ -190,9 +187,18 @@ func TestArchitecture(t *testing.T) {
 	}
 }
 
+func TestBusinessModulesRequireLayers(t *testing.T) {
+	for _, module := range []string{"accounts", "bookmarks", "sync"} {
+		name := "internal/" + module + "/example.go"
+		if got, err := checkFile(name, "package "+module); err != nil || len(got) != 1 || !strings.Contains(got[0], name+":1:1: 新增业务包") {
+			t.Fatalf("unexpected flat module: %v, %v", got, err)
+		}
+	}
+}
+
 func TestArchitectureExamples(t *testing.T) {
-	if rule := (layer{"oldmodule", "legacy"}).importRule(project + "internal/tree/repository"); !strings.Contains(rule, "跨模块访问 Repository") {
-		t.Errorf("legacy module accessed another module's repository: %s", rule)
+	if rule := classify("internal/oldmodule").importRule(project + "internal/tree/repository"); !strings.Contains(rule, "跨模块访问 Repository") {
+		t.Errorf("unclassified module accessed another module's repository: %s", rule)
 	}
 
 	if got, err := checkFile("internal/newmodule/file.go", "package newmodule"); err != nil || len(got) != 1 ||
@@ -212,6 +218,8 @@ func TestArchitectureExamples(t *testing.T) {
 		{"siteicons/remote", `import "net/http"`, ""},
 		{"site/remote", `import "github.com/jackc/pgx/v5"`, "禁止访问数据库"},
 		{"tree/domain", `import "strings"`, ""},
+		{"sync/domain", `import "crypto/sha256"`, ""},
+		{"sync/domain", `import "crypto/rand"`, "Domain"},
 		{"tree/domain", `import "net/netip"`, ""},
 		{"tree/domain", `import "net"`, "Domain"},
 		{"tree/domain", `import "github.com/FleyX/bookmark/internal/apperr"`, ""},

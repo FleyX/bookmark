@@ -8,7 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/FleyX/bookmark/internal/bookmarks"
+	bookmarks "github.com/FleyX/bookmark/internal/bookmarks/service"
+	syncdomain "github.com/FleyX/bookmark/internal/sync/domain"
 )
 
 var (
@@ -142,7 +143,7 @@ func (t *transfer) pair(r *sql.Rows) ([]any, error) {
 	if !t.reference(owner, root) {
 		return nil, conflict
 	}
-	if !bookmarks.ValidSyncHistory(id, profile, chrome, last, accepted, result, func(b int64) bool { return t.reference(owner, b) }) {
+	if !syncdomain.ValidSyncHistory(id, profile, chrome, last, accepted, result, func(b int64) bool { return t.reference(owner, b) }) {
 		return nil, errors.New("同步标识、历史回执或归属异常")
 	}
 	t.pairs[id] = pair{owner, root, chrome, t.nodes[root] == nil, last != nil}

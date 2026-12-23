@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FleyX/bookmark/cmd/bookmark/wiring"
+	"github.com/FleyX/bookmark/internal/bookmarks/service"
 	"github.com/FleyX/bookmark/internal/postgres"
 )
 
@@ -24,7 +26,7 @@ func TestPostgresTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	service := NewService(db)
+	tree := wiring.Bookmarks(db)
 	var owner int64
 	// Force failure at the final version update, after sibling sorts, subtree
 	// paths and the parent have all changed.
@@ -43,22 +45,22 @@ func TestPostgresTree(t *testing.T) {
  ($1,900000010,'',1,'目标','',2,'',0,0),
  ($1,90000002,'.90000001',0,'子节点','',1,'',0,0),
  ($1,90000003,'.900000010',0,'同前缀','',1,'',0,0)`)
-	read := func() Snapshot {
+	read := func() service.Snapshot {
 		t.Helper()
-		snap, err := service.Snapshot(ctx, owner)
+		snap, err := tree.Snapshot(ctx, owner)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return snap
 	}
 	root, target := "", ".900000010"
-	m := Move{BookmarkID: 90000001, SourcePath: &root, TargetPath: &target, Sort: 1}
+	m := service.Move{BookmarkID: 90000001, SourcePath: &root, TargetPath: &target, Sort: 1}
 	before := read()
-	if err := service.Move(ctx, owner, m); err == nil || !reflect.DeepEqual(read(), before) {
+	if err := tree.Move(ctx, owner, m); err == nil || !reflect.DeepEqual(read(), before) {
 		t.Fatal("failed move was partially committed")
 	}
 	exec("UPDATE users SET version=0 WHERE user_id=$1")
-	if err := service.Move(ctx, owner, m); err != nil {
+	if err := tree.Move(ctx, owner, m); err != nil {
 		t.Fatal(err)
 	}
 	moved := read()
@@ -88,7 +90,7 @@ func TestPostgresTree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	peer, err := service.Snapshot(ctx, other)
+	peer, err := tree.Snapshot(ctx, other)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,19 +102,19 @@ func TestPostgresTree(t *testing.T) {
 		if err != nil || got != want {
 			t.Fatalf("mappings %q, want %q: %v", got, want, err)
 		}
-		if snap, err := service.Snapshot(ctx, other); err != nil || !reflect.DeepEqual(peer, snap) {
+		if snap, err := tree.Snapshot(ctx, other); err != nil || !reflect.DeepEqual(peer, snap) {
 			t.Fatal("other owner changed", snap, err)
 		}
 	}
-	out := Move{BookmarkID: m.BookmarkID, SourcePath: &target, TargetPath: &root, Sort: 1}
+	out := service.Move{BookmarkID: m.BookmarkID, SourcePath: &target, TargetPath: &root, Sort: 1}
 	exec("UPDATE users SET version=2147483647 WHERE user_id=$1")
 	before = read()
-	if err := service.Move(ctx, owner, out); err == nil || !strings.Contains(err.Error(), "22003") || !reflect.DeepEqual(read(), before) {
+	if err := tree.Move(ctx, owner, out); err == nil || !strings.Contains(err.Error(), "22003") || !reflect.DeepEqual(read(), before) {
 		t.Fatal("expected rollback after pruning", err)
 	}
 	checkMappings("inner:inside,outer:branch,outer:child,outer:sibling,peer:orphan")
 	exec("UPDATE users SET version=1 WHERE user_id=$1")
-	if err := service.Move(ctx, owner, out); err != nil {
+	if err := tree.Move(ctx, owner, out); err != nil {
 		t.Fatal(err)
 	}
 	checkMappings("inner:inside,outer:sibling,peer:orphan")
@@ -123,7 +125,7 @@ func TestPostgresTree(t *testing.T) {
 	if _, err := db.Exec(ctx, "DELETE FROM users WHERE user_id=$1", other); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.Delete(ctx, owner, Deletion{PathList: []string{".90000001"}, BookmarkIDList: []int64{}}); err != nil {
+	if err := tree.Delete(ctx, owner, service.Deletion{PathList: []string{".90000001"}, BookmarkIDList: []int64{}}); err != nil {
 		t.Fatal(err)
 	}
 	after := read()
@@ -131,7 +133,7 @@ func TestPostgresTree(t *testing.T) {
 		t.Fatal(after)
 	}
 	exec("DELETE FROM users WHERE user_id=$1")
-	if tree, err := service.Tree(ctx, owner); err != nil || len(tree) != 0 {
+	if nodes, err := tree.Tree(ctx, owner); err != nil || len(nodes) != 0 {
 		t.Fatal("owner cleanup", tree, err)
 	}
 }

@@ -1,4 +1,4 @@
-package bookmarks
+package domain
 
 import (
 	"encoding/json"
@@ -9,16 +9,16 @@ import (
 // may have moved or deleted any of its nodes. visit reserves historical IDs
 // and checks ownership where the record still exists.
 func ValidSyncHistory(pair, profile, root string, operation *string, accepted *int64, result *string, visit func(int64) bool) bool {
-	if !syncUUID.MatchString(pair) || !syncUUID.MatchString(profile) || strings.TrimSpace(root) == "" {
+	if !UUID.MatchString(pair) || !UUID.MatchString(profile) || strings.TrimSpace(root) == "" {
 		return false
 	}
 	if operation == nil {
 		return accepted == nil && result == nil
 	}
-	if !syncUUID.MatchString(*operation) || accepted == nil || *accepted <= 0 || result == nil {
+	if !UUID.MatchString(*operation) || accepted == nil || *accepted <= 0 || result == nil {
 		return false
 	}
-	var r acceptedOperation
+	var r AcceptedOperation
 	if json.Unmarshal([]byte(*result), &r) != nil || r.AcceptedAt <= 0 || r.Tree == nil {
 		return false
 	}
@@ -29,15 +29,15 @@ func ValidSyncHistory(pair, profile, root string, operation *string, accepted *i
 		}
 	} else {
 		// Java writes the two overwrite timestamps in separate clock reads.
-		var o overwriteReceipt
-		if json.Unmarshal([]byte(*result), &o) != nil || o.PairID != pair || !syncUUID.MatchString(o.ConfirmationID) ||
-			!fingerprintFormat.MatchString(o.Fingerprint) || !fingerprintFormat.MatchString(o.ChromeHash) ||
-			(o.Direction != keepApp && o.Direction != keepBrowser) {
+		var o OverwriteReceipt
+		if json.Unmarshal([]byte(*result), &o) != nil || o.PairID != pair || !UUID.MatchString(o.ConfirmationID) ||
+			!FingerprintFormat.MatchString(o.Fingerprint) || !FingerprintFormat.MatchString(o.ChromeHash) ||
+			(o.Direction != KeepApp && o.Direction != KeepBrowser) {
 			return false
 		}
 		id := o.ConfirmationID
 		if o.FinalizeID != nil {
-			if o.Direction != keepApp {
+			if o.Direction != KeepApp {
 				return false
 			}
 			id = *o.FinalizeID
@@ -50,7 +50,7 @@ func ValidSyncHistory(pair, profile, root string, operation *string, accepted *i
 				return false
 			}
 		}
-		withChrome = o.Direction == keepBrowser
+		withChrome = o.Direction == KeepBrowser
 	}
 	apps := map[int64]bool{}
 	chrome := map[string]bool{root: true}
@@ -74,5 +74,5 @@ func ValidSyncHistory(pair, profile, root string, operation *string, accepted *i
 		}
 		return true
 	}
-	return valid(r.Tree) && revision(r.Tree, withChrome) == r.Revision
+	return valid(r.Tree) && Revision(r.Tree, withChrome) == r.Revision
 }

@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FleyX/bookmark/cmd/bookmark/wiring"
 	"github.com/FleyX/bookmark/internal/accounts/handler"
 	accounts "github.com/FleyX/bookmark/internal/accounts/service"
 	"github.com/FleyX/bookmark/internal/api"
 	"github.com/FleyX/bookmark/internal/apperr"
-	"github.com/FleyX/bookmark/internal/bookmarks"
 	"github.com/FleyX/bookmark/internal/postgres"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -55,7 +55,10 @@ func TestManagementStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer files.Close()
-	server := httptest.NewServer(api.API{Accounts: handler.Handler{Service: s, Files: files}, Bookmarks: bookmarks.NewService(db)})
+	server := httptest.NewServer(api.API{
+		Accounts:  handler.Handler{Service: s, Files: files},
+		Bookmarks: wiring.Bookmarks(db),
+	})
 	defer server.Close()
 	c := client{t, server.URL}
 	admin := c.call("POST", "/user/login", `{"str":"admin","password":"Admin_123"}`, "", 1, "").(string)

@@ -1,4 +1,4 @@
-package bookmarks
+package domain
 
 import (
 	"encoding/json"
@@ -25,7 +25,7 @@ func TestSyncHistory(t *testing.T) {
 			t.Fatal("unexpected receipt validation")
 		}
 	}
-	a := acceptedOperation{op, revision(tree, true), tree, at}
+	a := AcceptedOperation{op, Revision(tree, true), tree, at}
 	check(a, op, true)
 	check(a, final, false)
 	a.Tree = []*SyncNode{nil}
@@ -33,7 +33,7 @@ func TestSyncHistory(t *testing.T) {
 	a.Tree = []*SyncNode{{AppID: &id, Title: "改变", Children: []*SyncNode{}}}
 	check(a, op, false)
 	hash := strings.Repeat("a", 64)
-	o := overwriteReceipt{ConfirmationID: op, PairID: pair, Direction: keepApp, Revision: revision(tree, false), Fingerprint: hash, ChromeHash: hash, Tree: tree, AcceptedAt: at - 1}
+	o := OverwriteReceipt{ConfirmationID: op, PairID: pair, Direction: KeepApp, Revision: Revision(tree, false), Fingerprint: hash, ChromeHash: hash, Tree: tree, AcceptedAt: at - 1}
 	check(o, op, true)
 	o.FinalizeID = &final
 	check(o, final, true)

@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/FleyX/bookmark/cmd/bookmark/wiring"
+	"github.com/FleyX/bookmark/internal/bookmarks/service"
 	"github.com/FleyX/bookmark/internal/postgres"
 	"github.com/FleyX/bookmark/internal/siteicons"
 )
@@ -26,7 +28,7 @@ func TestPostgresExtras(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	s := NewService(db)
+	s := wiring.Bookmarks(db)
 	var owner int64
 	if err = db.QueryRow(ctx, `INSERT INTO users(username,email,create_time,last_login_time)
  VALUES ('extras','extras@test.invalid',0,0) RETURNING user_id`).Scan(&owner); err != nil {
@@ -56,7 +58,7 @@ func TestPostgresExtras(t *testing.T) {
 	id := snap.Tree[""][0].ID
 	for _, n := range snap.Tree[""] {
 		wg.Go(func() {
-			if _, err := s.Pin(ctx, owner, n.ID); err != nil && err != Error("最多固定20个书签") {
+			if _, err := s.Pin(ctx, owner, n.ID); err != nil && err != service.Error("最多固定20个书签") {
 				t.Error(err)
 			}
 			if err := s.Visit(ctx, owner, id); err != nil {

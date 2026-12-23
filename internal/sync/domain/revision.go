@@ -1,4 +1,4 @@
-package bookmarks
+package domain
 
 import (
 	"crypto/sha256"
@@ -16,6 +16,7 @@ func (d syncDigest) number(n int64) {
 	binary.BigEndian.PutUint32(buf[:], uint32(n))
 	d.Write(buf[:])
 }
+
 func (d syncDigest) str(v string) { d.number(int64(len(v))); d.Write([]byte(v)) }
 func (d syncDigest) optional(v *string) {
 	if v == nil {
@@ -24,9 +25,10 @@ func (d syncDigest) optional(v *string) {
 		d.str(*v)
 	}
 }
+
 func (d syncDigest) result() string { return hex.EncodeToString(d.Sum(nil)) }
 
-func revision(tree []*SyncNode, withChrome bool) string {
+func Revision(tree []*SyncNode, withChrome bool) string {
 	d := syncDigest{sha256.New()}
 	if withChrome {
 		d.Write([]byte("bookmark-sync-v1"))
@@ -36,6 +38,7 @@ func revision(tree []*SyncNode, withChrome bool) string {
 	d.nodes(tree, withChrome)
 	return d.result()
 }
+
 func (d syncDigest) nodes(tree []*SyncNode, withChrome bool) {
 	if tree == nil {
 		d.number(-1)
@@ -57,6 +60,7 @@ func (d syncDigest) nodes(tree []*SyncNode, withChrome bool) {
 		d.nodes(n.Children, withChrome)
 	}
 }
+
 func (d syncDigest) chrome(tree []*ChromeNode) {
 	if tree == nil {
 		d.number(-1)
@@ -71,18 +75,18 @@ func (d syncDigest) chrome(tree []*ChromeNode) {
 	}
 }
 
-func chromeHash(tree []*ChromeNode) string {
+func ChromeHash(tree []*ChromeNode) string {
 	d := syncDigest{sha256.New()}
 	d.Write([]byte("bookmark-sync-chrome-input-v1"))
 	d.chrome(tree)
 	return d.result()
 }
 
-func (s *syncSession) fingerprint(appRevision string) string {
-	in := s.in
+func (s *Plan) fingerprint(appRevision string) string {
+	in := s.In
 	d := syncDigest{sha256.New()}
 	d.str("bookmark-sync-overwrite-v1")
-	d.number(s.owner)
+	d.number(s.Owner)
 	d.str(in.PairID)
 	d.optional(in.ReplacementPairID)
 	d.str(in.ProfileUUID)
@@ -90,13 +94,13 @@ func (s *syncSession) fingerprint(appRevision string) string {
 	d.optional(in.ChromeRootTitle)
 	d.optional(in.ChromeRootParentID)
 	d.number(*in.AppRootBookmarkID)
-	d.str(s.rootPath)
-	d.str(s.rootTitle)
+	d.str(s.RootPath)
+	d.str(s.RootTitle)
 	d.str(in.Direction)
 	d.str(appRevision)
 	d.chrome(in.ChromeTree)
-	d.number(int64(len(s.affected)))
-	for _, p := range s.affected {
+	d.number(int64(len(s.Affected)))
+	for _, p := range s.Affected {
 		d.str(p.ProfileUUID)
 		d.str(p.PairID)
 		d.number(p.Root)

@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/FleyX/bookmark"
+	"github.com/FleyX/bookmark/cmd/bookmark/wiring"
 	"github.com/FleyX/bookmark/internal/api"
-	"github.com/FleyX/bookmark/internal/bookmarks"
 	"github.com/FleyX/bookmark/internal/postgres"
 	"github.com/FleyX/bookmark/internal/site"
 	sitehandler "github.com/FleyX/bookmark/internal/site/handler"
@@ -24,6 +24,7 @@ import (
 	iconhandler "github.com/FleyX/bookmark/internal/siteicons/handler"
 	iconremote "github.com/FleyX/bookmark/internal/siteicons/remote"
 	iconrepo "github.com/FleyX/bookmark/internal/siteicons/repository"
+	synchandler "github.com/FleyX/bookmark/internal/sync/handler"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -124,7 +125,8 @@ func serve(ctx context.Context, release bookmark.Release) error {
 		Accounts:      accountHandler,
 		Preferences:   newPreferences(db).Handle,
 		Feedback:      newFeedback(db).Submit,
-		Bookmarks:     bookmarks.NewService(db),
+		Bookmarks:     wiring.Bookmarks(db),
+		Sync:          synchandler.Handler{Service: wiring.Sync(db)}.Handle,
 		GlobalConfig:  store.GlobalConfig,
 	})
 	server := &http.Server{

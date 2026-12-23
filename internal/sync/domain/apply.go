@@ -1,67 +1,18 @@
-package bookmarks
+package domain
 
 import (
-	"encoding/json"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
-
-// This is the V33 lastOperationResult shape. State returns the snapshot even
-// when a later web edit has made the live tree different from this receipt.
-type acceptedOperation struct {
-	OperationID string      `json:"operationId"`
-	Revision    string      `json:"revision"`
-	Tree        []*SyncNode `json:"tree"`
-	AcceptedAt  int64       `json:"acceptedAt,string"`
-}
-
-func (s *syncSession) accepted() (*acceptedOperation, error) {
-	if s.in.OperationID == "" || s.in.OperationID != s.pair.LastID {
-		return nil, nil
-	}
-	var r acceptedOperation
-	if json.Unmarshal(s.pair.Receipt, &r) != nil || r.OperationID != s.in.OperationID || r.Tree == nil || r.Revision == "" {
-		return nil, Error("同步操作记录异常，请联系管理员")
-	}
-	return &r, nil
-}
-
-func (r *acceptedOperation) response(replayed bool) any {
-	return map[string]any{"operationId": r.OperationID, "revision": r.Revision, "tree": r.Tree, "replayed": replayed}
-}
-
-// The plugin reconciles its two baselines. The owner lock spans comparison,
-// writes and acceptance, so an intervening change forces a fresh reconciliation.
-func (s *syncSession) apply() (any, error) {
-	if revision(s.tree, true) != s.in.Revision {
-		return nil, Error("应用书签已在其他位置更新，请重新同步")
-	}
-	tree, err := s.resolveTree()
-	if err != nil {
-		return nil, err
-	}
-	if err = s.checkScope("apply"); err != nil {
-		return nil, err
-	}
-	if err = s.replaceTree(tree); err != nil {
-		return nil, err
-	}
-	if err = s.saveMappings(tree); err != nil {
-		return nil, err
-	}
-	r := acceptedOperation{s.in.OperationID, revision(tree, true), tree, time.Now().UnixMilli()}
-	return r.response(false), s.saveOperation(r.OperationID, r.AcceptedAt, r)
-}
 
 // V33 can retain a Chrome association after a web move out of scope.
 // The projection hides it. Do not treat that Chrome ID as a new bookmark.
 // A successful apply omitting the stale association prunes it in saveMappings.
-func (s *syncSession) checkLegacyMappings() error {
+func (s *Plan) CheckLegacyMappings() error {
 	var outside int64
-	for id, chrome := range s.mappings {
-		if _, claimed := s.parents[chrome]; claimed && s.current[id] == nil && (outside == 0 || id < outside) {
+	for id, chrome := range s.Mappings {
+		if _, claimed := s.Parents[chrome]; claimed && s.Current[id] == nil && (outside == 0 || id < outside) {
 			outside = id
 		}
 	}
@@ -80,28 +31,28 @@ type applyPlan struct {
 	count    int
 }
 
-func (s *syncSession) resolveTree() ([]*SyncNode, error) {
-	root := &SyncNode{ChromeID: &s.in.ChromeRootID}
+func (s *Plan) ResolveTree() ([]*SyncNode, error) {
+	root := &SyncNode{ChromeID: &s.In.ChromeRootID}
 	p := applyPlan{
-		current: s.current, byChrome: map[string]*SyncNode{},
+		current: s.Current, byChrome: map[string]*SyncNode{},
 		desired: map[int64]*SyncNode{}, parent: map[int64]*SyncNode{},
-		claimed: map[string]*SyncNode{s.in.ChromeRootID: root},
+		claimed: map[string]*SyncNode{s.In.ChromeRootID: root},
 	}
-	for _, n := range s.current {
+	for _, n := range s.Current {
 		if n.ChromeID != nil {
 			p.byChrome[*n.ChromeID] = n
 		}
 	}
-	tree, err := p.resolve(s.in.Tree, root, 0)
+	tree, err := p.resolve(s.In.Tree, root, 0)
 	if err != nil {
 		return nil, err
 	}
-	if err = p.copies(s.in.CopyAssociations); err != nil {
+	if err = p.copies(s.In.CopyAssociations); err != nil {
 		return nil, err
 	}
-	s.parents = make(map[string]string, len(p.claimed))
+	s.Parents = make(map[string]string, len(p.claimed))
 	for id := range p.claimed {
-		s.parents[id] = ""
+		s.Parents[id] = ""
 	}
 	return tree, nil
 }
@@ -210,6 +161,51 @@ func (p *applyPlan) copies(copies []*CopyAssociation) error {
 		parent := p.parent[*c.AppBookmarkID]
 		if parent.ChromeID == nil || *parent.ChromeID != c.ChromeParentID {
 			return Error("复制条目不在当前 Chrome 同步目录位置")
+		}
+	}
+	return nil
+}
+
+const inconsistentFinal Error = "首次同步完成结果与确认预览不一致"
+
+// The browser may supply IDs for newly created copies only. Validate every
+// position against the durable receipt before persisting any mapping.
+func (s *Plan) BindFinal(expected []*SyncNode, actual []*SubmittedNode, seen map[string]bool, apps map[int64]bool) error {
+	if len(expected) != len(actual) {
+		return inconsistentFinal
+	}
+	for i, n := range actual {
+		e := expected[i]
+		if n == nil {
+			return Error("同步书签节点不能为空")
+		}
+		if n.ChromeID == nil || n.AppID == nil {
+			return inconsistentFinal
+		}
+		cid, id := *n.ChromeID, *n.AppID
+		if strings.TrimSpace(cid) == "" {
+			return Error("Chrome 节点 id格式不正确")
+		}
+		if apps[id] {
+			return Error("同步子树存在重复应用书签 id：" + strconv.FormatInt(id, 10))
+		}
+		if seen[cid] {
+			return Error("同步子树存在重复 Chrome 节点 id：" + cid)
+		}
+		seen[cid], apps[id] = true, true
+		if s.Current[id] == nil {
+			return Error("应用书签不在当前同步目录内：" + strconv.FormatInt(id, 10))
+		}
+		if (n.URL == nil) != (s.Current[id].URL == nil) {
+			return Error("书签类型与现有应用记录不一致：" + *n.Title)
+		}
+		if e.AppID == nil || *e.AppID != id || *n.Title != e.Title || (e.ChromeID != nil && *e.ChromeID != cid) ||
+			(e.URL == nil) != (n.URL == nil) || (e.URL != nil && *e.URL != *n.URL) {
+			return inconsistentFinal
+		}
+		e.ChromeID = n.ChromeID
+		if err := s.BindFinal(e.Children, n.Children, seen, apps); err != nil {
+			return err
 		}
 	}
 	return nil

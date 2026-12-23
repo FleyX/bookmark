@@ -10,7 +10,7 @@ import (
 
 	accounts "github.com/FleyX/bookmark/internal/accounts/service"
 	"github.com/FleyX/bookmark/internal/apperr"
-	"github.com/FleyX/bookmark/internal/bookmarks"
+	bookmarks "github.com/FleyX/bookmark/internal/bookmarks/service"
 	"github.com/FleyX/bookmark/internal/site"
 )
 
@@ -33,6 +33,7 @@ type API struct {
 	GlobalConfig  site.ConfigReader
 	Accounts      AccountHandler
 	Bookmarks     *bookmarks.Service
+	Sync          func(http.ResponseWriter, *http.Request, string, int64) (any, error)
 	Authenticate  func(context.Context, string) (*User, error)
 }
 
@@ -109,7 +110,8 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		write(w, a.outcome(a.Feedback(w, r, user.ID)))
 	case "POST /bookmark/sync/merge", "POST /bookmark/sync/overwrite/preview", "POST /bookmark/sync/overwrite/confirm",
 		"POST /bookmark/sync/overwrite/finalize", "GET /bookmark/sync/state", "POST /bookmark/sync/apply", "DELETE /bookmark/sync/unpair":
-		write(w, a.syncRequest(w, r, user.ID))
+		action := strings.TrimPrefix(r.URL.Path, prefix+"/bookmark/sync/")
+		write(w, a.outcome(a.Sync(w, r, action, user.ID)))
 	case "GET /user/version", "GET /bookmark/currentUser", "GET /bookmark/currentUser/snapshot", "GET /bookmark/currentUser/path",
 		"PUT /bookmark", "POST /bookmark/updateOne", "POST /bookmark/moveNode", "POST /bookmark/batchDelete":
 		write(w, a.outcome(a.bookmarkRequest(w, r, resource, user.ID)))

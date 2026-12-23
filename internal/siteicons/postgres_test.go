@@ -15,8 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FleyX/bookmark/cmd/bookmark/wiring"
 	"github.com/FleyX/bookmark/internal/api"
-	"github.com/FleyX/bookmark/internal/bookmarks"
+	bookmarks "github.com/FleyX/bookmark/internal/bookmarks/service"
 	"github.com/FleyX/bookmark/internal/postgres"
 	"github.com/FleyX/bookmark/internal/siteicons"
 	iconremote "github.com/FleyX/bookmark/internal/siteicons/remote"
@@ -47,7 +48,7 @@ func TestPostgresIcons(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer files.Close()
-	s := bookmarks.NewService(db)
+	s := wiring.Bookmarks(db)
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := db.Exec(ctx, sql, args...); err != nil {

@@ -1,4 +1,4 @@
-package bookmarks
+package domain
 
 import (
 	"regexp"
@@ -9,13 +9,13 @@ import (
 
 const (
 	maxSyncNodes = 10000
-	keepApp      = "KEEP_APP"
-	keepBrowser  = "KEEP_BROWSER"
+	KeepApp      = "KEEP_APP"
+	KeepBrowser  = "KEEP_BROWSER"
 )
 
 var (
-	syncUUID          = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
-	fingerprintFormat = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	UUID              = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
+	FingerprintFormat = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 type SyncInput struct {
@@ -52,7 +52,7 @@ func idError(value, label string, uuid bool) string {
 	if strings.TrimSpace(value) == "" {
 		return label + "不能为空"
 	}
-	if uuid && !syncUUID.MatchString(value) {
+	if uuid && !UUID.MatchString(value) {
 		return label + "格式不正确"
 	}
 	if !uuid && javaLength(value) > 255 {
@@ -136,7 +136,7 @@ func (in *SyncInput) FormError(action string) string {
 	if action == "merge" {
 		return in.copyFormError()
 	}
-	if in.ReplacementPairID != nil && !syncUUID.MatchString(*in.ReplacementPairID) {
+	if in.ReplacementPairID != nil && !UUID.MatchString(*in.ReplacementPairID) {
 		return "待替换配对 id 格式不正确"
 	}
 	if in.ChromeRootTitle == nil {
@@ -154,14 +154,14 @@ func (in *SyncInput) FormError(action string) string {
 	if strings.TrimSpace(in.Direction) == "" {
 		return "覆盖方向不能为空"
 	}
-	if in.Direction != keepApp && in.Direction != keepBrowser {
+	if in.Direction != KeepApp && in.Direction != KeepBrowser {
 		return "覆盖方向不正确"
 	}
 	if action == "overwrite/confirm" {
 		if strings.TrimSpace(in.Fingerprint) == "" {
 			return "预览指纹不能为空"
 		}
-		if !fingerprintFormat.MatchString(in.Fingerprint) {
+		if !FingerprintFormat.MatchString(in.Fingerprint) {
 			return "预览指纹格式不正确"
 		}
 		return idError(in.OperationID, "确认操作 id ", true)
@@ -190,7 +190,7 @@ func submittedFormError(nodes []*SubmittedNode) string {
 	return ""
 }
 
-func validateChrome(nodes []*ChromeNode, parent string, parents map[string]string, depth int) error {
+func ValidateChrome(nodes []*ChromeNode, parent string, parents map[string]string, depth int) error {
 	if nodes != nil && depth > 100 {
 		return Error("Chrome 目录层级过深，无法保存")
 	}
@@ -222,7 +222,7 @@ func validateChrome(nodes []*ChromeNode, parent string, parents map[string]strin
 				return Error("Chrome 书签网址超过数据库长度限制：" + *n.Title)
 			}
 		}
-		if err := validateChrome(n.Children, n.ID, parents, depth+1); err != nil {
+		if err := ValidateChrome(n.Children, n.ID, parents, depth+1); err != nil {
 			return err
 		}
 	}

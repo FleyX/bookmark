@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/FleyX/bookmark/internal/bookmarks"
+	bookmarks "github.com/FleyX/bookmark/internal/bookmarks/service"
 )
 
 type node struct {

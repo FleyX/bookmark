@@ -17,7 +17,11 @@ type Move = domain.Move
 type Deletion = domain.Deletion
 type Error = apperr.Rule
 
-const invalidRequest = domain.InvalidRequest
+const (
+	invalidRequest = domain.InvalidRequest
+	StaleNode      = domain.StaleNode
+	StaleFolder    = domain.StaleFolder
+)
 
 type Icons struct {
 	Inline  func(string) string
