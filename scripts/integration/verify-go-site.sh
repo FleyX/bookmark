@@ -103,11 +103,24 @@ start() {
 
 start
 bash scripts/integration/verify-integrated-site.sh "$base" "$origin"
-curl -fsS "$base/" > "$work/index"
+curl -fsS -D "$work/headers" "$base/" > "$work/index"
+grep -Eiq '^Cache-Control: no-cache[[:space:]]*$' "$work/headers"
 grep -oE '/assets/[^"]+\.(js|css)' "$work/index" > "$work/assets"
+grep -q '\.js$' "$work/assets"
+grep -q '\.css$' "$work/assets"
 while read -r asset; do
-    curl -fsS "$base$asset" -o "$work/asset"
-    [[ -s $work/asset ]] && ! cmp -s "$work/index" "$work/asset" || exit 1
+    for encoding in identity gzip; do
+        curl -fsS -H "Accept-Encoding: $encoding" -D "$work/headers" "$base$asset" -o "$work/$encoding"
+        grep -Eiq '^Vary: Accept-Encoding[[:space:]]*$' "$work/headers"
+        grep -Eiq '^Cache-Control: public, max-age=31536000, immutable[[:space:]]*$' "$work/headers"
+        if [[ $encoding == identity ]]; then
+            if grep -iq '^Content-Encoding:' "$work/headers"; then exit 1; fi
+        else
+            grep -Eiq '^Content-Encoding: gzip[[:space:]]*$' "$work/headers"
+        fi
+    done
+    [[ -s $work/identity ]] && ! cmp -s "$work/index" "$work/identity" || exit 1
+    gzip -dc "$work/gzip" | cmp - "$work/identity"
 done < "$work/assets"
 curl -fsS "$base/static/img/homeBg.jpg" | cmp - frontend/public/static/img/homeBg.jpg
 curl -fsS "$base/static/img/default-website-icon.svg" | cmp - backend/internal/siteicons/handler/default-website-icon.svg
