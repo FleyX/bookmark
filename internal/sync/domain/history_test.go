@@ -14,19 +14,28 @@ func TestSyncHistory(t *testing.T) {
 	at, id := int64(1001), int64(123)
 	tree := []*SyncNode{{AppID: &id, Title: "历史", Children: []*SyncNode{}}}
 	visit := func(n int64) bool { return n == id }
-	if !ValidSyncHistory(pair, profile, "root", nil, nil, nil, visit) || ValidSyncHistory(pair, profile, "root", &op, nil, nil, visit) {
+	history := History{PairID: pair, ProfileUUID: profile, ChromeRoot: "root"}
+	if !history.Valid(visit) {
+		t.Fatal("empty history")
+	}
+	history.OperationID = &op
+	if history.Valid(visit) {
 		t.Fatal("incomplete receipt")
 	}
 	check := func(r any, which string, want bool) {
 		t.Helper()
 		raw, _ := json.Marshal(r)
 		s := string(raw)
-		if ValidSyncHistory(pair, profile, "root", &which, &at, &s, visit) != want {
+		history.OperationID, history.AcceptedAt, history.Result = &which, &at, &s
+		if history.Valid(visit) != want {
 			t.Fatal("unexpected receipt validation")
 		}
 	}
 	a := AcceptedOperation{op, Revision(tree, true), tree, at}
 	check(a, op, true)
+	if history.Valid(func(int64) bool { return false }) {
+		t.Fatal("accepted a receipt with a foreign bookmark")
+	}
 	check(a, final, false)
 	a.Tree = []*SyncNode{nil}
 	check(a, op, false)

@@ -5,10 +5,20 @@ import (
 	"strings"
 )
 
-// ValidSyncHistory checks the V33 snapshot in isolation. A later web edit
+// History preserves the distinction between a missing and an incomplete V33 receipt.
+type History struct {
+	PairID, ProfileUUID, ChromeRoot string
+	OperationID                     *string
+	AcceptedAt                      *int64
+	Result                          *string
+}
+
+// Valid checks the V33 snapshot in isolation. A later web edit
 // may have moved or deleted any of its nodes. visit reserves historical IDs
 // and checks ownership where the record still exists.
-func ValidSyncHistory(pair, profile, root string, operation *string, accepted *int64, result *string, visit func(int64) bool) bool {
+func (h History) Valid(visit func(int64) bool) bool {
+	pair, profile, root := h.PairID, h.ProfileUUID, h.ChromeRoot
+	operation, accepted, result := h.OperationID, h.AcceptedAt, h.Result
 	if !UUID.MatchString(pair) || !UUID.MatchString(profile) || strings.TrimSpace(root) == "" {
 		return false
 	}

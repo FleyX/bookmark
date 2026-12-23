@@ -9,3 +9,4 @@ type CopyAssociation = domain.CopyAssociation
 type Node = domain.SyncNode
 type Preview = domain.Preview
 type Confirmation = domain.Confirmation
+type History = domain.History

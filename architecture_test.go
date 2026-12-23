@@ -56,6 +56,8 @@ func (from layer) permits(to layer) bool {
 		return true
 	}
 	switch from.role {
+	case "infrastructure":
+		return from.module == "migration" && (to.module == "postgres" || to.role == "service")
 	case "handler":
 		return to.role == "service"
 	case "service":
@@ -69,9 +71,6 @@ func (from layer) permits(to layer) bool {
 }
 
 func (from layer) importRule(pkg string) string {
-	if from.role == "infrastructure" && from.module == "migration" {
-		return ""
-	}
 	if (from.role == "handler" || from.role == "service" || from.role == "remote") &&
 		(database.MatchString(pkg) || pkg == project+"internal/postgres") {
 		return "Handler、Service 和网络适配器禁止访问数据库"
@@ -226,6 +225,11 @@ func TestArchitectureExamples(t *testing.T) {
 		{"tree/repository", `import "github.com/FleyX/bookmark/internal/postgres"`, ""},
 		{"tree/repository", `import "github.com/FleyX/bookmark/internal/tree/domain"; const q = "SELECT 1"`, ""},
 		{"postgres", `import "github.com/jackc/pgx/v5"; func f(){ tx.Exec(ctx, "SELECT 1") }`, ""},
+		{"migration", `import "github.com/FleyX/bookmark/internal/postgres"`, ""},
+		{"migration", `import "github.com/FleyX/bookmark/internal/bookmarks/service"`, ""},
+		{"migration", `import "github.com/FleyX/bookmark/internal/sync/service"`, ""},
+		{"migration", `import "github.com/FleyX/bookmark/internal/sync/domain"`, "非法依赖方向"},
+		{"migration", `import "github.com/FleyX/bookmark/internal/bookmarks/repository"`, "跨模块访问 Repository"},
 		{"migration", `import "database/sql"; func f(){ db.Exec("INSERT INTO t VALUES (1)") }`, ""},
 		{"api", `import alias "github.com/jackc/pgx/v5/pgxpool"`, "禁止访问数据库"},
 		{"tree/handler", "func f(){ h.Accounts.DB.QueryRow(ctx, q) }", "禁止访问数据库"},

@@ -103,6 +103,7 @@ UPDATE user SET status=0,isAdmin=1 WHERE userId=3;
 INSERT INTO user(userId,username,email,icon,password,githubId) VALUES
  (10,'oauth','oauth@test.invalid','','',12345),(80,'deleted','deleted@test.invalid','','',999);
 DELETE FROM user WHERE userId=80;
+UPDATE search_engine SET name='个人检索',url='https://search.invalid/?q=%s',icon='custom' WHERE userId=1 AND checked=1;
 INSERT INTO global_config VALUES ('custom','fixture-secret','保留'),('appVersion','1.6.0','旧版本');
 INSERT INTO feedback VALUES (41,1,'bug','feedback-secret'),(42,NULL,'advice','匿名');
 INSERT INTO notify_announce VALUES(44,1,'公告',NULL,30,31,32);
@@ -256,6 +257,12 @@ for image in 15-alpine 16-alpine 17-alpine 18; do
     new_db migrated
     check 0 '迁移完成'
     grep -q '恢复条目=4 新增目录=2' "$work/result"
+    grep -Fxq "新增迁移恢复目录 账号=1 目录=$first" "$work/result"
+    grep -Fxq "新增迁移恢复目录 账号=3 目录=$((first+1))" "$work/result"
+    grep -Fxq "恢复条目 账号=1 ID=101 路径=.90 → .$first" "$work/result"
+    grep -Fxq "恢复条目 账号=1 ID=102 路径=.90.101 → .$first.101" "$work/result"
+    grep -Fxq "恢复条目 账号=1 ID=103 路径=.91 → .$first" "$work/result"
+    grep -Fxq "恢复条目 账号=3 ID=104 路径=.92 → .$((first+1))" "$work/result"
     if [[ $image == 18 ]]; then
         grep -q 'pin_bookmark 源=4 导入=2 跳过=2' "$work/result"
     else
@@ -268,7 +275,10 @@ for image in 15-alpine 16-alpine 17-alpine 18; do
     [[ $(pg_sql "SELECT count(*) FROM users WHERE status=0 AND is_admin") == 1 ]]
     [[ $(pg_sql "SELECT new_email='' AND icon='/files/public/avatar.png' AND last_sync_announce_date=42 FROM users WHERE user_id=1") == t ]]
     [[ $(pg_sql "SELECT github_id FROM users WHERE password=''") == 12345 ]]
-    [[ $(pg_sql "SELECT count(*) FROM feedback WHERE user_id IS NULL") == 1 ]]
+    [[ $(pg_sql "SELECT user_id=1 AND type='bug' AND content='feedback-secret' FROM feedback WHERE feedback_id=41") == t ]]
+    [[ $(pg_sql "SELECT user_id IS NULL AND content='匿名' FROM feedback WHERE feedback_id=42") == t ]]
+    [[ $(pg_sql "SELECT user_id=1 AND bookmark_id=102 AND sort=1 AND create_date=0 FROM pin_bookmark WHERE id=29") == t ]]
+    [[ $(pg_sql "SELECT checked AND url='https://search.invalid/?q=%s' AND icon='custom' FROM search_engine WHERE user_id=1 AND name='个人检索'") == t ]]
     [[ $(pg_sql "SELECT read_date FROM user_notify_announce WHERE user_id=1 AND status=1") == 35 ]]
     [[ $(pg_sql "SELECT count(*) FROM search_engine WHERE checked") == 3 ]]
     [[ $(pg_sql "SELECT value FROM global_config WHERE code='custom'") == fixture-secret ]]
@@ -280,7 +290,11 @@ for image in 15-alpine 16-alpine 17-alpine 18; do
         env -u BOOKMARK_MYSQL_PASSWORD INITIAL_ADMIN_PASSWORD= "$work/bookmark" > "$work/server.log" 2>&1 &
         pid=$!
         wait_site
-        node scripts/verify-sync-pairing.mjs "$origin" --restart "$work/replay.json"
+        if [[ $run == first ]]; then
+            node scripts/verify-sync-pairing.mjs "$origin" --restart "$work/replay.json"
+        else
+            node scripts/verify-sync-pairing.mjs "$origin" --restart "$work/replay.json" "$work/continued.json"
+        fi
         for file in avatar.png favicon.ico; do
             curl -fsS "$origin/files/public/$file" | cmp - "$work/uploads/files/public/$file"
         done
@@ -310,6 +324,11 @@ for image in 15-alpine 16-alpine 17-alpine 18; do
         [[ $(pg_sql "SELECT count(*) FROM bookmark WHERE bookmark_id=$((first+2))") == 1 ]]
         stop_site
     done
+    env -u BOOKMARK_MYSQL_PASSWORD INITIAL_ADMIN_PASSWORD= "$work/bookmark" > "$work/server.log" 2>&1 &
+    pid=$!
+    wait_site
+    node scripts/verify-sync-pairing.mjs "$origin" --restart "$work/continued.json"
+    stop_site
     snapshot | cmp -s "$work/source.sql" -
     [[ $(docker exec "$redis" redis-cli EXISTS "update_email_$link" admin@example.com_authCode) == 2 ]]
     echo "PostgreSQL $image 全新安装、迁移、重放和重启通过"

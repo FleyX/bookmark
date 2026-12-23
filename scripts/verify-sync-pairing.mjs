@@ -20,7 +20,7 @@ async function request(method, path, body, token = "", message = null, code = 0)
   assert.deepEqual(result, { code: message ? (token ? code : -1) : 1, data: message ? null : result.data, message }, path);
   return result.data;
 }
-async function verifyReplay({ username, body, replay, version, state }) {
+async function verifyReplay({ username, body, replay, version, state }, continueFile) {
   const token = await request("POST", "/user/login", { str: username, password: "Sample_123" });
   const { operationId, pairId, profileUuid } = body;
   const current = () => request("GET", "/bookmark/sync/state?" + new URLSearchParams({ operationId, pairId, profileUuid }), undefined, token);
@@ -33,10 +33,29 @@ async function verifyReplay({ username, body, replay, version, state }) {
   assert.deepEqual(await request("POST", "/bookmark/sync/apply", body, token), replay);
   assert.deepEqual(await current(), state);
   assert.deepEqual(await snapshot(), before);
+  if (!continueFile) return;
+
+  // After replaying the Java receipt, write through the same migrated pair.
+  const next = { pairId, profileUuid, operationId: randomUUID(), revision: state.revision,
+    tree: [...state.tree, { title: "迁移后新增", chromeId: "after-transfer", url: "https://after.invalid/" }] };
+  const applied = await request("POST", "/bookmark/sync/apply", next, token);
+  assert.equal(applied.replayed, false);
+  assert.equal(applied.operationId, next.operationId);
+  assert.notEqual(applied.revision, state.revision);
+  assert.deepEqual(applied.tree.slice(0, -1), state.tree);
+  assert.deepEqual(applied.tree.at(-1), { ...next.tree.at(-1), appId: applied.tree.at(-1).appId, children: null });
+  assert.ok(applied.tree.at(-1).appId > 0);
+  const after = await request("GET", "/bookmark/sync/state?" +
+    new URLSearchParams({ pairId, profileUuid, operationId: next.operationId }), undefined, token);
+  assert.deepEqual(after.tree, applied.tree);
+  assert.equal(after.acceptedOperation.operationId, next.operationId);
+  assert.equal((await snapshot()).version, version + 1);
+  await writeFile(continueFile, JSON.stringify({ username, body: next, replay: { ...applied, replayed: true },
+    version: version + 1, state: after }));
 }
 
 if (process.argv[3] === "--restart") {
-  await verifyReplay(JSON.parse(await readFile(process.argv[4], "utf8")));
+  await verifyReplay(JSON.parse(await readFile(process.argv[4], "utf8")), process.argv[5]);
   console.log("Restart, relogin and durable replay passed");
   process.exit(0);
 }
