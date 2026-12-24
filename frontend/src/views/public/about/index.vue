@@ -38,7 +38,7 @@
 </template>
 
 <script>
-const OFFICIAL_HOST = "bm.fleyx.com";
+const OFFICIAL_HOST = "bm.148481.xyz";
 const VERSION_FILE = "/static/version.json";
 const versionPattern = /^\d+(\.\d+)*$/;
 

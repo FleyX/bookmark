@@ -37,7 +37,7 @@ if (
   url.href !== `${url.origin}/` ||
   url.hostname.includes("*")
 ) {
-  console.error("站点 origin 必须是 HTTP(S) 站点地址，例如 https://bm.fleyx.com 或 http://192.168.1.20:4531");
+  console.error("站点 origin 必须是 HTTP(S) 站点地址，例如 https://bm.148481.xyz 或 http://192.168.1.20:4531");
   process.exit(1);
 }
 const match = `${url.origin}/*`;

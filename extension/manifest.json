@@ -5,7 +5,7 @@
   "manifest_version": 3,
   "permissions": ["activeTab", "alarms", "contextMenus", "sidePanel", "storage"],
   "optional_permissions": ["bookmarks"],
-  "host_permissions": ["https://bm.fleyx.com/*"],
+  "host_permissions": ["https://bm.148481.xyz/*"],
   "action": {
     "default_popup": "popup/index.html",
     "default_icon": {
@@ -36,7 +36,7 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://bm.fleyx.com/*"],
+      "matches": ["https://bm.148481.xyz/*"],
       "run_at": "document_start",
       "js": ["static/js/config.js", "static/js/content.js"]
     }

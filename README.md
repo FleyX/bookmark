@@ -1,6 +1,6 @@
 # 签签世界
 
-[在线体验](https://bm.fleyx.com) · [English](README.en.md) · [自托管](DEPLOY.md) · [使用指南](HELP.md) · [更新日志](CHANGELOG.md)
+[在线体验](https://bm.148481.xyz) · [English](README.en.md) · [自托管](DEPLOY.md) · [使用指南](HELP.md) · [更新日志](CHANGELOG.md)
 
 把散落在不同浏览器里的书签放到同一棵目录树里。在任意设备上登录网页版，就能按标题、网址或目录查找收藏。忘了完整标题？输入拼音首字母 `zn` 也能找到“城市漫步指南”。
 

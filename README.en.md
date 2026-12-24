@@ -1,6 +1,6 @@
 # 签签世界 · Bookmark
 
-[Try it online](https://bm.fleyx.com) · [简体中文](README.md) · [User guide](HELP.md) · [Changelog](CHANGELOG.md)
+[Try it online](https://bm.148481.xyz) · [简体中文](README.md) · [User guide](HELP.md) · [Changelog](CHANGELOG.md)
 
 Keep one searchable bookmark library across browsers and devices. Import browser HTML or OneEnv backups, organize nested folders, pin links to your home page and export your bookmarks as HTML. Search by title, URL or folder path. Chinese titles also support full pinyin and initials.
 
