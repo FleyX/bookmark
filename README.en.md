@@ -10,7 +10,7 @@ Keep one searchable bookmark library across browsers and devices. Import browser
 
 A single Go process serves the web app, API, uploads, extension and icons. PostgreSQL 16 or later is the only external dependency. Compose defaults to 18.
 
-**Existing MySQL sites must follow the [offline migration guide](docs/deployment/upgrade.md).** Upgrade the source to V33, stop writes and use web release 2.0.0 to migrate manually into an empty database. Switching back after accepting writes loses those changes.
+**Running 1.x?** Pause automatic updates and follow the [1.x to 2.0.0 migration guide](docs/deployment/upgrade-from-1x.md) to move to a separate site. Do not pull `latest` or replace the image in the old deployment. Switching back after accepting writes loses those changes. For 2.x sites, see [routine upgrades](docs/deployment/upgrade.md).
 
 For a new site, confirm a Go release is available on [GitHub Releases](https://github.com/FleyX/bookmark/releases). Development builds keep the previous version numbers. On Linux AMD64 or ARM64 with Docker and Compose v2, download docker-compose.yml from that release tag into an empty directory. Run `chmod 600 docker-compose.yml`. Pin the matching image tag without the v prefix. Fill in separate secrets for JWT signing, the initial admin password (6–18 ASCII letters, digits or underscores) and PostgreSQL. Set `BOOKMARK_HOST` to your browser’s origin. See [deployment](DEPLOY.md) for external PostgreSQL and standalone builds. Run the following in the deployment directory.
 

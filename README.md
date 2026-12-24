@@ -14,7 +14,7 @@
 
 一个 Go 进程提供网页、API、上传文件、插件包和图标服务。唯一外部依赖是 PostgreSQL 16 及以上，默认部署 18。也可[直接运行独立程序](DEPLOY.md#独立程序)。
 
-**已有 MySQL 站点请先阅读[停机迁移与回退](docs/deployment/upgrade.md)**，旧站先到 V33，再用网页版 2.0.0 手动迁入空库。不能直接替换镜像。
+**已有 1.x 站点？** 请暂停自动更新，先阅读[从 1.x 升级到 2.0.0](docs/deployment/upgrade-from-1x.md)。不要直接拉取 `latest` 或替换旧站镜像。已使用 2.x 请看[常规升级](docs/deployment/upgrade.md)。
 
 新装请先在 [Releases](https://github.com/FleyX/bookmark/releases) 确认已有 Go 正式版。开发分支沿用上一版版本号，试用请按[本地开发](docs/development/README.md)构建。在 Linux AMD64 或 ARM64 上准备 Docker 和 Compose v2，将所选正式标签的 docker-compose.yml 下载到独立空目录。按[部署指南](DEPLOY.md)限制文件权限、固定同版镜像，填写 JWT 密钥、管理员初始密码和 PostgreSQL 密码，将 `BOOKMARK_HOST` 设为浏览器实际访问地址。然后在部署目录执行
 

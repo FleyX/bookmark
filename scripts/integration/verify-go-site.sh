@@ -57,8 +57,15 @@ sed -E \
     -e '/BOOKMARK_HOST:/a\      BOOKMARK_BING_HOST: ""' \
     docker-compose.yml > "$work/docker-compose.yml"
 echo 'volumes: {pgdata: {}}' >> "$work/docker-compose.yml"
+# 定版模板固定为网页版版本。替换测试镜像前先核对原模板，避免掩盖版本错误。
+template_image=$(compose config --format json | jq -er '.services.app.image')
+release_image="ghcr.io/fleyx/bookmark:$(jq -er '.appVersion' backend/version.json)"
+if [[ $template_image != ghcr.io/fleyx/bookmark:latest && $template_image != "$release_image" ]]; then
+    echo "Compose 应用镜像与网页版版本不一致" >&2
+    exit 1
+fi
 if [[ $target != binary ]]; then
-    sed -i -e "s|image: ghcr.io/fleyx/bookmark:latest|image: $image\n    pull_policy: never\n    platform: linux/$target\n    user: \"$(id -u):$(id -g)\"|" "$work/docker-compose.yml"
+    sed -i -e "s|image: $template_image|image: $image\n    pull_policy: never\n    platform: linux/$target\n    user: \"$(id -u):$(id -g)\"|" "$work/docker-compose.yml"
     # Optional static user-mode emulator, without global binfmt changes.
     if [[ -n ${BOOKMARK_TEST_QEMU:-} ]]; then
         cp "$BOOKMARK_TEST_QEMU" "$work/qemu"
@@ -66,7 +73,7 @@ if [[ $target != binary ]]; then
             -e '/storage\/uploads/a\      - ./qemu:/qemu:ro' "$work/docker-compose.yml"
     fi
 fi
-compose config --format json | jq -e --arg image "${image:-ghcr.io/fleyx/bookmark:latest}" '
+compose config --format json | jq -e --arg image "${image:-$template_image}" '
     (.services | keys) == ["app","postgres"] and .services.app.image == $image and
     .services.postgres.image == "postgres:18" and
     all(.services[].ports[]; .host_ip == "127.0.0.1" and .published == null)

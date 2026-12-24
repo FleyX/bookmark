@@ -1,6 +1,6 @@
 # 正式发布指南
 
-自托管只需按[部署](../../DEPLOY.md)和[升级](upgrade.md)指南使用已发布的镜像。贡献者向 `dev` 提交改动，保留当前版本号。
+自托管用户请按需选择[首次安装](../../DEPLOY.md)、[从 1.x 迁移](upgrade-from-1x.md)或[2.x 常规升级](upgrade.md)。贡献者向 `dev` 提交改动，保留当前版本号。
 
 ## 公开标签发布流程
 
@@ -40,9 +40,11 @@ bash scripts/release/verify-release-image.sh arm64
 - 插件独立定版。检查插件目录和打包时注入的内容，未变则原样保留 `pluginVersion`。有变更时提升为三段式，每段 0 到 65535，无多余前导零且不能全为零。
 - 确认前列出基线、目标提交、两个版本的现值和建议值、理由、更新日志、Release 正文、兼容性及升级提示。分支、基线或文案在确认前后有变时重新审核。
 
+首次发布 2.0.0 时，Release 的升级注意事项应先提示暂停自动更新、禁止旧站直接拉取 `latest`，并链接到正式标签下的[专项迁移指南](upgrade-from-1x.md)。说明运行依赖、唯一可用的迁移版本、停机备份、数据保留范围、重新登录、插件原地更新和开放写入后的回退风险。
+
 ## 提交确认文案
 
-确认后，将 `CHANGELOG.md`、`backend/version.json` 和 `docs/releases/vX.Y.Z.md` 一并纳入发布提交。更新日志在一级标题后添加 `## X.Y.Z` 小节。`appVersion` 必须是去掉标签前缀 `v` 的值，插件版本独立。最后一个文件只放审核过的公开 Markdown 正文，UTF-8、LF，示例如下。
+确认后，将 `CHANGELOG.md`、`backend/version.json`、`docker-compose.yml` 和 `docs/releases/vX.Y.Z.md` 一并纳入发布提交。模板的 `app.image` 标签取自定版后的 `appVersion`，用同一模板完成[集成验证](../../scripts/integration/verify-go-site.sh)。更新日志在一级标题后添加 `## X.Y.Z` 小节。`appVersion` 必须是去掉标签前缀 `v` 的值，插件版本独立。最后一个文件只放审核过的公开 Markdown 正文，UTF-8、LF，示例如下。
 
 ```md
 ## 变更摘要
@@ -82,4 +84,4 @@ RELEASE_INDEX="$index" GITHUB_REPOSITORY="$owner_repo" GITHUB_REF="refs/tags/$ta
 
 ## 官网更新与重试
 
-官网只能使用完成上述核验的正式版。首次从旧站切换须单独安排维护窗口，先按[升级指南](upgrade.md)备份、停写、排空队列和停用旧应用。在新项目中固定已核验的 2.0.0 镜像，用 MySQL V33 和空 PostgreSQL 16+ 手动迁移并核验，之后才可启动。不得对原 MySQL 项目直接换镜像或让自动化先启动空库。官网之外完成演练，不在官网试运行开发版。
+官网只能使用完成上述核验的正式版。首次切换须单独安排维护窗口，按[专项迁移指南](upgrade-from-1x.md)完成停写、备份、转换和验收。后续按[常规升级](upgrade.md)执行。演练仅在隔离环境进行。

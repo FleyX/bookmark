@@ -1,8 +1,8 @@
 # 部署签签世界
 
-[迁移、备份和回退](docs/deployment/upgrade.md) · [日常使用](HELP.md) · [开发构建](docs/development/README.md)
+[2.x 升级与备份](docs/deployment/upgrade.md) · [日常使用](HELP.md) · [开发构建](docs/development/README.md)
 
-**已有 MySQL 站点不要执行首次安装。** 目标空库一旦启动普通应用就不能用于跨库导入。先读[停机迁移步骤](docs/deployment/upgrade.md)。本文适用于 Go 版，请在 [Releases](https://github.com/FleyX/bookmark/releases) 确认正式镜像已发布。开发树沿用上次正式版版本号，不能据此推断同名镜像使用 Go。
+**已有 1.x 站点请暂停自动更新，先读[从 1.x 升级到 2.0.0](docs/deployment/upgrade-from-1x.md)。** 不要直接更换镜像或启动待迁移的新站。首次安装请在 [Releases](https://github.com/FleyX/bookmark/releases) 确认目标 2.x 正式版已发布。
 
 ## 首次安装
 
@@ -16,7 +16,7 @@ curl -fsSLO "https://raw.githubusercontent.com/FleyX/bookmark/$tag/docker-compos
 chmod 600 docker-compose.yml
 ```
 
-编辑副本。将 app.image 的 latest 换为所选版本号（去掉 v），例如完成发布核验后使用 `ghcr.io/fleyx/bookmark:2.0.0`。另一仓库为 `registry.cn-hangzhou.aliyuncs.com/az3/bookmark`，两个仓库同版应有相同双架构索引摘要。按正式发布记录核对，也可用仓库名加 `@sha256:…` 固定摘要。不要用浮动标签跨库升级。
+编辑副本。确认 `app.image` 固定为所选版本号（去掉 v），例如完成发布核验后使用 `ghcr.io/fleyx/bookmark:2.0.0`。另一仓库为 `registry.cn-hangzhou.aliyuncs.com/az3/bookmark`，两个仓库同版应有相同双架构索引摘要。按正式发布记录核对，也可用仓库名加 `@sha256:…` 固定摘要。不要用浮动标签跨库升级。
 
 在顶部保留 & 和 * 引用，填写三项相互独立的值。密码中的美元符号写成双美元符号。文件含明文凭据，限制读取权限，不要提交或分享展开后的配置。
 
@@ -54,12 +54,12 @@ BOOKMARK_DATABASE_URL: postgres://bookmark@db.example.org:5432/bookmark?sslmode=
 - `BOOKMARK_LISTEN=127.0.0.1:8080`、`BOOKMARK_HOST=https://bookmarks.example.org`、`BOOKMARK_FILE_SAVE_PATH=/srv/bookmark/uploads`。
 - `BOOKMARK_DATABASE_URL`、`PGPASSWORD`、`JWT_SECRET`、首次安装用的 `INITIAL_ADMIN_PASSWORD`。
 
-执行 `./bookmark`，用 SIGTERM 正常停服。网页、API、公开文件、插件包、图标获取和后台任务均由此进程提供。无需运行时安装 Node.js、Nginx、Redis 或独立图标服务。
+执行 `./bookmark`，用 SIGTERM 正常停服。网页、API、公开文件、插件包、图标获取和后台任务均由此进程提供。
 
 ## 上线检查与常见问题
 
-- 打开[本机登录页](http://localhost:8080/public/login)或自己的站点。新站用 admin 登录并修改密码及邮箱。验证新密码后清空 admin-password，重新执行启动命令应用配置。已有账号时不会覆盖账号或授予权限。
+- 打开[本机登录页](http://localhost:8080/public/login)或自己的站点。新站用 admin 登录后立即修改密码。验证新密码后清空 `admin-password`，重新执行启动命令应用配置。配置 SMTP 后再到个人中心修改邮箱，按验证邮件中的链接确认。已有账号时不会覆盖账号或授予权限。
 - 检查 `/static/version.json` 的网页版和插件版本，以及 `/bookmark/api/common/config/global` 返回 code 1 且 data.map.pluginVersion 一致。刷新关于页并从本站下载插件，核对 ZIP 站点地址。修改公开地址后重建 app 并重新下载。
 - 仅 `files/public` 下普通文件可经 `/files/public/` 下载，检查头像与图标、目录层级和文件权限，不使用符号链接。不要直接公开上传根目录。
 - 邮件、GitHub 登录、代理、每日背景和图标策略见[配置说明](docs/development/backend.md#账号与会话配置)。默认禁止抓取内网图标，非可信站点不要开启 BOOKMARK_ICON_ALLOW_PRIVATE。
-- 未就绪可查看 `docker compose logs --tail 80 app`，核对连接、权限和数据库版本。若提示迁移未完成，立即按[恢复说明](docs/deployment/upgrade.md#失败与回退)处理。
+- 未就绪可查看 `docker compose logs --tail 80 app`，核对连接、权限和数据库版本。若提示迁移未完成，立即按[恢复说明](docs/deployment/upgrade-from-1x.md#失败与回退)处理。

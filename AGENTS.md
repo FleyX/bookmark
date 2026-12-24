@@ -13,7 +13,7 @@
 | 浏览器插件 | [extension](extension/AGENTS.md) | [打包与调试](docs/development/extension.md) |
 | 构建、集成与发布 | [scripts](scripts/AGENTS.md) | [按改动范围验证](docs/development/README.md#按改动范围验证) |
 
-保留所在模块的风格。确需新增依赖时先说明理由并取得确认。新增配置同步检查 Go 入口、Dockerfile、Compose、启动和验证脚本、[部署](DEPLOY.md)及[升级](docs/deployment/upgrade.md)说明。
+保留所在模块的风格。确需新增依赖时先说明理由并取得确认。新增配置同步检查 Go 入口、Dockerfile、Compose、启动和验证脚本、[部署](DEPLOY.md)、[常规升级](docs/deployment/upgrade.md)及[专项迁移](docs/deployment/upgrade-from-1x.md)说明。
 
 ## 隔离与安全
 
@@ -33,7 +33,7 @@ export TMPDIR="$PWD/.scratch/temp" GOTMPDIR="$PWD/.scratch/temp"
 
 - 运行所有受影响模块要求的检查，相关验证必须全绿。常用命令见[本地开发](docs/development/README.md)。
 - 保留 `jwt-token`、业务码 1、0、-1、-2、-3 和 JSON 空值约定。接口变化同步更新调用方和[接口契约测试](scripts/integration/verify-compatibility.py)中的路由、权限预期及相关用例。
-- 客户端契约、权限或同步有变时，用隔离账号联调当前网页和本站当前插件。无需检出历史客户端。MySQL V33 一次性迁移另行验证。
+- 客户端契约、权限或同步有变时，用隔离账号联调当前网页和本站当前插件。无需检出历史客户端。[一次性迁移](docs/deployment/upgrade-from-1x.md)另行验证。
 
 ## 分支与发布
 

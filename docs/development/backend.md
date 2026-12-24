@@ -1,6 +1,6 @@
 # Go 后端本地开发与验证
 
-[本地启动](README.md#启动开发环境)只需 PostgreSQL 16+ 作为数据库。仅[存量站点预检和迁移](../deployment/upgrade.md)连接 MySQL。开发构建沿用上次正式版的版本号，不能用于存量站点切换。
+[本地启动](README.md#启动开发环境)只需 PostgreSQL 16+ 作为数据库。[一次性迁移](../deployment/upgrade-from-1x.md)单独执行。开发构建沿用上次正式版的版本号，不能用于存量站点切换。
 
 ## 业务模块与分层检查
 
@@ -65,6 +65,6 @@ bash scripts/build/build-go-site.sh
 
 ## 数据库生命周期
 
-- [PostgreSQL 迁移](../../backend/internal/postgres/migrations/)独立编号，与 MySQL Flyway V33 分开维护。只追加连续的 `V数字__中文描述.sql`，每个版本一个文件，使用可在事务内执行的 PostgreSQL 16 语法。启动先核对主版本下限，再用事务级咨询锁串行化初始化。未提交前不监听 HTTP。
+- [PostgreSQL 迁移](../../backend/internal/postgres/migrations/)独立编号。只追加连续的 `V数字__中文描述.sql`，每个版本一个文件，使用可在事务内执行的 PostgreSQL 16 语法。启动先核对主版本下限，再用事务级咨询锁串行化初始化。未提交前不监听 HTTP。
 - 仅空库可创建新站。已有站点读取 `public.site_state` 的唯一记录，按 `schema_version` 补齐迁移。DDL、版本推进与结构校验在同一事务中完成。失败时检查日志、连接权限和备份，修复原因后重启。不要删除版本记录或手工跳过迁移。
 - 独立迁移命令先单独提交 V1 和 `status='importing'`，再在一个事务内完成余下建表、数据转换和校验，最终才改为 `ready`。普通启动对未完成迁移、状态缺失的非空库和高于当前程序的结构版本一律拒绝。不要先用普通服务启动待导入的空库。

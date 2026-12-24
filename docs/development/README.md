@@ -41,7 +41,7 @@ bash start-local.sh stop
 | 网站图标 | `bash scripts/integration/verify-bookmarks.sh icons` |
 | 同步目录对、重启与重放 | `(set -e; for pg in 16-alpine 17-alpine 18; do bash scripts/integration/verify-sync-pairing.sh "$pg"; done)` |
 | PostgreSQL 初始化与升级 | `bash backend/scripts/verify-go-postgres.sh` |
-| MySQL V33 迁移 | `bash backend/scripts/verify-migration-preflight.sh && bash backend/scripts/verify-migration-transfer.sh` |
+| [1.x 迁移](../deployment/upgrade-from-1x.md) | `bash backend/scripts/verify-migration-preflight.sh && bash backend/scripts/verify-migration-transfer.sh` |
 
 ## 插件和集成验证
 
