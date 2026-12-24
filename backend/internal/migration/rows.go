@@ -18,6 +18,11 @@ var (
 	legacyPassword = regexp.MustCompile("^[0-9a-f]{40}$")
 )
 
+// 部分历史账号既未设置密码也未绑定 GitHub。保留空值，仅允许通过其他途径恢复访问。
+func validLegacyCredentials(github int64, password string) bool {
+	return (github == -1 || github > 0) && (password == "" || legacyPassword.MatchString(password))
+}
+
 func (t *transfer) user(r *sql.Rows) ([]any, error) {
 	var id, github, created, login, version, status, admin, sync int64
 	var name, email, icon, password string
@@ -27,7 +32,7 @@ func (t *transfer) user(r *sql.Rows) ([]any, error) {
 		status < 0 || status > 1 || admin < 0 || admin > 1 || version < 0 || version >= 2147483647 {
 		return nil, invalid
 	}
-	if (github != -1 && github <= 0) || !(legacyPassword.MatchString(password) || (password == "" && github > 0)) {
+	if !validLegacyCredentials(github, password) {
 		return nil, errors.New("账号凭据或 GitHub 身份无效")
 	}
 	t.owners[id] = true

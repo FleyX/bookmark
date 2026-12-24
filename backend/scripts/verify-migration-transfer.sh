@@ -83,6 +83,7 @@ GRANT SELECT ON bookmark.* TO 'source_reader'@'%';
 UPDATE user SET icon='/files/public/avatar.png',newEmail='pending@test.invalid',lastSyncAnnounceDate=42 WHERE userId=1;
 UPDATE user SET status=0,isAdmin=1 WHERE userId=3;
 INSERT INTO user(userId,username,email,icon,password,githubId) VALUES
+ (11,'pending','pending-user@test.invalid','','',-1),
  (10,'oauth','oauth@test.invalid','','',12345),(80,'deleted','deleted@test.invalid','','',999);
 DELETE FROM user WHERE userId=80;
 UPDATE search_engine SET name='个人检索',url='https://search.invalid/?q=%s',icon='custom' WHERE userId=1 AND checked=1;
@@ -259,7 +260,8 @@ for image in 15-alpine 16-alpine 17-alpine 18; do
     [[ $(pg_sql "SELECT schema_version=9 AND accounts_initialized AND status='ready' FROM site_state") == t ]]
     [[ $(pg_sql "SELECT count(*) FROM users WHERE status=0 AND is_admin") == 1 ]]
     [[ $(pg_sql "SELECT new_email='' AND icon='/files/public/avatar.png' AND last_sync_announce_date=42 FROM users WHERE user_id=1") == t ]]
-    [[ $(pg_sql "SELECT github_id FROM users WHERE password=''") == 12345 ]]
+    [[ $(pg_sql "SELECT github_id FROM users WHERE user_id=11 AND password='' AND status=1") == -1 ]]
+    [[ $(pg_sql "SELECT github_id FROM users WHERE user_id=10 AND password=''") == 12345 ]]
     [[ $(pg_sql "SELECT user_id=1 AND type='bug' AND content='feedback-secret' FROM feedback WHERE feedback_id=41") == t ]]
     [[ $(pg_sql "SELECT user_id IS NULL AND content='匿名' FROM feedback WHERE feedback_id=42") == t ]]
     [[ $(pg_sql "SELECT user_id=1 AND bookmark_id=102 AND sort=1 AND create_date=0 FROM pin_bookmark WHERE id=29") == t ]]
@@ -284,6 +286,7 @@ for image in 15-alpine 16-alpine 17-alpine 18; do
         [[ $(curl -s -o /dev/null -w '%{http_code}' "$origin/files/private.txt") == 404 ]]
         disabled=$(pg_sql "SELECT username FROM users WHERE user_id=3")
         api user/login -d "{\"str\":\"$disabled\",\"password\":\"Sample_123\"}" | grep -q '已被禁用'
+        api user/login -d '{"str":"pending","password":""}' | grep -q '"code":-2,"message":"账号密码错误","data":null'
         api user/loginStatus -H "jwt-token: $old" | grep -q '"code":-1'
         api user/loginStatus -H "jwt-token: $old_plugin" | grep -q '"code":-1'
         api "baseInfo/verifyEmail?secret=$link" | grep -q '验证链接已失效'

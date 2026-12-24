@@ -54,7 +54,7 @@ mkdir "$new" && cd "$new" &&
 
 - `app.image` 固定为 `ghcr.io/fleyx/bookmark:2.0.0` 或对应的阿里云镜像。
 - `admin-password` 保留空字符串。分别使用 `openssl rand -hex 32` 生成新的 `jwt-secret` 和 `postgres-password`，保留模板中的锚点和引用。
-- `BOOKMARK_HOST` 保持原公开地址。恢复需要的[邮件、GitHub 登录和代理配置](../development/backend.md#账号与会话配置)，确认使用 GitHub 登录的管理员也能重新登录。
+- `BOOKMARK_HOST` 保持原公开地址。恢复需要的[邮件、GitHub 登录和代理配置](../development/backend.md#账号与会话配置)，确认使用 GitHub 登录的管理员也能重新登录。历史账号未设置密码时会保留空值，不能用空密码登录。未绑定 GitHub 或新站未启用 GitHub 登录的用户，可通过原邮箱找回密码。
 - 验收前限制访问。使用同机反代时可映射 `127.0.0.1:8080:8080`，直连部署要先用防火墙限制到验收人员。新旧站不能同时占用同一端口。
 
 旧模板没有公开 MySQL 端口。以下命令取出旧 MySQL 所在的网络名，给**一次性迁移容器**同时接入两个项目的网络。旧库在旧网络中的服务名是 `mysql`。如果打印出多个网络，先确定正确的网络并手动将 `old_net` 设为该名称。
