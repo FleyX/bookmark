@@ -1,57 +1,42 @@
-# AGENTS.md — 签签世界（在线书签管理）
+# AGENTS.md — 签签世界
 
-本文件是 agent 开发本仓库的总入口。**在子目录内工作时，优先遵守该目录下更近的 AGENTS.md。**
+签签世界由 Go 服务提供网页、API、公开文件、本站插件下载、图标和后台任务。日常运行只依赖 PostgreSQL 16+，Compose 默认 18。
 
-## 项目简介
+## 先确定改动范围
 
-平台无关的在线书签管理器，线上地址 https://bm.fleyx.com。功能：浏览器书签导入/导出、树型多级目录、拼音检索、浏览器插件右键添加书签。
+先读相邻代码、[项目术语](CONTEXT.md)和[相关架构决策](docs/adr/)。子目录优先遵守更近的 AGENTS.md。跨应用改动同时阅读涉及的规范。
 
-## 仓库结构
-
-| 目录 | 说明 | 详细规则 |
+| 范围 | 开发规范 | 详细说明 |
 |---|---|---|
-| `bookMarkService/` | 后端，Maven 多模块（Spring Boot 3.5 / Java 25） | `bookMarkService/AGENTS.md` |
-| `bookmark_front/` | 前端，Vue 3 + ant-design-vue 4 + Vite，pnpm | `bookmark_front/AGENTS.md` |
-| `浏览器插件/bookmarkBrowserPlugin/` | Chrome 插件（MV3，原生 JS，无构建） | `浏览器插件/AGENTS.md` |
-| `data/` | 部署用数据/配置（mysql、nginx、maven 仓库缓存等），不要改业务代码时动它 | — |
+| 服务与数据库 | [backend](backend/AGENTS.md) | [分层与配置](docs/development/backend.md) |
+| 网页 | [frontend](frontend/AGENTS.md) | [页面与状态](docs/development/frontend.md) |
+| 浏览器插件 | [extension](extension/AGENTS.md) | [打包与调试](docs/development/extension.md) |
+| 构建、集成与发布 | [scripts](scripts/AGENTS.md) | [按改动范围验证](docs/development/README.md#按改动范围验证) |
 
-## 构建与验证命令（本地）
+保留所在模块的风格。确需新增依赖时先说明理由并取得确认。新增配置同步检查 Go 入口、Dockerfile、Compose、启动和验证脚本、[部署](DEPLOY.md)、[常规升级](docs/deployment/upgrade.md)及[专项迁移](docs/deployment/upgrade-from-1x.md)说明。
 
-本机已具备 JDK 25、Maven 3.9、Node + pnpm，验证一律用本地命令：
+## 隔离与安全
+
+在仓库根目录开始，工具可配置的临时目录均放在项目内。自动生成且位置不可配置的临时文件除外。
 
 ```bash
-# 后端：编译 + 单元测试（改后端代码后必须全绿）
-cd bookMarkService && mvn clean install
-
-# 前端：构建 + lint（改前端代码后必须全绿）
-cd bookmark_front && pnpm build
-cd bookmark_front && pnpm lint
+mkdir -p .scratch/temp
+export TMPDIR="$PWD/.scratch/temp" GOTMPDIR="$PWD/.scratch/temp"
 ```
 
-不要运行历史 `build.sh`。本地开发见 [开发指南](docs/development.md)，正式发布见 [发布流程](docs/release-workflow.md)。
+- 一次性性能测试、临时验证脚本、采样数据和开发过程报告默认放在 `.scratch/`，只将后续开发、维护、发布或升级需要复用的内容纳入仓库。
+- 严禁读取、打印或提交根目录 `.env` 内容，包括 Compose 隐式加载。不得在源码根目录执行 Compose。
+- 演练使用项目内独立目录、模板副本、显式空环境文件、随机端口、测试凭据与独立数据。
+- 只用合成数据和隔离站点。禁止操作官网 https://bm.fleyx.com 或真实部署数据。不可结束无关进程。
 
-## 部署
+## 验证与交付
 
-`docker-compose.yml` 使用 app（Nginx、网页和 Java）、mysql、redis、iconserver。**严禁读取、打印或提交根目录 `.env` 的内容**，包括 Compose 隐式加载。演练时在项目内独立目录使用 `docker-compose.yml` 副本、测试凭据和隔离数据。新增配置须核对 Compose 的 environment、`deploy/application-prd.properties`、入口脚本和部署文档。
+- 运行所有受影响模块要求的检查，相关验证必须全绿。常用命令见[本地开发](docs/development/README.md)。
+- 保留 `jwt-token`、业务码 1、0、-1、-2、-3 和 JSON 空值约定。接口变化同步更新调用方和[接口契约测试](scripts/integration/verify-compatibility.py)中的路由、权限预期及相关用例。
+- 客户端契约、权限或同步有变时，用隔离账号联调当前网页和本站当前插件。无需检出历史客户端。[一次性迁移](docs/deployment/upgrade-from-1x.md)另行验证。
 
-## 分支与提交
+## 分支与发布
 
-- 分支模型：日常 PR 面向 `dev`。仅正式发布时定版，合入 `master` 并创建 `vX.Y.Z` 标签，经 GitHub Actions 发布双仓镜像和 Release。普通推送不发布，官网仅部署已核验的正式版。
-- commit message：中文，前缀类型如 `fix: ` / `deploy: ` / 功能描述，参照 `git log` 现有风格。
+日常 PR 面向 dev。提交信息用中文，前缀参考 git log，如 `fix: `、`deploy: `。
 
-## Agent 工作流约束（必须遵守）
-
-1. **代码风格与存量保持一致**：先读相邻代码再动手；本仓无 Java 格式化工具，风格规则靠各子模块 AGENTS.md 明文约定。
-2. **改完必须验证**：后端 `mvn clean install`（含单测）全绿；前端 `pnpm build` 与 `pnpm lint` 全绿。没有验证通过不算完成。
-3. **后端增量单测强制**：新增或修改的 service/业务逻辑必须配单元测试（JUnit 5 + Mockito，外部依赖全部 mock，不连真实 MySQL/Redis）。存量代码暂不强求补测。
-4. **数据库变更必须加 Flyway 迁移**：`web/src/main/resources/db/migration/V{n}__中文描述.sql`，编号顺延，不改已发布的迁移文件。
-5. **跨模块调用必须走 `business/api`**：禁止 business 子模块之间直接依赖实现类。
-6. **不引入新依赖前先确认**：优先使用已有依赖；确需新增时在变更说明中列出理由。
-7. **插件无构建工具**：改完不需要编译。调用 `scripts/package-plugin.sh` 验证打包，集成镜像启动时按本站地址生成 ZIP。
-8. **临时文件仅在项目内操作**：禁止在项目外目录创建、读取、修改或删除临时文件。默认使用项目根目录下的 `./.scratch/temp/`，也可使用项目内其他目录。调用可配置临时目录的工具时，必须将临时目录设在项目内。工具自动生成且位置不可配置的临时文件除外。
-9. **开发完成后必须启动项目**：完成代码修改并通过相关验证后，在仓库根目录执行 `bash start-local.sh`，确认前后端均已就绪后再交付。
-
-## 已知现状（历史遗留，除非任务要求否则不要动）
-
-- ES 检索与独立拼音服务已废弃：compose 中已移除 `es.host`、`pinyin.*` 配置；拼音现用本地库 `houbb pinyin`。代码中残留的 `BookmarkEs`、`EsConstant`、`EsException` 等类暂保留。
-- 后端运行时镜像为 `eclipse-temurin:25-jre`（与代码 Java 25 匹配）。
+开发期间沿用上次正式版版本号。[版本文件](backend/version.json)是唯一版本来源，网页与插件独立定版。仅[正式发布](docs/deployment/release.md)时更新。合入 master 后创建 vX.Y.Z 标签，由 GitHub Actions 校验双架构并发布双仓镜像和 Release。普通推送不发布，官网只部署已核验正式版。

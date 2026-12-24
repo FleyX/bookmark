@@ -1,6 +1,6 @@
 # 签签世界 · Bookmark
 
-[Try it online](https://bm.fleyx.com) · [简体中文](README.md) · [User guide](HELP.md) · [Changelog](CHANGELOG.md)
+[Try it online](https://bm.148481.xyz) · [简体中文](README.md) · [User guide](HELP.md) · [Changelog](CHANGELOG.md)
 
 Keep one searchable bookmark library across browsers and devices. Import browser HTML or OneEnv backups, organize nested folders, pin links to your home page and export your bookmarks as HTML. Search by title, URL or folder path. Chinese titles also support full pinyin and initials.
 
@@ -8,11 +8,11 @@ Keep one searchable bookmark library across browsers and devices. Import browser
 
 ## Quick start
 
-The first integrated image is pending release. Check [GitHub Releases](https://github.com/FleyX/bookmark/releases) for a version that ships it before starting. Existing installations should follow the [migration guide](docs/upgrade.md).
+A single Go process serves the web app, API, uploads, extension and icons. PostgreSQL 16 or later is the only external dependency. Compose defaults to 18.
 
-On Linux AMD64 or ARM64 with Docker and Compose v2 or newer, download [docker-compose.yml](docker-compose.yml) from the release tag into an empty directory. Run `chmod 600 docker-compose.yml`. Fill in the four values at the top of the file. Use separate secrets for JWT signing, the initial admin login, MySQL and Redis. The admin password must contain 6–18 letters (A–Z, a–z), digits or underscores. The bundled MySQL root and application accounts share the MySQL password. Keep this file private.
+**Running 1.x?** Pause automatic updates and follow the [1.x to 2.0.0 migration guide](docs/deployment/upgrade-from-1x.md) to move to a separate site. Do not pull `latest` or replace the image in the old deployment. Switching back after accepting writes loses those changes. For 2.x sites, see [routine upgrades](docs/deployment/upgrade.md).
 
-For remote access or a different port, set `BOOKMARK_HOST` to the origin used by your browser. See [deployment](DEPLOY.md) for external MySQL or Redis, version pinning and registry options.
+For a new site, confirm a Go release is available on [GitHub Releases](https://github.com/FleyX/bookmark/releases). Development builds keep the previous version numbers. On Linux AMD64 or ARM64 with Docker and Compose v2, download docker-compose.yml from that release tag into an empty directory. Run `chmod 600 docker-compose.yml`. Pin the matching image tag without the v prefix. Fill in separate secrets for JWT signing, the initial admin password (6–18 ASCII letters, digits or underscores) and PostgreSQL. Set `BOOKMARK_HOST` to your browser’s origin. See [deployment](DEPLOY.md) for external PostgreSQL and standalone builds. Run the following in the deployment directory.
 
 ```sh
 docker compose up -d --wait
@@ -26,4 +26,4 @@ Open **关于** (About) at `/public/about` on **your own site**. Download and un
 
 ## Project resources
 
-The detailed guides are in Chinese. [Contribute](CONTRIBUTING.md) · [Local development](docs/development.md) · [Release workflow](docs/release-workflow.md) · [Issues](https://github.com/FleyX/bookmark/issues) · [Report a vulnerability privately](SECURITY.md) · [MIT license](LICENSE)
+The detailed guides are in Chinese. [Contribute](CONTRIBUTING.md) · [Local development](docs/development/README.md) · [Release workflow](docs/deployment/release.md) · [Issues](https://github.com/FleyX/bookmark/issues) · [Report a vulnerability privately](SECURITY.md) · [MIT license](LICENSE)

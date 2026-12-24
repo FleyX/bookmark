@@ -1,76 +1,40 @@
-# 在独立目录部署。只改每行末尾的引号内容，保留 & 和 * 引用。
-# 密钥和密码请分别生成。若含 $，写成 $$。勿公开填写后的文件。
+# Go 集成站点。独立目录中填写三项，密码中的 $ 写成 $$，保留 & 和 * 引用。
+# 请固定已核验的 Go 正式版，跨库迁移必须固定为 2.0.0。
 x-config:
-  jwt-secret: &jwt-secret ""          # 会话签名密钥
-  admin-password: &admin-password ""  # 首次登录 admin，6–18 位字母、数字或下划线，改密后可清空
-  mysql-password: &mysql-password ""  # 内置 MySQL 的 root 和 bookmark 共用
-  redis-password: &redis-password ""
+  jwt-secret: &jwt-secret ""
+  admin-password: &admin-password ""  # 初次登录 admin，6–18 位字母、数字或下划线
+  postgres-password: &postgres-password ""
 
 services:
   app:
-    image: ghcr.io/fleyx/bookmark:latest
+    image: ghcr.io/fleyx/bookmark:2.0.0
     restart: unless-stopped
     ports:
       - "8080:8080"
     volumes:
       - ./storage/uploads:/opt/files
     environment:
-      BOOKMARK_HOST: http://localhost:8080  # 改为浏览器实际访问地址，含非默认端口
+      BOOKMARK_HOST: http://localhost:8080  # 浏览器实际访问的 HTTP(S) 地址，含非默认端口
       JWT_SECRET: *jwt-secret
       INITIAL_ADMIN_PASSWORD: *admin-password
+      BOOKMARK_DATABASE_URL: postgres://bookmark@postgres:5432/bookmark?sslmode=disable
+      PGPASSWORD: *postgres-password
+    # 外置 PostgreSQL 16+ 时，修改连接地址、TLS 选项和密码，删除下面的 depends_on 和 postgres 服务。
+    depends_on:
+      postgres:
+        condition: service_healthy
 
-      # 外置 MySQL 需预建 bookmark 库，修改地址和账号，并删除下方 mysql 服务。
-      MYSQL_ADDRESS: mysql:3306
-      MYSQL_USERNAME: bookmark
-      MYSQL_PASSWORD: *mysql-password
-
-      # 外置 Redis 时修改连接信息，并删除下方 redis 服务。
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      REDIS_DATABASE: 0
-      REDIS_PASSWORD: *redis-password
-
-  # 内置 MySQL
-  mysql:
-    image: mysql:8.0
+  postgres:
+    image: postgres:18
     restart: unless-stopped
-    command: ["--lower-case-table-names=1", "--character-set-server=utf8mb4"]
-    volumes:
-      - ./storage/mysql:/var/lib/mysql
     environment:
-      MYSQL_ROOT_PASSWORD: *mysql-password
-      MYSQL_DATABASE: bookmark
-      MYSQL_USER: bookmark
-      MYSQL_PASSWORD: *mysql-password
+      POSTGRES_DB: bookmark
+      POSTGRES_USER: bookmark
+      POSTGRES_PASSWORD: *postgres-password
+    volumes:
+      - ./storage/postgres:/var/lib/postgresql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "--host=127.0.0.1", "--silent"]
-      interval: 5s
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "bookmark", "-d", "bookmark"]
+      interval: 2s
       timeout: 3s
       retries: 30
-
-  # 内置 Redis
-  redis:
-    image: redis:7-alpine
-    restart: unless-stopped
-    volumes:
-      - ./storage/redis:/data
-    environment:
-      REDISCLI_AUTH: *redis-password
-    command:
-      - sh
-      - -ec
-      - |
-        # 从标准输入加载密码，避免密码进入进程参数，保留官方入口的降权逻辑。
-        : "$${REDISCLI_AUTH:?请填写 redis-password}"
-        exec docker-entrypoint.sh redis-server - <<EOF
-        requirepass "$$(printf %s "$$REDISCLI_AUTH" | sed 's/["\\]/\\&/g')"
-        EOF
-    healthcheck:
-      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
-      interval: 5s
-      timeout: 3s
-      retries: 12
-
-  iconserver:
-    image: matthiasluedtke/iconserver:latest
-    restart: unless-stopped
